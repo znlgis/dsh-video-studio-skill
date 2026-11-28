@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 # 剪映 timebase：整数微秒。所有时间都要先过这里，避免各处自己乘 1e6 后取整不一致。
 TIMEBASE = 1000000
@@ -147,7 +148,24 @@ def export_draft(plan, outdir):
         return False, "pyJianYingDraft 调用失败（版本不匹配？）：%s" % e
 
 
+
+def _setup_stdio():
+    """被管道/文件重定向时切 UTF-8（与 render.py / filmcheck.py 同一口径）。
+
+    Windows 控制台默认 cp936：日志一旦重定向进文件，下游按 UTF-8 读会整段乱码。
+    实测（2026-11 素材线出片）568s 的 --stage all 日志全部读不出来，只能靠 grep 猜结论——
+    而这正是"出了事故要复盘"和最需要日志的那一刻。交互式终端不动，避免改用户终端编码。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                   # noqa: BLE001
+            pass
+
+
 def main(argv=None):
+    _setup_stdio()
     import argparse
     ap = argparse.ArgumentParser(description="剪映草稿导出（缺依赖时降级为 draft_plan.json）")
     ap.add_argument("--work", required=True, help="work 目录（要 timeline.json）")

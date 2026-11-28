@@ -193,8 +193,11 @@ def cut_shots(footage, edl, work, *, crf=16, preset="veryfast"):
     segs = work / "segs"
     segs.mkdir(parents=True, exist_ok=True)
     srcs = footagekit.source_map(footage)
-    vf = footagekit.build_treatment_filter(footage.get("treatment") or {},
-                                          footage.get("video") or {})
+    video_cfg = footage.get("video") or {}
+    # treatment 按**源**编译：全片一套 crop 只对同构素材成立，真实素材是混分辨率的
+    # （4:3 档案片 / 竖屏手机 / 2.39 宽银幕）。sources[].treatment 深合并到全片 treatment 上。
+    # 结果按 (源 id, 帧数) 缓存：同一源复用多次时滤镜串一模一样，不必重算。
+    vf_cache = {}
     # 帧对齐切镜：逐镜 -t 取整会在 20+ 镜时累积到半秒级的音画错位
     # （实测 24 镜差 0.469s，表现为后段字幕/叠加层落后画面，还可能被帧级质检误报成闪烁）。
     # 这里按**累计帧**分配每镜帧数，Σframes == round(total*fps)，与时间轴严格一一对应。
@@ -237,6 +240,14 @@ def cut_shots(footage, edl, work, *, crf=16, preset="veryfast"):
         # 图片源只有一帧：不加 -loop 1 时 -frames:v n 也只输出 1 帧（实测 0.033s），
         # 成片会拼成一堆 1 帧碎片、assemble 的等长校验直接拒片。静帧按 -loop 1 铺满本镜。
         lead = ["-loop", "1"] if still else []
+        # 静帧才加运动：视频源自带运动，再叠 zoompan 是画蛇添足且会重采样两遍
+        tr = footagekit.treatment_for(footage, srcs[s["source"]])
+        ck = (s["source"], n if still else 0)
+        if ck not in vf_cache:
+            vf_cache[ck] = footagekit.build_treatment_filter(
+                tr, video_cfg, motion=tr.get("motion") if still else None,
+                frames=n if still else None)
+        vf = vf_cache[ck]
         p = _run([filmkit.FFMPEG, "-v", "error", "-y"] + lead + [
             "-ss", "%.3f" % s["at"], "-i", str(src), "-frames:v", str(n),
             "-r", "%g" % fps, "-vf", vf, "-an",
@@ -307,7 +318,7 @@ def decode_audio(path, sr=SR):
 
 
 def mix_tracks(tts_rows, timeline, cut_rows, footage, work):
-    """三条总线叠加：旁白（voice_gain=1.0）/ 素材原声（env_gain≈0.12）/ 配乐（music_gain≈0.05）。
+    """三条总线叠加：旁白（voice_gain=1.0）/ 素材原声（env_gain≈0.05）/ 配乐（music_gain≈0.05）。
 
     总长取 timeline.total 而不是各轨自然长度：视频按时间轴拼，音频必须同长。
     """
@@ -383,7 +394,9 @@ def mix_tracks(tts_rows, timeline, cut_rows, footage, work):
         g = (1.0 - m * (1.0 - duck_gain))[:, None]
         return x * g
 
-    env_gain = float(audio.get("env_gain", 0.12))
+    # 默认 0.05 而不是 0.12：0.12 时 F6（旁白/背景 >= 12 dB）实测只有 12.1 dB 余量，
+    # 换一批环境声更响的素材就翻红。素材原声在这里的作用只是"别让画面死掉"，不需要更响。
+    env_gain = float(audio.get("env_gain", 0.05))
     if env_gain > 0:
         for c in cut_rows:
             add(c.get("audio"), rows[c["id"]]["shot_start"], env_gain, dest=env_bus,

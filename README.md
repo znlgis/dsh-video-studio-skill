@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.1.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.2.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -223,7 +223,7 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/stylekit.py        视觉/音频原语库（颜色数学、版式几何、主题体检；纯数据 + 纯函数，不含任何外观成品）
   scripts/compose.py         hybrid 形态 3 合成入口（素材打底 + 小面积叠加；overlay.json 契约）
   scripts/qatext.py          版式文字冲突门禁 G13（文本框相交 / 越出安全区 / 压字幕带；PIL 路线的采集与判定）
-  scripts/footage.py         素材剪辑一条龙（10 个 stage；契约是 footage.json）
+  scripts/footage.py         素材剪辑一条龙（12 个 stage，含 accept/explain；契约是 footage.json）
   scripts/footagekit.py      素材线取材层（load_footage / probe / fetch / transcribe / locate / 画面治理滤镜）
   scripts/footageedit.py     素材线剪辑层（build_edl / check_edl / cut_shots / mix_tracks / write_ass / assemble）
   scripts/footageqa.py       素材线专属门禁 F1–F9（越界 / 烧录字幕残留 / 水印残留 / 音画等长 / 署名 / 旁白主导…）

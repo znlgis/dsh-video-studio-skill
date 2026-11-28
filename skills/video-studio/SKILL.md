@@ -181,7 +181,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage qa -
 
 | 什么时候读 | reference | 里面有什么 |
 |---|---|---|
-| 有素材要剪（footage 线）/ 分诊拿不准 / 素材太少或下载失败 | [footage.md](references/footage.md) | 分诊规则、`footage.json` 契约、10 个 stage、素材定位（转写/关键词/GBK 坑）、画面治理四类配方、F1–F9 门禁与签核、交付清单 |
+| 有素材要剪（footage 线）/ 分诊拿不准 / 素材太少或下载失败 | [footage.md](references/footage.md) | 分诊规则、`footage.json` 契约、12 个 stage（含 accept/explain）、素材定位（转写/关键词/GBK 坑）、画面治理四类配方、F1–F9 门禁与签核、交付清单 |
 | 素材 + 图文混合（hybrid）/ 要不要给素材调色 / 叠加占比 | [hybrid-overlay.md](references/hybrid-overlay.md) | 三种形态怎么选（默认形态 3）、overlay 契约、叠加预算四条判据、compose 链路、matchstyle 适用边界 |
 | 出提案 / 换方向 / 手改 design 后重绑 / 候选怎么选 | [proposal.md](references/proposal.md) | 提案优先的由来、`design.json` 六块契约、候选采样与设计距离、`--adopt`、提案闸五档、片间去重台账、时长下限口径 |
 | 要定外观（配色/字体/母题/转场/字幕/版式轮换）/ 改 design 字段 | [appearance.md](references/appearance.md) | 35 字段设计 DSL、连续色相配色、母题/转场/字幕/版式轮换写法、三条硬约束、常见误用 |

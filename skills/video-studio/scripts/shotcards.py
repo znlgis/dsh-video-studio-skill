@@ -19,6 +19,8 @@ aesthetic-rules 的判例），每做一段都得翻一遍。
 """
 from __future__ import annotations
 
+import sys
+
 # 卡片字段说明：
 #   id      卡号（稳定，只追加不重排）
 #   name    人话名字
@@ -235,7 +237,24 @@ def pitfalls_markdown():
     return "\n".join(out)
 
 
+
+def _setup_stdio():
+    """被管道/文件重定向时切 UTF-8（与 render.py / filmcheck.py 同一口径）。
+
+    Windows 控制台默认 cp936：日志一旦重定向进文件，下游按 UTF-8 读会整段乱码。
+    实测（2026-11 素材线出片）568s 的 --stage all 日志全部读不出来，只能靠 grep 猜结论——
+    而这正是"出了事故要复盘"和最需要日志的那一刻。交互式终端不动，避免改用户终端编码。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                   # noqa: BLE001
+            pass
+
+
 def main(argv=None):
+    _setup_stdio()
     import argparse
     ap = argparse.ArgumentParser(description="镜头配方卡：查卡 / 按意图找卡 / 套用到 scene")
     ap.add_argument("--list", action="store_true", help="打印全部卡")

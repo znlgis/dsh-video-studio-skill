@@ -105,13 +105,20 @@ _BROWSER_KIND = ""       # 最近一次 open_page 实际用上的浏览器（mse
 
 
 def _setup_stdout() -> None:
-    """管道输出时统一 UTF-8（控制台保持系统编码），避免中文写进日志/CI 后乱码。"""
-    try:
-        enc = (sys.stdout.encoding or "").lower()
-        if not sys.stdout.isatty() and enc not in ("utf-8", "utf8", "cp65001"):
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    """管道输出时统一 UTF-8（控制台保持系统编码），避免中文写进日志/CI 后乱码。
+
+    同时处理 stderr：进度日志一律走 stderr，只修 stdout 的话把 2>&1 重定向进文件
+    照样整段乱码（素材线踩过——568s 的日志读不出来）。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is None or stream.isatty():
+                continue
+            enc = (stream.encoding or "").lower()
+            if enc not in ("utf-8", "utf8", "cp65001"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 
 def _load_filmkit():

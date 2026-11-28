@@ -377,6 +377,126 @@ def main():
             assert center < 128, "晚时间点（%.1fs）的叠加层没出现（中心亮度 %.1f 仍偏亮）" % (at, center)
             return "晚时间点图层仍能叠上"
 
+        def t_stdio_utf8():
+            """重定向日志必须是合法 UTF-8（素材线曾整片乱码）。"""
+            src = (SCRIPTS / "footage.py").read_text(encoding="utf-8")
+            assert "_setup_stdio" in src, "footage.py 缺 _setup_stdio：日志重定向后会按 cp936 写出乱码"
+            assert "_setup_stdio()" in src.split("def main(")[1].split("\n", 3)[2] or \
+                "_setup_stdio()" in src, "main() 里没有调用 _setup_stdio()"
+            import subprocess as sp
+            work = Path(tmp) / "w_stdio"
+            work.mkdir(parents=True, exist_ok=True)
+            foot = {"title": "编码", "sources": [{"id": "a", "kind": "video",
+                                                "path": "nope.mp4", "license_note": "x"}],
+                    "lines": [{"id": "l1", "text": "中文旁白", "shot": {"source": "a", "at": 0}}]}
+            fp = work / "footage.json"
+            fp.write_text(json.dumps(foot, ensure_ascii=False), encoding="utf-8")
+            log = work / "log.txt"
+            with open(log, "wb") as fh:
+                sp.run([sys.executable, str(SCRIPTS / "footage.py"), "--footage", str(fp),
+                        "--work", str(work / "w"), "--stage", "probe"],
+                       stdout=fh, stderr=fh, cwd=str(work))
+            raw = log.read_bytes()
+            # 纯 stdout+stderr 合并写文件：能整体按 UTF-8 解码 == 两侧编码一致
+            text = raw.decode("utf-8")
+            assert any("\u4e00" <= c <= "\u9fff" for c in text), \
+                "日志里没有中文，这条断言等于没测到编码"
+            return "重定向日志可整段按 UTF-8 解码（%d CJK 字符）" % sum(
+                1 for c in text if "\u4e00" <= c <= "\u9fff")
+
+        def t_probe_all_missing_rc():
+            """全部源缺失时 probe 必须非 0 退出（曾打印 [missing] 后 exit 0）。"""
+            work = Path(tmp) / "w_miss"
+            work.mkdir(parents=True, exist_ok=True)
+            foot = {"title": "缺", "sources": [{"id": "a", "kind": "video",
+                                              "path": "nope.mp4", "license_note": "x"}],
+                    "lines": [{"id": "l1", "text": "t", "shot": {"source": "a", "at": 0}}]}
+            fp = work / "footage.json"
+            fp.write_text(json.dumps(foot, ensure_ascii=False), encoding="utf-8")
+            p = subprocess.run([sys.executable, str(SCRIPTS / "footage.py"), "--footage", str(fp),
+                                "--work", str(work / "w"), "--stage", "probe"],
+                               capture_output=True)
+            assert p.returncode != 0, "全源缺失时 probe 仍返回 0（会让人以为素材就位）"
+            return "全源缺失 exit=%d" % p.returncode
+
+        def t_treatment_merge():
+            """按源 treatment 覆盖 + 未知键必须报错（不能静默失效）。"""
+            _fk, _ft, footageedit, _qa = need_mods()
+            import footagekit as fk
+            foot = {"treatment": {"crop": "1920:864:0:86", "letterbox_color": "0x000000"},
+                    "sources": [{"id": "a", "path": "a.jpg", "treatment": {"crop": "1280:720:0:0"}},
+                                {"id": "b", "path": "b.jpg"}]}
+            srcs = {s["id"]: s for s in foot["sources"]}
+            a = fk.treatment_for(foot, srcs["a"])
+            b = fk.treatment_for(foot, srcs["b"])
+            assert a["crop"] == "1280:720:0:0", "按源 crop 没覆盖全局：%r" % a["crop"]
+            assert a["letterbox_color"] == "0x000000", "深合并没有保留全局其余键"
+            assert b["crop"] == "1920:864:0:86", "未写 treatment 的源应继承全局"
+            try:
+                fk.treatment_for(foot, {"id": "c", "treatment": {"cropp": "1:2:3:4"}})
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError("sources[].treatment 的未知键没报错（写错的键会静默失效）")
+            return "按源覆盖生效、未知键报错"
+
+        def t_motion_presets():
+            """静帧运动：推拉有 zoom 变化、平移有位移余量（zoom=1 时画面完全不动）。"""
+            import footagekit as fk
+            v = {"width": 1920, "height": 1080, "fps": 30}
+            zin = fk.build_treatment_filter({}, v, motion="in", frames=90)
+            assert "zoompan" in zin and "1+(0.12)*on/89" in zin, "推镜滤镜串不对：%s" % zin[:120]
+            zout = fk.build_treatment_filter({}, v, motion="out", frames=90)
+            assert "1.12+(-0.12)*on/89" in zout, "拉镜滤镜串不对：%s" % zout[:120]
+            pan = fk.build_treatment_filter({}, v, motion="pan-right", frames=90)
+            assert "z='1.12'" in pan, "平移没给 zoom 余量（zoom=1 时 iw-iw/zoom=0，画面不动）"
+            nomo = fk.build_treatment_filter({}, v, motion="in")      # 没帧数 -> 不加运动
+            assert "zoompan" not in nomo, "没有帧数时不该加 zoompan（步长算不出来，宁可不加）"
+            return "in/out/pan 三种预设与无帧数退化都正确"
+
+        def t_clean_declaration():
+            """sources[].clean：声明干净 -> F2/F3 pass；缺 why / 与区间矛盾 -> fail。"""
+            import tempfile as _tf
+            _fk, _ft, footageedit, qa = need_mods()
+            w = Path(_tf.mkdtemp(dir=str(tmp)))
+            (w / "sources.json").write_text(json.dumps(
+                {"a": {"width": 1920, "height": 1080, "dur": 32, "is_image": False}}),
+                encoding="utf-8")
+            def foot(src):
+                return {"treatment": {}, "sources": [dict({"id": "a", "path": "x.mp4"}, **src)],
+                        "lines": [{"id": "l1", "text": "t", "shot": {"source": "a", "at": 0}}]}
+            ctx = {"sample_times": []}
+            r = qa.f2_subtitle_bleed(foot({"clean": {"burned_subs": True, "why": "自渲分镜"}}),
+                                     w, None, {}, {}, ctx)
+            assert r["status"] == "pass", "clean 声明应记 pass，实得 %s（%s）" % (
+                r["status"], r.get("detail", "")[:80])
+            assert r["values"].get("declared_clean") == ["a"], "pass 时没把 declared_clean 写进实测值"
+            r = qa.f2_subtitle_bleed(foot({"clean": {"burned_subs": True}}), w, None, {}, {}, ctx)
+            assert r["status"] == "fail", "clean 缺 why 应 fail（没有理由的声明不是证据），实得 %s" % r["status"]
+            r = qa.f2_subtitle_bleed(foot({"burned_subs": {"y0": 900, "y1": 1080},
+                                           "clean": {"burned_subs": True, "why": "x"}}),
+                                     w, None, {}, {}, ctx)
+            assert r["status"] == "fail", "clean 与区间同时声明应 fail（自相矛盾）"
+            r = qa.f2_subtitle_bleed(foot({}), w, None, {}, {}, ctx)
+            assert r["status"] == "skipped", "什么都没有时应 skipped，实得 %s" % r["status"]
+            return "clean 三态（pass / fail 缺 why / fail 矛盾 / skipped）都正确"
+
+        def t_stage_list():
+            """--stage 支持逗号多值并按依赖顺序归一；未知阶段报错。"""
+            import importlib
+            F = importlib.import_module("footage")
+            ORDER = ["probe", "fetch", "transcribe", "tts", "edl", "cut", "mix", "assemble", "qa"]
+            got = F._resolve_stages("assemble,cut,qa", ORDER)
+            assert got == ["cut", "assemble", "qa"], "多阶段没按依赖顺序归一：%r" % (got,)
+            assert F._resolve_stages("all", ORDER) == "all"
+            try:
+                F._resolve_stages("bogus", ORDER)
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError("未知阶段没报错")
+            return "多阶段归一与未知阶段报错都正确"
+
         for name, fn in (("治理干净的素材 F2/F3 通过", t_clean),
                          ("未治理的素材 F2/F3 都能抓到", t_dirty),
                          ("只去水印时 F2/F3 判据独立", t_partial),
@@ -386,7 +506,13 @@ def main():
                          ("音画等长", t_av_equal),
                         ("图片源不误判越界", t_image_source_not_out_of_range),
                         ("出处卡不压末句字幕", t_credit_after_last_subtitle),
-                        ("晚时间点图层不消失", t_late_overlay_layer)):
+                        ("晚时间点图层不消失", t_late_overlay_layer),
+                        ("日志重定向是合法 UTF-8", t_stdio_utf8),
+                        ("全源缺失 probe 非 0 退出", t_probe_all_missing_rc),
+                        ("按源 treatment 合并与未知键报错", t_treatment_merge),
+                        ("静帧运动预设（推/拉/平移）", t_motion_presets),
+                        ("clean 声明三态门禁", t_clean_declaration),
+                        ("--stage 多值归一", t_stage_list)):
             check(name, fn)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
