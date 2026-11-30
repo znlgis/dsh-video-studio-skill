@@ -99,37 +99,49 @@ mv ~/.dsh/skills/video-studio ~/.dsh/backup/video-studio.bak-$(date +%Y%m%d)
 触发词：做一个视频 / 生成宣传片 / 把报告变成视频 / 做动画 / 配音配字幕 / 出成片 /
 修视频音画不同步 / 视频画质糊，或提到 ffmpeg、edge-tts、逐帧渲染、字幕、分镜、配乐、混音。
 
-**最短路径**（[SKILL.md §1](skills/video-studio/SKILL.md) 有带注释的完整版）：
+**最短路径**（推荐 `make.py`：把"下一步"交给确定性代码判断，每次只回几行，省掉大量往返）：
 
 ```bash
 mkdir -p myfilm && cd myfilm
-# 1) 只写一个 film.json（工程目录里唯一需要你手写的文件；最小骨架见 SKILL.md §1）
+# 1) 只写一个 film.json —— 骨架可以直接生成，再只填 text/sub/kind
+python <SKILL_DIR>/scripts/make.py new --title "AI 大模型的三年" --lines 6
 
-# 2) 环境自检（可选，124 条断言，不联网）
+# 2) 问诊→提案→（停）：缺答案会打印唯一该跑的命令
+python <SKILL_DIR>/scripts/make.py auto --brief "AI 大模型的三年，30 秒科普，明亮活泼"
+
+# 3) 亲眼看候选并排图，挑一个再继续（确认设计 + 出片 + 质检，只回 5~10 行）
+python <SKILL_DIR>/scripts/make.py auto --candidate A
+#    默认快速档（跳过 VMAF/ASR，实测 1080p/60s 片 30s；加 --full 则 77s）。交付前补全量：
+#    python <SKILL_DIR>/scripts/make.py verify --strict --full-qa
+
+# 4) 交付前：质检 + 独立终检评审包；交付摘要照抄 QC 报告
+python <SKILL_DIR>/scripts/make.py verify --review
+python <SKILL_DIR>/scripts/make.py report
+```
+
+卡住时先跑 `python <SKILL_DIR>/scripts/make.py next`（只读）：它按产物判断现在到哪一步、只该跑哪条命令。
+`next` / `fix` / `report` 都不写盘；`auto` 失败只贴日志尾巴（全量在 `work/logs/`）。
+
+<details><summary>等价的分步命令（要细调某个阶段时用）</summary>
+
+```bash
+# 环境自检（可选，125 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
-
-# 3) 先问诊：固定 8 题一次问完（题材/制作方式/时长/气质/画幅/声线/配乐/补充），气质默认「明亮活泼」
-#    「制作方式」（自己画 / 网上素材剪辑 / 两者结合）按题材给推荐：--topic 随问诊单带出，或单独 --recommend
+# 问诊 8 题（一次问完）+ 出方案 + 确认
 python <SKILL_DIR>/scripts/intake.py --work work --questions --json --topic "AI 大模型的三年"
-python <SKILL_DIR>/scripts/intake.py --work work --recommend "中国高铁十年，纪录片"
-python <SKILL_DIR>/scripts/intake.py --work work --set "topic:AI 大模型的三年" --set mode:auto \
-       --set duration:30s --set tone:bright-lively --set voice:female-bright --set music:upbeat
-python <SKILL_DIR>/scripts/intake.py --work work --finalize     # -> work/intake.brief.txt + 下一步命令
-
-# 4) 再出方案：3 个候选，各带静帧联系表；2 秒级、全程离线（问诊没答完会被拒；不传 --brief 时读 intake.brief.txt）
+python <SKILL_DIR>/scripts/intake.py --work work --set "topic:AI 大模型的三年" --set mode:auto --set duration:30s --set tone:bright-lively --set voice:female-bright --set music:upbeat
+python <SKILL_DIR>/scripts/intake.py --work work --finalize
 python <SKILL_DIR>/scripts/propose.py --script film.json --work work
-
-# 5) 确认候选，冻结设计 -> work/design.json（此后渲染只认这份设计）
 python <SKILL_DIR>/scripts/propose.py --confirm --candidate A --work work
-
-# 6) 先看静帧，再出全片。--scenes 不写 = 剧本同目录 scenes.py -> 技能内置 assets/scenes.py
+# 先看静帧，再出全片（--scenes 不写 = 剧本同目录 scenes.py -> 技能内置 assets/scenes.py）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage stills --stills "l01:3,l02:5"
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --out out/film.mp4 --stage all
-
-# 7) 交付凭据 + 人工签核
+# 交付凭据 + 人工签核
 cat out/QC-REPORT.md
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage accept --gate release
 ```
+
+</details>
 
 `<SKILL_DIR>` 是 `skill` 工具加载时回报的 resourceBase 目录（`.../skills/video-studio/`）；
 `<REPO>` 是包根（仓库根，或装好后 profile 里的 `node_modules/@dsh-gis/dsh-video-studio-skill/`），
@@ -205,7 +217,10 @@ skills/video-studio/
   scripts/preflight.py       渲染前资源预检（字形 / TTS 音频 / 字体 / web 入口页，门禁 G0）
   scripts/qavmaf.py          全片 VMAF/SSIM（参考帧由场景函数实时重渲，门禁 G11）
   scripts/qaasr.py           ASR 回读（成片音轨转文字对账，门禁 G12）
-  scripts/selfcheck.py       回归自检（124 条针对真实缺陷的断言）
+  scripts/make.py            一条命令推进整条产线（next/new/auto/verify/fix/report；低 token 编排器，转发给 intake/propose/render）
+  scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
+  scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
+  scripts/selfcheck.py       回归自检（125 条针对真实缺陷的断言）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
   scripts/reviewpacket.py    独立终检评审包拼装（检查清单七组 / packet.json / PACKET.md，不抽帧不写盘）
 scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 输出格式 / 15 分钟时限）
@@ -216,7 +231,6 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/critic.py          审美质检（离线启发式 0-100 分 + 可选 VLM 复评；只用于排序候选，不阻断交付）
   scripts/matchstyle.py      hybrid 风格对齐（素材画像 -> 图文段配色/画幅；--apply 前过 theme_lint，失败零写入）
   scripts/layoutkit.py       画布/安全区单一真源（横竖屏 profile；scenes/filmkit/designkit 共用）
-  scripts/studio.py          薄门面（studio.py <子命令> 转调现成脚本，未知参数原样透传）
   scripts/llmroute.py        能力档位路由 / 稳定前缀 / LLM 成本账本 / G16 成本门禁（纯标准库、不联网）
   scripts/sfxkit.py          物理建模音效库（24 配方，scipy 可选）
   scripts/scorekit.py        配乐合成原语（和声 / 律动 / 混音 / 响度 / 24-bit 落盘）
@@ -278,8 +292,13 @@ docs/compatibility.md        兼容性证据报告（生成物：DSH 版本 + �
 
 ```bash
 python <SKILL_DIR>/scripts/llmroute.py --print-routing      # 阶段 → 档位 → 实现 → 契约 token
+python <SKILL_DIR>/scripts/llmroute.py --budget             # 常驻/前缀/契约各占多少 token（省钱的账）
 python <SKILL_DIR>/scripts/llmroute.py --projection         # 改造前后输入 token 对照
 ```
+
+**常驻成本有门禁**：`SKILL.md`（正文 + frontmatter）是每轮都在付的固定成本，`ci_check` 第 11 项
+把它压在预算内（当前实测约 3.8k token / 预算 4200）。涨超了优先把细节下沉到 `references/`，
+或改成脚本默认值（`make.py next` 直接告诉你下一步）——而不是继续往常驻文本里加东西。
 
 **缓存感知**：`assets/llm-prefix.md` 是逐字节一致的稳定前缀（约 990 token）；每阶段只追加
 自己的紧凑契约（`assets/llm-stage-contracts.json`，各 70–120 token），**上一阶段的原文不进下一阶段**。
@@ -347,6 +366,11 @@ npm run diagnose -- --human         # 人读版
 它只读、不联网、不写盘：返回 `skills` / `visible` / `missing` / `degraded`（frontmatter 非法、name 与目录名不一致）/
 `danglingRefs`（正文与 references 里指向不存在的文件）/ `catalogTokens` / `hostVersionHint` / `healthy`。
 
+> frontmatter 解析器只认**顶层 `key: 标量`**（不引 YAML 库，避免插件在无 node_modules 的机器上
+> 多一种装不上的可能）。因此 `description: |` 这类**块标量**、`allowed-tools:` 这类列表、`whenToUse`
+> 都会让该技能被判"frontmatter 非法"并跳过（`diagnose` 的 `degraded` 里能看到）。本技能的
+> SKILL.md 只用 name/description 两个标量，所以不受影响；若你要改写 frontmatter，别用块标量。
+
 技能注册接口在 0.2.x 换过：
 
 | DSH | 技能注册接口 | 本插件怎么走 |
@@ -370,7 +394,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
                                 #         磁盘受管文件全部进包 + 包内文件全部被 git 跟踪）/
                                 #         文档路径 + 正文相对链接 / Python 3.9 语法 /
                                 #         Markdown 围栏（状态机）/ CI workflow /
-                                #         单文件体积 / film.json 契约（调 filmcheck.py，规则只留一份）/
+                                #         单文件体积 + 常驻上下文 token 预算 / film.json 契约（调 filmcheck.py，规则只留一份）/
                                 #         footage.json 契约（调 footagekit.load_footage；缺 numpy/Pillow 记 SKIP）/
                                 #         断言条数一致（会先剥掉 ** 强调符再匹配：加粗数字曾经逃过检查）/
                                 #         素材预算与 hybrid 形态路由（source_budget 常量、F8 注册、--hybrid-form）/
@@ -381,7 +405,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**124 条**断言）。
+查的是"技能本身还能不能出片"（**125 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 
@@ -397,6 +421,11 @@ npm run compat:report               # 兼容性报告：真跑入口冒烟 + 仓
 
 `plugin_entry_check.mjs` 是**DSH 兼容性的哨兵**：DSH 换技能注册接口时，插件会静默降级成"一行空插件"，
 语法检查、selfcheck 全绿，只有真的把 `apply()` 跑一遍才发现技能没挂上。
+
+`tools/refscan.py` / `tools/asset_license.py` / `tools/audio_offset.py` 是**只读诊断工具**，
+没有独立的 `--selftest`：它们的接口与口径由 `selfcheck` 第 107/108 条做 import 级回归，
+真实数值由素材线 F1–F9 与 `audio_similarity --strict` 间接覆盖。要在 CI 里单独跑它们，
+先给工具补一个 `--selftest`（登进 `ci.yml` 的 skill job），不要只加一条注释说"已验证"。
 
 ## License
 

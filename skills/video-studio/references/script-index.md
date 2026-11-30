@@ -1,9 +1,9 @@
-# 脚本资产索引（`SKILL.md` §10 的完整版）
+# 脚本资产索引（SKILL.md「脚本入口」那段的完整版）
 
 > 长表从 `SKILL.md` 挪到这里：正文只保留"哪个脚本干什么"，参数细节与契约在这里，
 > 而**各自的 `--help` 永远比文档新**——两者不一致时以 `--help` 为准，并顺手改这一篇。
 
-约定：所有脚本都在技能目录里按路径直接调用，**不要拷进工程目录**（零拷贝，见 `SKILL.md` §1）。
+约定：所有脚本都在技能目录里按路径直接调用，**不要拷进工程目录**（零拷贝，见 SKILL.md「一条命令」）。
 `<SKILL_DIR>` = 本次 `skill` 工具回报的 resourceBase；`<REPO>` = 包根（`<SKILL_DIR>` 往上两级）。
 
 > **所有脚本都在技能目录里，直接按路径调用即可**（如 `python <SKILL_DIR>/scripts/propose.py`）。
@@ -28,8 +28,8 @@
 | `scripts/filmcheck.py` | **film.json 契约校验**：未知键提示「是不是想写 X」（以前静默忽略）、枚举与范围、跨字段（cue 引用的 id 必须存在）。`style` 键现在是 **inert 警告**（已废弃、不参与渲染），不会再误报「找不到 stylekit.py」 |
 | `scripts/layoutkit.py` | **画布/安全区单一真源**：横竖屏两套 profile（尺寸、正文区、字幕带、字号档）都在这里，scenes / filmkit / designkit 共用同一份定义（自检 #73 守住"只能有一个真源"） |
 | `scripts/critic.py` | **审美质检**：离线启发式 0-100 分（安全边距 / 明暗对比 / 色相分散 / 文字密度 / 重心平衡）+ `--vlm-cmd` 挂钩（prompt 走 stdin、stdout 收 JSON，本脚本不联网）。评 `proposals/rev*/<ID>/_sheet.png`；**不写 `proposal.json`**、不进 `--stage qa` 账本 |
-| `scripts/studio.py` | **薄门面**：`studio.py <子命令>` 转调 intake/propose/render/critic/check/lint/contract/explain；未知参数原样透传，退出码等于目标脚本 |
-| `scripts/selfcheck.py` | 回归自检：**124 条**针对真实缺陷的断言，不联网、约 10–25 秒出结论（可选模块缺失标 SKIP）。后半段的重点项：**59 逐 stage 可单独跑 / 60 brief 里的要求真的生效 / 61 字幕样式可定制（`visual.subtitle` 真的生效）/ 62 片内版式轮换（`layout_cycle`：换章即换骨架）/ 63 带约束的 brief 不会高概率采样失败 / 64 已移除 API 的 fail-closed（不许 NameError / 假绿 / 静默回落）/ 65 `design.audio` 的音量/音效参数真的落进 script / 66 片间去重台账（确认记账 / 提案避开 / 可关可查）/ 67 时长要求真的被接住（brief 里的「2 分钟 / 90 秒」→ duration_target：决定候选段落数 + 渲染对账，成片长度仍由实测旁白决定）/ 68 缩放取景的帧间稳定性（改回 NEAREST 直采立刻 fail）/ 69 ASR 掉分可定位（低召回必须给出 lost_top 与最差段落）/ 70 出片前问诊（固定 8 题，没答完首次提案必拦）/ 71 默认设计不画装饰细线（母题层/底纹/HUD 全关，按绘制调用断言）/ 72 前景不随镜头位移（1px 台阶回归）/ 91 hybrid 默认形态 / 92 素材预算与 F8 / 93 配色锚点与气质互斥（采样前点名）/ 94 场景代码进内容指纹 / 95 G7 字幕三态 / 96 G8 黑帧结构化 / 97 intake --check 只读** |
+| `scripts/make.py` | **低 token 编排器（推荐主路径）**：`next`（只读：现在到哪一步 + 只该跑的那条命令）/ `new`（生成 film.json 骨架）/ `auto`（问诊→提案→停→确认→出片→质检，一条命令）/ `verify` / `fix` / `report`；只转发给 intake/propose/render，子进程日志落 `work/logs/`，失败才贴尾巴 |
+| `scripts/selfcheck.py` | 回归自检：**125 条**针对真实缺陷的断言，不联网、约 10–25 秒出结论（可选模块缺失标 SKIP）。后半段的重点项：**59 逐 stage 可单独跑 / 60 brief 里的要求真的生效 / 61 字幕样式可定制（`visual.subtitle` 真的生效）/ 62 片内版式轮换（`layout_cycle`：换章即换骨架）/ 63 带约束的 brief 不会高概率采样失败 / 64 已移除 API 的 fail-closed（不许 NameError / 假绿 / 静默回落）/ 65 `design.audio` 的音量/音效参数真的落进 script / 66 片间去重台账（确认记账 / 提案避开 / 可关可查）/ 67 时长要求真的被接住（brief 里的「2 分钟 / 90 秒」→ duration_target：决定候选段落数 + 渲染对账，成片长度仍由实测旁白决定）/ 68 缩放取景的帧间稳定性（改回 NEAREST 直采立刻 fail）/ 69 ASR 掉分可定位（低召回必须给出 lost_top 与最差段落）/ 70 出片前问诊（固定 8 题，没答完首次提案必拦）/ 71 默认设计不画装饰细线（母题层/底纹/HUD 全关，按绘制调用断言）/ 72 前景不随镜头位移（1px 台阶回归）/ 91 hybrid 默认形态 / 92 素材预算与 F8 / 93 配色锚点与气质互斥（采样前点名）/ 94 场景代码进内容指纹 / 95 G7 字幕三态 / 96 G8 黑帧结构化 / 97 intake --check 只读** |
 | `scripts/footage.py` | **素材线一条龙**（12 个 stage：`probe/fetch/transcribe/locate/tts/edl/cut/mix/assemble/qa` + `accept/explain`）；契约是 `footage.json`（`schemas/footage.schema.json`），画面治理走 `treatment`，门禁是 F1–F9；素材预算与 F8 见 footage.md §2.1 |
 | `scripts/footagekit.py` | 素材线核心 I：`load_footage`（结构硬错误）/ `probe_file` / `fetch_all`（yt-dlp + 直链）/ `transcribe` / `locate` / `build_treatment_filter`（crop→scale→pad→color→fps，切镜与抽帧共用一份，避免"预览和成片不一样"） |
 | `scripts/footageedit.py` | 素材线核心 II：`build_edl` / `check_edl`（越界与总长）/ `cut_shots`（按镜切 + 抽原声）/ `mix_tracks`（旁白 + 环境层 + 配乐，采样级叠加）/ `write_ass` + `assemble`（ASS 字幕按 PlayResY=1080 排版） |
@@ -91,17 +91,17 @@
 | 出候选 / 冻结设计 / 换方向重出 / 手改设计后 `--adopt` 重绑指纹 | `scripts/propose.py` |
 | 排轴 / 渲染 / 混音 / 质检 / 批量 / 断点续跑 | `scripts/render.py`（17 个 stage） |
 | 评候选静帧"好不好看"（离线打分 + 可选 VLM） | `scripts/critic.py` |
-| 记不住入口时 | `scripts/studio.py <子命令>`（薄门面） |
+| 记不住入口时 | `scripts/make.py next`（只读：现在到哪一步 + 唯一该跑的命令） |
 | 设计 DSL / 预览 / 场景语法 / 声线 / 排版内核 | `designkit.py` `previewkit.py` `grammar.py` `voicekit.py` `filmkit.py` |
 | 配乐 / 音效 / 混音原语 | `musicgen.py` `sfxkit.py` `scorekit.py` |
 | 门禁账本 / 阶段新鲜度 / 契约 / 渲前预检 | `gates.py` `stagewatch.py` `filmcheck.py` `preflight.py` |
 | 帧级 / 全片 / ASR 质检 | `qa_frames.py` `qavmaf.py` `qaasr.py` |
 | 浏览器逐帧渲染 | `webengine.py` |
-| **素材剪辑一条龙**（下载/转写定位/切镜/混音/字幕/门禁） | `scripts/footage.py`（10 个 stage） |
+| **素材剪辑一条龙**（下载/转写定位/切镜/混音/字幕/门禁） | `scripts/footage.py`（12 个 stage） |
 | 素材线核心：取材 / 剪辑 / 专属门禁（`footageqa.py` 的 F1–F9；`footagekit.source_budget` 素材预算） | `footagekit.py` `footageedit.py` `footageqa.py` |
 | **hybrid 形态 3 合成**（素材打底 + 小面积叠加 + 强制响度归一） | `scripts/compose.py` |
 | **hybrid 风格对齐**（素材画像 -> 图文段配色/画幅；素材本身不上色） | `scripts/matchstyle.py` |
-| 回归自检（124 条断言） | `selfcheck.py` |
+| 回归自检（125 条断言） | `selfcheck.py` |
 
 内置资产：`assets/scenes.py`（默认渲染器；要改画面就拷成自己的 `scenes.py`）、
 `assets/film.json`（测试夹具，不是模板）、`assets/design_fixture.json`（金帧基准）、

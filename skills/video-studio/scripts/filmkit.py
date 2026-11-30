@@ -52,9 +52,10 @@ from layoutkit import H, SAFE, SUB_BAND, SUB_MAX_CHARS, TYPE_SCALE, W  # noqa: E
 
 FPS = 30
 SR = 48000
-SUB_MAX_HOLD = None                 # None = 字幕覆盖整句（默认）；设数字则钳住最大停留秒数
 
-# 提示点里好写的语义别名 -> sfxkit 配方名（sfxkit 自己也有同一张表，两边保持一致）
+# 提示点里好写的语义别名 -> sfxkit 配方名。
+# 只收录 scenes/CueBus 常用的这几个；**全量别名以 sfxkit.CUE_ALIASES 为准**（那张表更全）。
+# selfcheck 第 17 条会断言这里每个键都能在 sfxkit 表里找到同名的目标配方。
 CUE_ALIASES = {
     "blip": "ui_blip", "click": "ui_click", "relay": "relay_click", "chirp": "data_chirp",
     "sub": "sub_drop", "reverse": "reverse_swell", "rewind": "tape_rewind",
@@ -224,21 +225,7 @@ def _find_ffmpeg() -> str:
     return _resolve_ffmpeg()[0]
 
 
-def _reset_ffmpeg_cache():
-    """清空探测缓存并立即重探（测试改过 os.environ / cwd 后必须调它）。
-
-    同时刷新模块级 FFMPEG，保证 filmkit.FFMPEG、ffprobe_path()、向上搜索布局
-    在同一个进程里改环境后能拿到新结果。
-    """
-    global FFMPEG
-    _FFMPEG_CACHE.clear()
-    _FFPROBE_CACHE.clear()
-    FFMPEG = _find_ffmpeg()
-    return FFMPEG
-
-
 FFMPEG = _find_ffmpeg()
-PY = sys.executable
 
 
 def _find_ffprobe(ffmpeg=None) -> str:
@@ -560,11 +547,6 @@ def text_w_cached(s: str, size: int, weight: str = "reg", family: str = "sans") 
     return r
 
 
-def clear_text_cache():
-    _wrap_cache.clear()
-    _tw_cache.clear()
-
-
 def draw_multiline(img, xy, lines, f, fill, align="left", line_gap=1.35):
     d = ImageDraw.Draw(img, "RGBA")
     lh = int(f.size * line_gap)
@@ -879,11 +861,6 @@ def trim_silence(pcm, sr=SR, thresh_db=-42.0, keep_ms=80):
     return pcm[a:b]
 
 
-def trim_silence_edges(pcm, sr=SR, thresh_db=-42.0, keep_ms=80):
-    """兼容别名。"""
-    return trim_silence(pcm, sr=sr, thresh_db=thresh_db, keep_ms=keep_ms)
-
-
 # ---------------------------------------------------------------- 音频总线
 class AudioBus:
     """采样级音频总线：确定性、1/SR 精度、可单层重放、可中途打印峰值。
@@ -1126,12 +1103,6 @@ def cue_time(at, scenes=None, total=None, beat_data=None):
             break
     sid = s[:cut]
     raise ValueError("cue at=%r：找不到场景 %r（先跑 layout，或改用 abs:秒）" % (at, sid))
-
-
-def scenes_anchors(scenes):
-    """给配乐引擎分段用的锚点：[{id, kind, start, end}]。"""
-    return [dict(id=s.get("id"), kind=s.get("kind") or "body",
-                 start=float(s["start"]), end=float(s["end"])) for s in scenes]
 
 
 def content_seed(base: int, style: str, content_fp: str, recipe: str, t: float) -> int:
@@ -1613,9 +1584,6 @@ def mix_film(voice, music=None, sfx=None, total=None, sr=SR,
 
 
 # ---------------------------------------------------------------- 配乐来源判定
-MUSIC_PLANS = ("score", "file", "bed", "off", "none", "missing-file", "missing-bpm", "unknown-mode")
-
-
 def music_plan(script, has_music_file: bool = False):
     """统一判定"这次配乐从哪来"，返回 (plan, 说明)。
 
@@ -1686,16 +1654,6 @@ def music_plan(script, has_music_file: bool = False):
 
 
 # ---------------------------------------------------------------- 风格 / 主题
-def _stylekit():
-    """惰性 import stylekit（同目录；缺了就明确报错，而不是静默回落到单一样式）。"""
-    try:
-        import stylekit as ST
-        return ST
-    except Exception as e:                                  # noqa: BLE001
-        raise RuntimeError("找不到 stylekit.py（scenes/render 都依赖它，"
-                           "请与 filmkit.py 放在同一目录）：%s" % e) from e
-
-
 def resolve_theme(script, scene=None):
     """给场景取主题字典。
 

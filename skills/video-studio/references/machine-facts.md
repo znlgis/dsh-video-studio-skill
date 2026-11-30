@@ -74,7 +74,7 @@ Pillow 路线：  墙钟秒数 ≈ 帧数 / 40 / 并行度 + 30%  余量
 
 ```bash
 cd <SKILL_DIR>/scripts
-python selfcheck.py                  # 124 条断言；FAIL 就照提示修环境
+python selfcheck.py                  # 125 条断言；FAIL 就照提示修环境
 python sfxkit.py --selftest          # 音效库（可选模块，装了才跑）
 python musicgen.py --selftest        # 配乐编排器（参数化）
 python scorekit.py --selftest        # 配乐合成原语（不是配乐引擎）
@@ -97,4 +97,4 @@ selfcheck 自己造测试信号、现场调 ffmpeg 编码，**不联网、不依
 >`schemas/film.schema.json` 的存在与合法性一起断言）、第 13 项是「footage.json 契约」
 >（用 `footagekit.load_footage` 载入 `assets/footage/footage.template.json`，并校验
 >`schemas/footage.schema.json` 可解析）。两边的口径一致：**校验规则只允许有一份**，不在这里重写
->——素材剪辑线的契约同样只有一份真源（见 [references/footage.md](references/footage.md)）。
+>——素材剪辑线的契约同样只有一份真源（见 [references/footage.md](footage.md)）。

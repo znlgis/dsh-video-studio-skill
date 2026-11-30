@@ -53,6 +53,198 @@
   与 `providers/flash.js` 同口径——配置错在 `apply` 就炸，不退到异步注入阶段。
 - 删掉 `gates.advisories()`（写了没人调用）与 `_sign = state` 别名；G16 报告节改用统一状态源。
 
+### 第二轮全面复审与修复（3.5.0 内，未升版本号）
+
+> 这一轮把仓库按区域拆给四个只读审计（JS 插件层 / Python 核心 / 媒体与 QA / 素材线与文档），
+> 在 Windows + Linux 双平台实测，修掉二十余处「看起来对、实际不对」的地方。判据仍然一条没放宽，
+> selfcheck 124 条与仓库体检 18 项全绿。
+
+**静默给出错结果（优先修）**
+
+- **`render.py --stage <拼错的名字>` 退 0 且什么都不跑**：单值路径没有做 `STAGES` 校验，拼错时
+  穿过所有分支、最后只打印「门禁汇总 pass 0」并 exit 0（多值路径早就在校验，单值漏了）。
+  现在单值与逗号多值共用一份白名单，非法值当场退出并列出合法值。
+- **设计改了、`--resume` 仍复用旧 scene 分块**：`_scene_chunk_stamp` 读 `script["_theme_fp"]`，
+  而全仓只有读取、**没有任何赋值**，于是配色/字幕样式改动不进指纹，旧段被原样拼接（成片沿用
+  旧主题却退 0）。`resolve_style()` 现在把 `fingerprint.full` 注入 `script["_theme_fp"]`。
+- **单跑 `--stage score` / `--stage audio` 时设计里的配乐参数不生效**：两者都先算
+  `music_plan()`、后 `resolve_style()`，设计里的 `audio.music.mode=off` / `gain_db` / `duck_db`
+  还没写进 script 就被判定（`--stage all` 反而正确）。现在先解析设计再判配乐。
+- **`footage.py --stage accept,typo` 静默吞掉 typo**：side 阶段（accept/explain）在校验未知阶段
+  **之前**提前 return。现在先校验再分流；`cut,typo` 与 `accept,typo` 行为一致。
+- **`hybrid.py --stage normalize` 把 limited 段当 full-range**：滤镜写死 `in_range=pc`，于是
+  render.py 产出的 limited 图文段黑位被抬到约 30（实测同一源 YAVG 23.88 → 36.51，深色背景发灰）。
+  现在省略 `in_range` 交给 swscale 按输入 `color_range` 自动判，只约束 `out_range=tv`。
+- **`render.py --help` 直接崩**：`--deterministic` 的 help 串里裸写 `+22%/帧`，argparse 二次格式化
+  时抛 `ValueError: unsupported format character`。改成 `%%`；`studio.py render --help` 一并恢复。
+- **多 stage 重入丢掉数值 0 的开关**：`--stage qa,cues --llm-cache-min 0` 在子进程里被当默认值
+  0.80 判 G16。现在只跳 `None/False/空串`，数值 0 原样透传。
+
+**门禁/诊断口径**
+
+- **`pyproject.toml` 的断言条数停在 116**（实际 124），且它不在任何门禁的扫描范围内。
+  已对齐 124，并把 `pyproject.toml` 纳入 `ci_check` 第 14 项的文档清单。
+- **`providers/flash.js` / `index.js` 的 costGate 校验缺失**：`cacheHitMin: "high"` 会放行并让注入块
+  打印「≥ NaN%」，而 `llmroute.py` 是直接报错的。现在两层都按同一口径校验未知键/类型/越界；
+  `index.js` 同时补 `stages` 必须是对象。
+- **注入块把 `--require-proposal` 说成 `--stage qa` 的一部分**：它只在 `--stage all` / `frames` 生效。
+  文案改为「出片时加，交付前另跑 `--stage qa --strict-gates`」。
+- **注入块没说清执行侧读哪份路由**：`config.routing` 只渲染成正文，`llmroute.py` 仍读
+  `--routing` > `LLM_ROUTING_JSON` > 示例文件。现在明写这条链路与同步命令。
+- **`diagnose()` 的 orphanRefs 用裸子串匹配**：正文出现「audio」就以为 `references/audio.md`
+  被引用，导致漏报。改为词边界匹配；`--human` 也补上这类条目。
+
+**边界与稳健性**
+
+- **`beatgrid.analyze_samples(x, sr=0)` 抛裸 `ZeroDivisionError`**：公开纯函数按 `ok/why`
+  失败路径返回「采样率非法」，不再甩栈。
+- **`critic` 把竖屏单帧当联系表**：判据写死 `1.6 ≤ w/h ≤ 2.2`，1080×1920 被当成多帧拼图，
+  「文字压出安全区」在竖屏候选上永远不判分（同内容横屏 49 分、竖屏 71 分）。现在竖屏单帧也认。
+- **两处裸 `subprocess.run` 无超时**（GIF 生成、review 抽帧）：坏输入会让管线无限挂起，现在
+  分别设 300 s / 120 s 并给可读错误。
+- **`footage._load_tts` 对畸形 `tts.json` 抛 `TypeError`**：改为指名「顶层必须是数组 / 第几项缺 id、dur」。
+- **`--stage edl` 默认只告警不阻断却不说明**：补一行「未加 `--strict-edl`，本次不阻断」，
+  `references/footage.md` 也补上 `--strict-edl` 的用法与口径。
+
+**文档 / CI / 自检**
+
+- **`references/` 内 12 处链接写成 `references/x.md`**：在 GitHub/编辑器里会被解析成
+  `references/references/x.md`（`ci_check` 因候选含 `SKILL/rel` 而没红）。全部改为同目录相对名。
+- **`stagewatch` 把 `frames` 的 inputs 写成 `audio.wav`/`cues.json`**：画面并不读这两个产物，
+  重跑声音后 `--stage frames --strict-stale` 会误判过时并提示 `rm -rf segments`（与逐段复用相反）。
+  收窄为 `timeline.json`，提示改为 `--resume`（必要时才 `--reset-segments`）。
+- **CI 的 Windows advisory job 只装 numpy/Pillow/opencv**：selfcheck 第 47 条（edge-tts 依赖漂移）
+  在 Windows 侧**永远 skip**，与文件头注释自相矛盾。改为按 `requirements.txt` 装。
+- **`ci.yml` 头部注释与 `pyproject` 注释的数字漂移**：job 数、覆盖清单、「116 条」一并校正。
+- **`README.en.md` 明确覆盖范围**：它只覆盖主管线，素材线 / hybrid / G16 / 评审包 / 剪辑交接
+  以中文版为准（此前没有这句，读者会以为英文版等价）。
+- **`sfx-design.md` 的真峰值精度声明与实测不符**：近 Nyquist 纯音最多低估约 0.8 dB（宽带内容仍在
+  ≤0.05 dB）。文档改为如实描述，并说明母带 -1 dBTP 的余量足以吸收。
+
+### 第三轮优化：以「最少 token 做出最好成片」为唯一目标（3.5.0 内，未升版本号）
+
+> 宗旨落成三条可验证的规则：**常驻少付钱**（SKILL.md 有预算门禁）、**每步少往返**（`make.py` 一条命令）、
+> **少读文档多靠脚本**（确定性判断从文档搬进代码）。实测：常驻 **10,963 → 3,834 token（−65%）**、
+> 插件注入的技能正文 **22,855 → 7,951 字符**，主路径 **20+ 条命令 → 4 条**（`auto` 正常路径只回 5 行），
+> 且质量门禁一条没放宽（selfcheck **125 条**与仓库体检 18 项全绿、金帧像素不变）。
+
+**1) 新增 `scripts/make.py`：低 token 编排器（推荐主路径）**
+
+- `next`（只读）：按 `film.json` / `work/` / `out/` 的产物判断"现在到哪一步"，打印**唯一**该跑的命令；
+  `--json` 给 agent 直接消费（省掉一轮日志解析）。
+- `auto`：问诊 → 提案 → 停（exit 2，打印下一条命令）→ `--candidate A` 确认 → 出片 → 质检；
+  正常路径只回 5~10 行（门禁汇总 + skipped 点名 + 报告路径）。
+- `new` / `verify` / `fix` / `report`：生成剧本骨架 / 只跑质检 / 最小重跑命令 / 交付摘要。
+- **只转发**给 `intake/propose/render`，不改它们的行为；子进程日志全落 `work/logs/`，失败才贴尾巴。
+- 自检新增第 **125** 条守着它：next 指错路、失败摘要把 skipped 混进 fail 都会红。
+
+**2) SKILL.md 从 22,954 字符压到 7,857（常驻 10,963 → 3,834 token）**
+
+- 删掉与 references 重复的：八阶段大表、门禁阈值清单、常见故障表、逐 stage 命令块、film.json 示例（改为 `make.py new`）。
+- 保留全部 25 篇 reference 的"何时读"指针（一行一篇）+ 14 条铁律 + 一条命令路径。
+- 新增体积意识：最重的三篇 reference（frame-qa ~14k / audio ~10k / delivery-gates ~9k）比整个常驻 SKILL.md 还大，
+  所以"先 `--budget` 看账、只挑一篇读"写进了目录开头。
+
+**3) 常驻预算变成 CI 门禁（ci_check 第 11 项）**
+
+- `SKILL.md`（正文 + frontmatter）常驻 token 超过 **4200** 直接红，报错里给"下沉到 references 或交给脚本默认值"的方向。
+- 当前实测 **约 3,830 / 4,200**（留 ~10% 余量）；cookbook：这一项错了不是让你删内容，是让你把内容搬到该在的地方。
+
+**4) `llmroute.py --budget`：把"这次会话要花多少上下文"变成可查的账**
+
+```
+常驻 SKILL.md  3,834 token（正文 3,610 + frontmatter 224）
+稳定前缀         988 token
+阶段契约合计   1,020 token（11 个阶段）
+固定成本合计   5,577 token
+最重 reference：frame-qa 14,113、audio 10,220、delivery-gates 8,708
+读法：按需读一篇（最重那篇 ≈ 常驻的 395%），别一次全读
+```
+
+**5) 删除无用代码 / 简化重复流程（同轮）**
+
+- **删 `scripts/studio.py`（127 行门面）**：`make.py next` 已经承担了"记不住入口时该敲什么"，
+  两套入口并存只会让文档、诊断与 token 预算各多一份；`critic/lint/matchstyle/contract` 这些低频动作
+  直调脚本（--help 仍是最全说明书）。
+- **删 `providers/flash.js` 的三个死导出**（`apply` / `resolve` / `name`）：全仓零调用，
+  等宿主 `ctx.llmRouting` seam（0.2.2-rc.5 的 asar 里不存在）的"预留"就是没人跑的代码。
+- **删 7 处已无引用的常量/私有函数**（render 的 `st_style`、`_atomic_json_retry`；filmkit 的
+  `SUB_MAX_HOLD`、`MUSIC_PLANS`；intake 的 `_default_answers`；reviewpacket 的 `CHECK_BOX`；
+  qavmaf 的 `FRAME_COUNT_TOL`；footageqa 三个旧 F2/F3 阈值常量）——都是"定义了但没人读"或
+  "旧算法遗留"，删前逐个 grep 过引用数为 0，跑完 selfcheck/金帧无变化。
+- **`make.py auto` 默认走快速档**：全量 VMAF（130–180 s）+ ASR（≈40 s）只有交付前才有意义，
+  迭代期默认跳过；交付加 `--full` 或 `verify --strict --full-qa` 补回。输出会明写"快速档"，
+  避免把迭代片误当交付片。
+
+**6) 文档主路径统一**
+
+- README / README.en / SKILL.md 的最短路径都改成 `make.py` 四步（原分步命令折叠进 `<details>` 或挪到中文蹭参考）。
+- `studio.py` 门面加 `make` 子命令；`script-index.md` 补 `make.py` 一行。
+- 修正 `studio.py` 里"14 个 stage"的旧数字（实际 17）。
+
+### 第四轮全面审查：删除重复实现、补齐编排契约（3.5.0 内，未升版本号）
+
+> 这轮盯的是"删完之后对不对"：上一轮删了 200+ 行，这一轮把**新写的 make.py** 与**重复的
+> stdio/画布前置逻辑**查到底。判据仍是"没证据不写"，全部改动跑过 selfcheck 125 / ci_check 18 /
+> 金帧 / 插件入口 / 素材线自检。
+
+**1) `make.py` 的编排契约补齐（低 token 主路径不能靠猜）**
+
+- **问诊 JSON 解析**：`_first_json_line` 只认"整行一个 {...}"，而 `intake --questions --json`
+  是多行输出 → 永远解析失败，把"还没问诊"错报成"[intake --questions] 失败（退出码 0）"。
+  改为 `raw_decode` 扫描，并从 `work/gates.json` 取 skipped 明细（只加 `--strict-gates` 时
+  stdout 才逐条列出，默认只有一句"有 N 项没执行"——那条分支以前永远不生效）。
+- **`--json` 的 stdout 只留 JSON**：缺问诊/缺候选两个"需要人"的分支以前打人类文本，
+  agent 按退出码判断会把"要用户答题"当失败重试。现在两处都输出
+  `{"ok":false,"need":"intake|confirm",...}` 且返回 2，人类提示走 stderr。
+- **next 不再把诊断文本当题材**：问诊 `ready/partial` 时，旧实现把"答完了，还没 --finalize"
+  拼进 `--brief` ——照抄一句就把 intake 的 `topic` 写坏（实测把正确答案改掉）。现在按状态
+  给**占位**命令或 `--finalize` 提示。
+- **产线路由**：问诊选 `footage`/`hybrid` 时，auto 不再把人骗进 propose→render，而是打印
+  对应脚本的完整命令并退 2（只转发，不改语义）。
+- **竖屏**：从 `film.json` 的 `video` 块推 `--layout portrait` 并透传给 propose / render
+  （以前竖屏片在 auto 上必挂在"宽高比不符"）。
+- **状态机补三种真实情形**：`repair`（成片+QC 在、work/ 缺 timeline，指到重建命令而不是重渲）、
+  `done`（五道签核齐且内容指纹一致）、旧签核在内容变化后**必须失效**（回 review）。
+- **其余**：`fix` 不再写盘（next/fix/report 的只读承诺）；日志跟随 `--work`；
+  `propose --confirm` 补 `--script`（否则 --script 指别处时"剧本改了"的 stale 保护静默失效）。
+
+**2) 27 份重复实现收拢成两个模块**
+
+- **新增 `scripts/stdio_setup.py`**：`reconfigure(encoding=...)` 以前抄了 27 份，且**口径分三种**
+  （7 处不判 isatty → 会改掉用户真终端编码；2 处漏 `errors="replace"` → 遇不支持字符直接崩）。
+  现在唯一实现：非 tty 才切、带 replace；21 个入口改成一行委托。ci_check 第 5 项新增判据：
+  再有"不判 isatty / 漏 errors=replace"的 reconfigure 直接红（AST 按函数定位，不误报字符串）。
+- **新增 `scripts/_bootstrap.py`**：`early_layout` 抄了 4 份（render/filmcheck/preflight/propose），
+  其中 3 份**没有白名单校验** —— `--layout bogus` 会先灌进环境变量，让 filmkit 在 import 期抛
+  traceback，argparse 的 choices 报错永远到不了用户眼前。现在一份实现 + 4 个薄包装。
+
+**3) 兑现"删掉没人跑的代码"**
+
+- 上一轮 CHANGELOG 声称删了 `render._atomic_json_retry`，实际漏删（审计抓到的"文档与代码不一致"）——
+  本轮真删。
+- 再删 15 个零引用符号：`_stylekit`×2、`clear_text_cache`、`trim_silence_edges`、
+  `scenes_anchors`、`beat_at`/`bar_at`/`nearest_beat`、`midpoint`、`is_still`、
+  `merge_segments`、`marks_for_scenes`、`_row_edge_energy`、`_str_cores`、`PY`、
+  `FRAME_COUNT_TOL`、`WM_STILLNESS_MIN`、`DEFAULT_OUT_OFFSET_FRAMES`，以及 `_reset_ffmpeg_cache`。
+  逐个 grep 全仓（含 assets/docs）确认零引用后才删，删完 selfcheck/金帧/素材线全绿。
+
+**4) 文档与契约**
+
+- `make.py` 的 `_gate_summary` 以前按 `gates.json` 的 `gates` 键读 skipped（真实结构是
+  `items[]`），于是"没执行（不等于通过）"一行**从未出现过**；且默认模式下 stdout 只有一句汇总。
+  现在从同一次运行的 `QC-REPORT.md` 表格取明细，并按汇总数截断/补差额——既不漏报也不虚报。
+
+- `SKILL.md` 的素材线命令写成位置参数（`footage.py footage.json`，argparse 只认 `--footage`）——
+  照抄必报错，已修；`--batch` 的"首错全停"与实现相反（实际是"预检不过一条都不跑，开跑后单条
+  失败不阻断"），已改。
+- `script-index` 的 footage "10 个 stage" → 12；`_ALL_ORDER` 的 score/beats 顺序与真实 dispatch
+  相反（正是历史上修过的 G14 慢一轮 bug 的形态），已对齐并在用例里钉住。
+- `footage.json` 的 `kind` / `subtitle.family` enum 以前只写在 schema 里、运行期不校验
+  （写错族名 filmkit 静默退 sans）——`load_footage` 现在 fail-closed 校验。
+- `CUE_ALIASES` 两张表注释自称"两边一致"实际已漂移：改注释为"sfxkit 为准"，并加断言
+  同键同目标。
+
 ## 3.4.0 — 场景级增量渲染 / 形态 1 一键编排 / 快速 QA / 中部标签
 
 > 接 3.3.1 的复盘（`docs/COST-REVIEW-2026-11-30.md` 第六节「未做」）。这一版把那次留下的一次性

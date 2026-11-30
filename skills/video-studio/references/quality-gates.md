@@ -248,11 +248,11 @@ python webengine.py textqa ./web/index.html --step 0.2
 自检：python selfcheck.py -> PASS <实测条数> / FAIL 0 / SKIP 0
 ```
 
-`<实测条数>` 照 selfcheck.py 的真实输出填（当前 **124 条**），**不要抄示例里的旧数字**：
+`<实测条数>` 照 selfcheck.py 的真实输出填（当前 **125 条**），**不要抄示例里的旧数字**：
 这一行写死过两个过时值（先是 70、后来 85），而 selfcheck.CASES 早已不是那个数——
 死数字正是文档漂移的源头。仓库里总数口径的唯一真源是 `selfcheck.CASES`；
 `python tools/ci_check.py` 第 14 项会自动比对 SKILL.md / README.md / 分发页文案，
-以及 references/ 与 studio.py 里的总数句式（写成「N 条断言 / 自检 N 条」这类才会被检查）。
+以及 references/ 里的总数句式（写成「N 条断言 / 自检 N 条」这类才会被检查）。
 SKIP 必须写成 0 或逐项说明原因：SKIP != 通过。
 
 ## 附：SKILL.md 正文迁入（原 4 画质清单（这几项决定像不像专业片））
@@ -271,7 +271,7 @@ SKIP 必须写成 0 或逐项说明原因：SKIP != 通过。
 - **调色**：整片一个主色 + 一个强调色，别超过 4 个色相。
 - **音频**：母带 -16 LUFS / 真峰 ≤ -1 dBTP；旁白比间隙响 12 dB 以上；AAC 前留 1.4 dB 余量。
 
-**素材线 / hybrid 底片还要过 F8 与素材预算**（F1–F9 查素材治理与成片对齐，F8 量"画面够不够"；细则见 [references/footage.md](references/footage.md)）：
+**素材线 / hybrid 底片还要过 F8 与素材预算**（F1–F9 查素材治理与成片对齐，F8 量"画面够不够"；细则见 [references/footage.md](footage.md)）：
 
 - **素材预算**（`footagekit.source_budget`，按片长反算独立来源数）：
   `recommended = max(3, ceil(分钟数 × 3))`（推荐 **3 个独立来源/分钟**）、
@@ -320,8 +320,8 @@ SKIP 必须写成 0 或逐项说明原因：SKIP != 通过。
 >       字幕黑底白字不压正文，大字边距均匀，无空洞帧。
 > ```
 >
-> 两处总数别从示例里抄：发版前跑一遍把真实值填进去。真源是 `selfcheck.CASES`（当前 124 条断言）
+> 两处总数别从示例里抄：发版前跑一遍把真实值填进去。真源是 `selfcheck.CASES`（当前 125 条断言）
 > 与 `tools/ci_check.py` 的 `CI_CHECK_COUNT`（当前 18 项）；`tools/ci_check.py` 第 14 项会自动比对
-> 文档里的总数句式（「124 条断言 / 自检 124 条」这类），写错就红——所以示例里不再写死第二个总数。
+> 文档里的总数句式（「125 条断言 / 自检 125 条」这类），写错就红——所以示例里不再写死第二个总数。
 
 > 自查口令：如果一条门禁从来没失败过，先确认它是不是根本测不到。

@@ -190,7 +190,8 @@ def gates(report):
 
 def main():
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        from stdio_setup import setup_stdio
+        setup_stdio()
     except Exception:                                        # noqa: BLE001
         pass
     print("footage 自检（离线；需要 ffmpeg + numpy + PIL）")

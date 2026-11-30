@@ -221,11 +221,9 @@ def _require(cond, msg):
 
 
 def _setup_stdio():
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8")
-        except Exception:
-            pass
+    """输出被重定向时切 UTF-8（唯一实现在 stdio_setup；以前不判断 isatty、也没带 errors）。"""
+    from stdio_setup import setup_stdio
+    setup_stdio()
 
 
 def _clip01(x):

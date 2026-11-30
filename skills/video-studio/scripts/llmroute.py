@@ -256,6 +256,112 @@ def stage_contract(stage, path=""):
                 sha=_sha1_text(text) if text else "", missing=not bool(item))
 
 
+def resident_tokens(skill_dir=None):
+    """常驻上下文 token：SKILL.md 正文 + frontmatter（会话里每轮都在付）。
+
+    口径与 index.js estimateTokens / ci_check._resident_tokens 一致：ASCII/4 + 非 ASCII，
+    向上取整。CI 的门禁（ci_check 第 11 项）用同一个预算常量，两处不能各算各的。
+    """
+    root = skill_dir or SKILL_DIR
+    out = dict(skill_md=0, frontmatter=0, total=0, path="")
+    try:
+        p = os.path.join(root, "SKILL.md")
+        with open(p, encoding="utf-8") as fh:
+            text = fh.read()
+        out["path"] = os.path.relpath(p, root)
+    except OSError:
+        return out
+    parts = text.split("---")
+    fm = parts[1] if len(parts) > 2 else ""
+    out["skill_md"] = estimate_tokens(text) - estimate_tokens(fm)
+    out["frontmatter"] = estimate_tokens(fm)
+    out["total"] = out["skill_md"] + out["frontmatter"]
+    return out
+
+
+def reference_sizes(skill_dir=None):
+    """每篇 reference 的 token 体积（按需加载时"这一趟要花多少"）。
+
+    目录里只写一行"何时读"，不写体积；真去读的时候，模型没有成本感。
+    这里把实测值列出来，配合 SKILL.md 的"先读小的、别全读"才可操作。
+    """
+    root = skill_dir or SKILL_DIR
+    ref_dir = os.path.join(root, "references")
+    out = []
+    try:
+        names = sorted(os.listdir(ref_dir))
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(ref_dir, name), encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        out.append(dict(name=name, tokens=estimate_tokens(text), chars=len(text)))
+    out.sort(key=lambda x: -x["tokens"])
+    return out
+
+
+def budget(skill_dir=None):
+    """一张"这次会话最小要花多少上下文"的账单（确定性估算，不联网）。
+
+    三段相加就是"不读任何 reference 时的固定成本"：
+      常驻  = SKILL.md 正文 + frontmatter（每轮都付）
+      前缀  = assets/llm-prefix.md（模型阶段稳定前缀，逐字节一致才命中缓存）
+      契约  = 每阶段那一小段输入契约（读 reference 的话按 reference 实际大小另算）
+    """
+    root = skill_dir or SKILL_DIR
+    res = resident_tokens(root)
+    # 注意：stable_prefix 的参数是**文件路径**，不是技能目录。传目录会 OSError
+    # 然后静默报 missing=True（第一版就这么写的，--budget 显示"稳定前缀 0 token"）。
+    pf = stable_prefix(os.path.join(root, "assets", "llm-prefix.md"))
+    per_stage = []
+    for stage in STAGE_BY_ID:
+        c = stage_contract(stage, os.path.join(root, "assets", "llm-stage-contracts.json"))
+        per_stage.append(dict(stage=stage, contractTokens=c["tokens"], missing=c["missing"]))
+    min_stage = sum(c["contractTokens"] for c in per_stage)
+    return dict(schema=1, resident=res, prefix=dict(tokens=pf.get("tokens") or 0,
+                                                   sha=pf.get("sha") or "",
+                                                   missing=bool(pf.get("missing"))),
+                contracts=dict(stages=per_stage, total=min_stage),
+                fixed=res.get("total", 0) + (pf.get("tokens") or 0) + min_stage,
+                references=reference_sizes(root),
+                note="常驻 = SKILL.md（每轮）；前缀 + 契约 = 每个模型阶段。"
+                     "读 reference 时另算，按需读一篇而不是全读。")
+
+
+def budget_report(budget_data):
+    """人读版：把账单压成 ≤10 行，并给"还能怎么省"的可执行建议。"""
+    res = budget_data["resident"]
+    lines = ["上下文预算（确定性估算；ascii/4 + 非 ascii/1）",
+             "  常驻 SKILL.md      %5d token（正文 %d + frontmatter %d）"
+             % (res.get("total", 0), res.get("skill_md", 0), res.get("frontmatter", 0)),
+             "  稳定前缀          %5d token%s"
+             % (budget_data["prefix"]["tokens"],
+                "（缺文件！缓存命中会塌）" if budget_data["prefix"]["missing"] else ""),
+             "  阶段契约合计      %5d token（%d 个阶段%s）"
+             % (budget_data["contracts"]["total"], len(budget_data["contracts"]["stages"]),
+                "（缺文件）" if not budget_data["contracts"]["stages"] else ""),
+             "  ── 固定成本合计   %5d token" % budget_data["fixed"]]
+    heavy = sorted(budget_data["contracts"]["stages"], key=lambda x: -x["contractTokens"])[:3]
+    if heavy and heavy[0]["contractTokens"] > 0:
+        lines.append("  最重契约：" + "、".join("%s %d" % (h["stage"], h["contractTokens"])
+                                          for h in heavy))
+    refs = budget_data.get("references") or []
+    if refs:
+        top = refs[:3]
+        lines.append("  最重 reference：" + "、".join("%s %d" % (r["name"].replace(".md", ""), r["tokens"])
+                                                  for r in top))
+        lines.append("  读法：按需读**一篇**（最重那篇 %d token ≈ 常驻的 %.0f%%），别一次全读"
+                     % (top[0]["tokens"], 100.0 * top[0]["tokens"] / max(1, res.get("total", 1))))
+    lines.append("  省法：常驻只留铁律与一条命令（细节下沉 references）；"
+                 "阶段只发契约不发原文；能用规则算的不要调模型。")
+    return "\n".join(lines)
+
+
 def stage_prefix_id(stage, routing=None, prefix=None):
     """阶段前缀 id = 稳定前缀 sha + 该阶段输入契约 + 该阶段解析出的实现。
 
@@ -1028,6 +1134,12 @@ def _build_parser():
                     help="片长秒数（缺省读 <work>/timeline.json）")
     ap.add_argument("--cache-min", type=float, default=None, help="覆盖 G16 缓存命中率下限")
     ap.add_argument("--output-budget", type=int, default=None, help="覆盖 G16 输出预算基数")
+    ap.add_argument("--contract", default="", metavar="STAGE",
+                    help="只打印该阶段的紧凑输入契约（约 70–120 token）；替代整篇 reference")
+    ap.add_argument("--contracts", action="store_true",
+                    help="列出全部阶段契约的 id 与 token（挑一个再 --contract <id>）")
+    ap.add_argument("--budget", action="store_true",
+                    help="上下文预算账单：常驻 SKILL.md / 稳定前缀 / 阶段契约各多少 token")
     ap.add_argument("--projection", action="store_true", help="改造前后 token 对照（可复现估算）")
     ap.add_argument("--film", default="", help="--projection 时附上剧本 token 量")
     ap.add_argument("--markdown", action="store_true", help="表格/结果输出 markdown")
@@ -1039,10 +1151,10 @@ def _build_parser():
 def main(argv=None):
     ap = _build_parser()
     a = ap.parse_args(argv)
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:                                   # noqa: BLE001
+    try:
+        from stdio_setup import setup_stdio
+        setup_stdio()
+    except Exception:                                   # noqa: BLE001
             pass
     try:
         routing = load_routing(a.routing, raw=(a.routing_json or None))
@@ -1060,6 +1172,46 @@ def main(argv=None):
             print(m)
         print("selfcheck:", "PASS" if ok else "FAIL")
         return 0 if ok else 1
+    if a.contracts:
+        contracts_path = os.path.join(SKILL_DIR, "assets", "llm-stage-contracts.json")
+        rows = []
+        for s in stage_contracts(contracts_path):
+            c = stage_contract(s, contracts_path)
+            rows.append(dict(stage=s, tokens=c["tokens"]))
+        if not rows:
+            # 缺文件时静默打一张空表 + 退 0，等于说"契约都在"——与"skipped 不等于通过"冲突。
+            sys.stderr.write("找不到阶段契约：%s（技能目录被裁过？\n）" % contracts_path)
+            return 2
+        rows.sort(key=lambda x: -x["tokens"])
+        if a.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+        else:
+            print("阶段契约（只发这一段，不发整篇 reference）：")
+            for r in rows:
+                print("  %-22s %4d token" % (r["stage"], r["tokens"]))
+            print("取一条：llmroute.py --contract <stage>")
+        return 0
+    if a.contract:
+        stage = str(a.contract).strip()
+        c = stage_contract(stage)
+        if c.get("missing") or not c.get("text"):
+            sys.stderr.write("没有这个阶段的契约：%r（可选 %s）\n"
+                             % (stage, " / ".join(STAGE_BY_ID)))
+            return 2
+        if a.json:
+            print(json.dumps(dict(stage=stage, tokens=c["tokens"],
+                                  contract=json.loads(c["text"])), ensure_ascii=False, indent=2))
+        else:
+            print("# %s（%d token；只发这段，不要附整篇 reference）" % (stage, c["tokens"]))
+            print(c["text"])
+        return 0
+    if a.budget:
+        data = budget()
+        if a.json:
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+        else:
+            print(budget_report(data))
+        return 0
     if a.prefix:
         pf = stable_prefix()
         info = dict(path=os.path.relpath(pf["path"], SKILL_DIR), sha=pf["sha"],

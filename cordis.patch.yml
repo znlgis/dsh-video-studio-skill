@@ -1,5 +1,6 @@
-# dsh bundle patch: inserts this plugin into a profile's layer stack so the
-# filesystem skill provider mounts the bundled skills/ tree (see index.js).
+# dsh bundle patch: inserts this plugin into a profile's layer stack.
+# The plugin registers its own bundled-skill provider in apply() (0.2.x main path),
+# so nothing else needs to mount skills/ — see index.js §「为什么自带 provider」.
 - insert:
     - id: video-studio
       name: '@dsh-gis/dsh-video-studio-skill'

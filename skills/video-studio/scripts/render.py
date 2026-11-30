@@ -51,27 +51,12 @@ sys.path.insert(0, str(HERE))
 def _early_layout(argv=None):
     """在 import filmkit **之前**把 --layout 落到环境变量。
 
-    为什么要在模块顶部做：`scenes.py` 写的是 `from filmkit import W, H`，而 filmkit
-    的 W/H 来自 layoutkit —— 值在**导入那一刻**就绑死了。等到 argparse 解析完再设
-    环境变量，此时画布早就定了，`--layout portrait` 会静默失效（最坏的那种 bug：
-    用户以为在出竖屏，实际出的是横屏）。所以这里先扫一遍 argv，argparse 后面照常解析。
-
-    只认 `--layout X` 与 `--layout=X` 两种写法；别的参数一概不碰。
+    Thin wrapper：真正实现在 _bootstrap.early_layout（唯一一份，含白名单校验）。
+    必须在模块顶部、业务 import 之前调用：scenes.py 的 `from filmkit import W, H`
+    在导入那一刻就绑死了画布。
     """
-    args = list(sys.argv[1:] if argv is None else argv)
-    want = ""
-    for i, tok in enumerate(args):
-        if tok == "--layout" and i + 1 < len(args):
-            want = args[i + 1]
-            break
-        if tok.startswith("--layout="):
-            want = tok.split("=", 1)[1]
-            break
-    # 只认 argparse 允许的两个值：非法值（--layout bogus / --layout --stage）若先灌进
-    # 环境变量，filmkit 会在 import 期抛 RuntimeError traceback，argparse 的 choices
-    # 报错永远到不了用户眼前。
-    if want in ("landscape", "portrait"):
-        os.environ["VIDEO_STUDIO_LAYOUT"] = want
+    from _bootstrap import early_layout
+    return early_layout(argv)
 
 
 _early_layout()
@@ -83,6 +68,12 @@ import stagewatch as SW
 STAGES = ("style", "tts", "layout", "cues", "score", "sfx", "audio", "frames",
           "mux", "qa", "beats", "stills", "review", "editlist", "jianying",
           "accept", "explain", "all")
+
+# 两处直接调 ffmpeg 的超时上限（秒）：filmkit._run 统一 900s 并转成可读 RuntimeError，
+# 这两个附带动作以前是裸 subprocess.run —— 坏输入会让整条管线无限挂起。
+# GIF 只是"快速看一眼"的派生产物；抽一帧更该是秒级。
+GIF_TIMEOUT_S = 300
+FRAME_EXTRACT_TIMEOUT_S = 120
 
 # _render_range 每帧都要主题：按 script 对象缓存一次，避免每帧重新解析（几百毫秒的浪费）
 _THEME_CACHE = {}
@@ -336,13 +327,17 @@ def _to_gif(mp4, gif, fps=12, width=640):
     不是交付物：它没有声音、色彩也被量化。真正的交付仍是 mp4。
     """
     pal = gif + ".palette.png"
-    _run_ff = K._run if hasattr(K, "_run") else None
     vf1 = "fps=%d,scale=%d:-1:flags=lanczos,palettegen=stats_mode=diff" % (fps, width)
     vf2 = "fps=%d,scale=%d:-1:flags=lanczos,paletteuse=dither=bayer:bayer_scale=3" % (fps, width)
     for args in ([K.FFMPEG, "-y", "-v", "error", "-i", str(mp4), "-vf", vf1, pal],
                  [K.FFMPEG, "-y", "-v", "error", "-i", str(mp4), "-i", pal,
                   "-lavfi", vf2, "-loop", "0", str(gif)]):
-        p = subprocess.run(args, capture_output=True)
+        # 必须带 timeout：这里以前是裸 subprocess.run，坏输入/卡死的 ffmpeg
+        # 会把整条管线无限挂起，而 GIF 只是"快速看一眼"的附带产物。
+        try:
+            p = subprocess.run(args, capture_output=True, timeout=GIF_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("GIF 生成超时（>%d s）：%s" % (GIF_TIMEOUT_S, os.path.basename(gif)))
         if p.returncode != 0:
             raise RuntimeError("GIF 生成失败: " + p.stderr.decode("utf-8", "replace")[:400])
     try:
@@ -352,46 +347,12 @@ def _to_gif(mp4, gif, fps=12, width=640):
     return gif
 
 
-def _atomic_json_retry(path, obj, tries=3, sleep_s=0.1):
-    """原子写 JSON + 有限退避。
-
-    Windows 上文件被杀毒/预览进程短暂占用时，一次写入失败会让**整片**跑挂。
-    只对"可重试的写状态"退避，不对内容生成盲目重试（那会掩盖真错误）。
-    """
-    last = None
-    for i in range(max(1, int(tries))):
-        try:
-            d = os.path.dirname(os.path.abspath(str(path)))
-            if d:
-                os.makedirs(d, exist_ok=True)
-            tmp = str(path) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(obj, fh, ensure_ascii=False, indent=1)
-            os.replace(tmp, str(path))
-            return True
-        except OSError as e:                                # noqa: BLE001
-            last = e
-            time.sleep(sleep_s * (i + 1))
-    print("   [WARN] 写 %s 失败（重试 %d 次）：%s" % (path, tries, last))
-    return False
-
-
 def _need(cond, msg):
     if not cond:
         raise SystemExit("[前置产物缺失] " + msg)
 
 
 # ---------------------------------------------------------------- 风格解析
-def _stylekit():
-    """惰性 import stylekit；缺文件时给一句能照着做的错，而不是 ModuleNotFoundError。"""
-    try:
-        import stylekit as ST
-        return ST
-    except Exception as e:                                  # noqa: BLE001
-        raise SystemExit("[缺少 stylekit] render.py 需要同目录的 stylekit.py"
-                         "（skills/video-studio/scripts/stylekit.py）：%s" % e) from None
-
-
 def _design_path(work):
     return os.path.join(str(work), "design.json") if work else ""
 
@@ -485,6 +446,12 @@ def resolve_style(script, work=None, verbose=True):
     plan = _plan_from_design(script, work, verbose=verbose)
     if plan is not None:
         script["_style"] = plan
+        # 主题指纹：scene 分块（_scene_chunk_stamp）与 chunk 计划指纹都读它。
+        # 以前全仓只有读取、没有赋值，于是 design.json 改了配色/字幕样式后
+        # `--resume` 仍会复用旧段（"本段输入未变"），成片沿用旧主题却退 0。
+        _fp_full = (plan.get("fingerprint") or {}).get("full")
+        if _fp_full:
+            script["_theme_fp"] = str(_fp_full)
         if work and verbose:
             try:
                 os.makedirs(work, exist_ok=True)
@@ -589,10 +556,6 @@ def _print_style(plan):
           % (p["lead"], p["tail"], p["min_dur"], p["item_stagger"]))
 
 
-def st_style(script, work):
-    print("== Style")
-    plan = resolve_style(script, work)
-    _print_style(plan)
     return plan
 
 
@@ -1346,6 +1309,10 @@ def st_score(script, work, tl):
     明确报错并给迁移指引，不用 scorekit 的配乐模板兜底（零模板）。
     """
     print("== Score")
+    # 先解析设计：music_plan 要读 script["_style"] 里由 design 落下来的
+    # audio.music.* 覆盖（bpm/mode/gain_db）。以前这里先算 music_plan、后 resolve_style，
+    # 于是单跑 --stage score 时设计里的 bpm / mode=off 全部不生效（--stage all 反而对）。
+    plan_s_pre = resolve_style(script, work)
     mus = script.get("music") or {}
     music_path = os.path.join(work, "music.wav")
     plan, why = K.music_plan(script, has_music_file=os.path.exists(music_path))
@@ -1363,7 +1330,7 @@ def st_score(script, work, tl):
     # scorekit 没有风格表（本技能不提供模板），它的 render() 只剩 legacy 逐样本兼容路径。
     # 所以这里**没有 scorekit 回退**：scorekit 一旦回来当兜底，成片音乐就又变成一套
     # 固定模板，与"每条视频都不一样"直接冲突。
-    plan_s0 = resolve_style(script, work)
+    plan_s0 = plan_s_pre
     if plan_s0.get("legacy"):
         raise SystemExit(
             "[score] legacy 配乐路径已移除（零模板）：\n"
@@ -1539,6 +1506,9 @@ def st_audio(tl, work, script):
     total = float(tl["total"])
     voice = _voice_track(tl, script)
 
+    # 先解析设计再算 music_plan：design.audio.music.*（mode/gain_db/duck_db）要先进
+    # script 的缺省位，否则单跑 --stage audio 会把"设计说不要配乐"判成"沿用旧 music.wav"。
+    plan_s = resolve_style(script, work)
     mus = script.get("music") or {}
     music = None
     music_path = os.path.join(work, "music.wav")
@@ -1581,7 +1551,6 @@ def st_audio(tl, work, script):
         sfx = bus.bus[: int(round(total * K.SR))].copy()
         print("   音效: 旧版转场 whoosh（没有 cues.json）")
 
-    plan_s = resolve_style(script, work)
     # 风格化的 duck 深度：轻快/极简风格的配乐更"薄"，让位可以浅一点；
     # 电影/史诗要压得更狠。用户显式写 music.duck_db 时永远以用户为准。
     # 整体 +1 dB 的来由：更低的值（2.0/2.5/3.0/4.5）下配乐只比音效低 1.5 dB、duck 仅 3 dB，
@@ -2879,7 +2848,8 @@ def st_review(tl, work, script, out_mp4, report_path=""):
             cmd = [K.FFMPEG, "-y", "-v", "error", "-ss", "%.4f" % sec, "-i", str(out_mp4),
                    "-frames:v", "1", p]
             try:
-                r = subprocess.run(cmd, capture_output=True)
+                # 与 K._run 同口径：抽一帧不该无限等（坏成片会让 review 阶段挂死）
+                r = subprocess.run(cmd, capture_output=True, timeout=FRAME_EXTRACT_TIMEOUT_S)
             except Exception as e:                          # noqa: BLE001
                 missing.append("%s %s: %s" % (sid, kind, e))
                 continue
@@ -3718,7 +3688,7 @@ def main():
     ap.add_argument("--no-preflight", action="store_true",
                     help="跳过渲染前资源预检（会在 QC 报告里留痕，不算通过）")
     ap.add_argument("--deterministic", action="store_true",
-                    help="浏览器引擎（--engine web）跨会话字节级可复现：软件光栅，代价约 +22%/帧。"
+                    help="浏览器引擎（--engine web）跨会话字节级可复现：软件光栅，代价约 +22%%/帧。"
                          "PIL 引擎本身就是确定性的，不需要它。（等价于 WEBENGINE_DETERMINISTIC=1）")
     ap.add_argument("--preview", default="",
                     help="只渲前 N 秒做预览片（出 out/preview/*.mp4 + .gif），不写交付报告")
@@ -3739,12 +3709,15 @@ def main():
     #    而不是在进程内循环——每个 stage 的收尾（gates/manifest 落盘、退出码）都按单 stage
     #    语义写好了，进程内循环会把"一次运行的结论"拆散。重入用环境变量防无限递归。
     _stage_raw = str(getattr(a, "stage", "all") or "all").strip()
+    # 单值也要校验：以前 --stage typo 会穿过所有分支，最后只打印"门禁汇总 pass 0 · fail 0"
+    # 并退出 0——看上去像"这个阶段跑完了"，实际一步没跑（多值路径早就在校验，单值漏了）。
+    _stage_parts = [s.strip() for s in _stage_raw.split(",") if s.strip()]
+    _bad_any = [s for s in _stage_parts if s not in STAGES]
+    if _bad_any:
+        raise SystemExit("[stage] 不认识这些阶段：%s\n  合法值：%s"
+                         % ("、".join(_bad_any), " / ".join(STAGES)))
     if "," in _stage_raw and not os.environ.get("FILMKIT_STAGE_REENTRY"):
-        _wanted = [s.strip() for s in _stage_raw.split(",") if s.strip()]
-        _badstage = [s for s in _wanted if s not in STAGES]
-        if _badstage:
-            raise SystemExit("[stage] 不认识这些阶段：%s\n  合法值：%s"
-                             % ("、".join(_badstage), " / ".join(STAGES)))
+        _wanted = _stage_parts
         _order = {n: i for i, n in enumerate(STAGES)}
         _wanted = sorted(dict.fromkeys(_wanted), key=lambda s: _order.get(s, 999))
         print("[stage] 多阶段：%s（按依赖顺序逐个执行）" % " → ".join(_wanted))
@@ -3752,7 +3725,12 @@ def main():
         for _st in _wanted:
             _argv = [sys.executable, os.path.abspath(__file__)]
             for _k, _v in vars(a).items():
-                if _k in ("stage", "cost", "jobs") or _v in (None, False, "", 0):
+                # 只跳过 None / False / 空串：数值 0 是**有效开关值**
+                # （--llm-cache-min 0 / --llm-output-budget 0 / --jobs 0 等），
+                # 以前用 `or _v in (..., 0)` 把它一起丢掉，子进程会按默认值跑。
+                if _k in ("stage", "cost", "jobs"):
+                    continue
+                if _v is None or _v is False or _v == "":
                     continue
                 _flag = "--" + _k.replace("_", "-")
                 if isinstance(_v, bool):
@@ -3859,7 +3837,9 @@ def main():
     # --stage all 的真实顺序（与下面 dispatch 的先后一致）：beats 必须排在 cues 前
     # （cue 的 beat: 锚点要靠网格解析），editlist 排在 qa 后（要读 cues.json 的音效落点）。
     # jianying 不在里面：它是出口（要 --no-subs 的干净画面），不是出片必经。
-    _ALL_ORDER = ("style", "tts", "layout", "beats", "cues", "score", "sfx", "audio",
+    # 顺序必须与下面的 dispatch 一致：**score 在 beats/cues 之前**——cues 要对着这一版的
+    # music.wav 解拍（G14 的 musicFp 校验），排后面会拿上一轮的音乐建网格。
+    _ALL_ORDER = ("style", "tts", "layout", "score", "beats", "cues", "sfx", "audio",
                   "frames", "mux", "qa", "editlist")
 
     def _planned(stage_name):

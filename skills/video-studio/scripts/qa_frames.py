@@ -1519,12 +1519,9 @@ def _draw_png(rep, film, fps, duration, events, out_png):
 
 # ---------------------------------------------------------------- 命令行输出
 def _utf8_stdout():
-    """CLI / selftest 里把 stdout/stderr 设成 UTF-8，避免 Windows 控制台编码炸中文。"""
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:               # noqa: BLE001
-            pass
+    """输出被重定向时切 UTF-8（唯一实现在 stdio_setup，见该模块头注释）。"""
+    from stdio_setup import setup_stdio
+    setup_stdio()
 
 
 def _print_summary(rep, film, out_json=None, out_png=None):

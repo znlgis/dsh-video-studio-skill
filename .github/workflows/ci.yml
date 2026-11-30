@@ -1,13 +1,14 @@
 # 仓库体检 + 技能自检。
 #
-# 一共 5 个 job（开发机上的本地等价物见 README「仓库自检」一节）：
+# 一共 5 个 job 名 / 6 个 runner（repo 的 matrix 展开成 Ubuntu+Windows 两跑；
+# 开发机上的本地等价物见 README「仓库自检」一节）：
 #   repo           —— tools/ci_check.py 的 18 项（py/js 语法、JSON+版本一致性、技能清单、
 #                     依赖白名单、打包卫生、文档路径与相对链接、3.9 语法、Markdown 围栏、
 #                     workflow 语法、单文件体积、film.json / footage.json 契约、断言条数一致、
 #                     素材预算与 hybrid 形态路由、G13 注册、包面清单完整）。
 #                     不需要 ffmpeg、字体、网络，任何平台都能跑，所以 Ubuntu + Windows 各跑一遍
 #                     （matrix 展开 = 2 个 runner）。
-#   skill          —— skills/video-studio/scripts/selfcheck.py：124 条针对真实缺陷的回归断言
+#   skill          —— skills/video-studio/scripts/selfcheck.py：125 条针对真实缺陷的回归断言
 #                     （数为准的是 CASES 列表，不是文档里的任何数字）。
 #                     需要 ffmpeg（含 libx264/aac/loudnorm）+ 中文字体；Python 依赖按
 #                     skills/video-studio/requirements.txt 装（numpy/Pillow/edge-tts/cv2）。
@@ -16,7 +17,9 @@
 #                     词级时间戳静默退化成整句字幕。可选模块（sfxkit/scorekit/webengine/qa_frames）
 #                     缺失时自检标 SKIP 而不是 FAIL。
 #   skill 里另有几个"整条产线"的自检：素材线 footage_selftest（F1–F9 全链路）、
-#   hybrid 风格对齐 matchstyle_selftest（配色同族 + 左右黑带回归）、以及各模块 --selftest。
+#   hybrid 风格对齐 matchstyle_selftest（配色同族 + 左右黑带回归）、以及各模块 --selftest
+#   （sfxkit / scorekit / musicgen / qaasr / qavmaf / qa_frames / silhouette_qa /
+#   scenes_hybrid / audio_similarity --strict / 无 scipy 兜底）。
 #   web            —— webengine.py --selftest：真起无头浏览器跑页面契约与逐帧截图。
 #   py39           —— 独立 job（**不在 repo 的 matrix 里**）：让 ci_check 第 8 项「3.9 语法兼容」
 #                     那条断言真的在 3.9 上执行过。
@@ -136,7 +139,7 @@ jobs:
       # scipy 决定 sfxkit 走 IIR 还是 FFT 兜底（两条路径都要有覆盖，见下一步）。
       # 按 requirements.txt 装（而不是手抄一份）：这份文件里的**上界**只有真装上才验证得到。
       # 其中 edge-tts 是必需依赖，也是 selfcheck 第 47 条（依赖漂移体检）的判定对象——
-      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"124 条全绿"。
+      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"125 条全绿"。
       # 上游改了 Communicate(boundary=...) 时会静默退化成整句字幕，正是这条断言要抓的。
       - name: install python deps
         run: |
@@ -317,10 +320,13 @@ jobs:
           python-version: "3.12"
       - name: install ffmpeg
         run: choco install ffmpeg -y --no-progress
+      # 按 requirements.txt 装（与 Linux skill job 同口径）：selfcheck 第 47 条依赖
+      # edge-tts 的 Communicate(boundary=...)，只装 numpy/Pillow/opencv 时那条**永远 skip**，
+      # 而 advisory job 的绿就代表"Windows 侧依赖漂移没人看"——与文件头注释自相矛盾。
       - name: install python deps
         run: |
           python -m pip install --upgrade pip
-          pip install numpy Pillow opencv-python-headless
+          pip install -r skills/video-studio/requirements.txt
       - name: selfcheck
         working-directory: skills/video-studio/scripts
         env:

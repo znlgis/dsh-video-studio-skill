@@ -37,9 +37,15 @@ if HERE not in sys.path:
 STAGES = ("footage", "graphic", "endcard", "normalize", "concat")
 
 # 三段统一到这个规格：与 render.py 的默认输出一致，且都是 yuv420p limited range。
+#
+# 输入 range **不能写死**：素材段的 yuvj420p 是 full-range，而 render.py 产出的图文段是
+# yuv420p limited-range。以前这里写死 `in_range=pc`（把每一段都当 full-range 解释），
+# 于是 limited 的图文段黑位被抬到约 30：实测同一源 YAVG 23.88 -> 36.51，深色背景整片发灰。
+# 省略 in_range 走 swscale 的 auto（按输入帧的 color_range 元数据判断），两类源都对；
+# 只强约束输出 out_range=tv + yuv420p，拼接时才不会偏色。
 VIDEO_ARGS = ["-c:v", "libx264", "-preset", "medium", "-crf", "18",
               "-pix_fmt", "yuv420p", "-r", "30",
-              "-vf", "fps=30,scale=1920:1080:in_range=pc:out_range=tv,format=yuv420p"]
+              "-vf", "fps=30,scale=1920:1080:out_range=tv,format=yuv420p"]
 AUDIO_ARGS = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
 
 

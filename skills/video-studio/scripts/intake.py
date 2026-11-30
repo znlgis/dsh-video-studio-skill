@@ -468,11 +468,6 @@ def question_payload(topic=""):
     return rows
 
 
-def _default_answers():
-    return {q["id"]: q["default"] for q in QUESTIONS
-            if q.get("default") and q["kind"] != "text"}
-
-
 def _norm_value(q, raw):
     """把用户答案规整成题目的取值：认选项 value，也认选项 label 的原话。"""
     text = str(raw or "").strip()

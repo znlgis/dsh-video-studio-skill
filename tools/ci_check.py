@@ -21,7 +21,9 @@
   9  Markdown 围栏成对（不平衡会让整篇渲染成代码块；按围栏状态机判，不是数出现次数）
   10  CI workflow：step 名的裸冒号（会让整份 workflow 静默不跑），
      以及 run 里 python <路径>.py 指向的文件必须存在
-  11  体积：单个受检文本文件不超过 400 KB（媒体资产与缓存目录不计）
+  11  体积 + 常驻预算：单个受检文本文件不超过 400 KB（媒体资产与缓存目录不计）；
+          常驻上下文（SKILL.md 正文 + frontmatter）不超过 RESIDENT_TOKEN_BUDGET——
+          常驻文本每轮都在付钱，膨胀了要下沉到 references 或交给脚本默认值
   12  film.json 契约：schemas/film.schema.json + scripts/filmcheck.py --json 校验夹具（skipped=true 也算失败）
   13  footage.json 契约：schemas/footage.schema.json 用 jsonschema 真校验回归样例与模板，
       再 exec footagekit.load_footage 载入模板（缺 jsonschema / numpy / Pillow 时记 SKIP ——
@@ -60,6 +62,8 @@ ALLOWED_THIRD_PARTY = {"numpy", "PIL", "cv2", "scipy", "edge_tts", "playwright",
                        "faster_whisper"}
 # 同目录同级模块（拷走整个目录后仍能互相 import）
 LOCAL_MODULES = {"filmkit", "sfxkit", "scorekit", "webengine", "qa_frames", "render", "selfcheck",
+                 # stdout/stderr 编码（非 tty 切 UTF-8）：全仓唯一实现，以前 21 份抄写且口径不一
+                 "stdio_setup", "_bootstrap",
                  "llmroute",  # G16 成本门禁（纯标准库，与 gates/stagewatch 同口径）
                  # 独立终检（评审包）、验收帧/音轨偏移、节拍网格：纯函数模块，不引第三方
                  "reviewkit", "reviewpacket", "reviewbrief", "audio_offset", "beatgrid",
@@ -419,7 +423,38 @@ def t_deps():
                     continue
                 bad.append("%s: import %s（不在白名单）" % (p.name, top))
     assert not bad, "；".join(sorted(set(bad)))
-    return "白名单：stdlib + %s" % "/".join(sorted(ALLOWED_THIRD_PARTY))
+    # `reconfigure(encoding=...)` 只查**两种已知错法**，不强制所有调用都改成委托：
+    #   ① 不判断 isatty —— 会把用户真终端的编码也改掉（注释里警告过，实测 7 处这么写）；
+    #   ② 漏 errors="replace" —— 终端不支持的字符直接抛 UnicodeEncodeError（实测 2 处）。
+    # 想改成 `from stdio_setup import setup_stdio` 也可以（那是唯一实现），但不强制：
+    # 大范围重构的风险高于收益，门禁只需要挡住"再抄一份错的"。
+    bad_stdio = []
+    for p in _py_files():
+        if p.name in ("ci_check.py", "stdio_setup.py"):
+            continue                    # 本文件是判据自身；stdio_setup 是唯一允许的实现处
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = [n for n in ast.walk(fn)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                     and n.func.attr == "reconfigure"]
+            if not calls:
+                continue
+            seg = ast.get_source_segment(open(p, encoding="utf-8").read(), fn) or ""
+            guarded = "isatty" in seg
+            for call in calls:
+                has_err = any(kw.arg == "errors" for kw in call.keywords)
+                if not guarded:
+                    bad_stdio.append("%s:%d 的 %s() 没判 isatty（会改掉用户终端编码）"
+                                     % (p.name, fn.lineno, fn.name))
+                    break
+                if not has_err:
+                    bad_stdio.append("%s:%d 的 %s() 没带 errors=replace（遇到不支持字符会炸）"
+                                     % (p.name, call.lineno, fn.name))
+    assert not bad_stdio, "；".join(sorted(set(bad_stdio))[:6])
+    return ("白名单：stdlib + %s；stdio reconfigure 都带 isatty + errors=replace"
+            % "/".join(sorted(ALLOWED_THIRD_PARTY)))
 
 
 # ---------------------------------------------------------------- 5 打包卫生
@@ -595,6 +630,40 @@ def t_doc_refs():
 
 
 # ---------------------------------------------------------------- 7 体积
+def _resident_tokens():
+    """常驻上下文的 token 估算（口径与 index.js estimateTokens / llmroute.estimate_tokens 一致）。
+
+    为什么这条门禁必须存在：SKILL.md 会随会话常驻，是**每一轮都在付的固定成本**。
+    没有上限时它只会单向膨胀（实测曾长到 11k token，比整条链真正需要的指令还多），
+    而"多写一点更保险"的直觉恰好与省 token 的宗旨相反——该下沉到 references 的
+    应当下沉，该交给脚本默认值的应当交给脚本。
+    """
+    out = {}
+    skill = SKILL / "SKILL.md"
+    if not skill.is_file():
+        return out
+
+    def _est(text):
+        ascii_n = sum(1 for ch in text if ord(ch) < 128)
+        other = len(text) - ascii_n
+        return int(-(-(ascii_n / 4.0 + other) // 1))
+
+    text = skill.read_text(encoding="utf-8")
+    parts = text.split("---")
+    fm = parts[1] if len(parts) > 2 else ""
+    # 正文 = 全文 - frontmatter。以前分别对全文与 frontmatter 各算一次再相加，
+    # frontmatter 被算了两遍（实测虚高约 220 token，逼近预算时会误红）。
+    out["frontmatter"] = _est(fm)
+    out["SKILL.md"] = max(0, _est(text) - out["frontmatter"])
+    return out
+
+
+# 常驻预算：SKILL.md 正文 + frontmatter 合计上限。超过就说明"该下沉的没下沉"。
+# 数值不是拍脑袋：压缩后实测 ~3.7k（正文 3.6k + frontmatter 0.2k），留 ~15% 余量给
+# 新增铁律/命令；reference 仍按需加载，不进这个预算。
+RESIDENT_TOKEN_BUDGET = 4200
+
+
 def t_size():
     big = []
     checked = 0
@@ -612,10 +681,17 @@ def t_size():
     assert not big, "；".join(big)
     assert checked > 0, ("体积检查一个文件都没查到：路径过滤把整个仓库跳过了"
                          "（absolute parts vs SIZE_SKIP_DIRS？）")
+    resident = _resident_tokens()
+    used = sum(resident.values())
+    assert used <= RESIDENT_TOKEN_BUDGET, (
+        "常驻上下文 %d token 超预算 %d（SKILL.md ~%d + frontmatter %d）："
+        "先把细节下沉到 references/，或把默认值交给脚本（make.py next / 诊断报错）——"
+        "常驻文本是每轮都在付的成本"
+        % (used, RESIDENT_TOKEN_BUDGET, resident.get("SKILL.md", 0), resident.get("frontmatter", 0)))
     # 文案必须与判定口径一致：旧文案写"所有文本文件"，实际却把 .jpg 也算进来，于是读者看到
     # "文本文件太大"却找不到大文本文件。"受检"= 跳过缓存目录与媒体后缀之后剩下的文件。
-    return ("%d 个受检文本文件 < %.0f KB（媒体资产与缓存目录不计）"
-            % (checked, MAX_FILE_BYTES / 1024.0))
+    return ("%d 个受检文本文件 < %.0f KB（媒体资产与缓存目录不计）；常驻上下文 %d/%d token"
+            % (checked, MAX_FILE_BYTES / 1024.0, used, RESIDENT_TOKEN_BUDGET))
 
 
 
@@ -1009,7 +1085,7 @@ def _strip_ordinals(line):
     """把「第 54 条」「第 52–55 条」「第 71、72 条」这类序数引用换成占位。
 
     旧实现只在序数紧贴数字（「第54条」）时排除；文档普遍写成带空格的
-    「第 54 条」，而 references/ 与 studio.py 一旦纳入扫描，这些序数就会
+    「第 54 条」，而 references/ 一旦纳入扫描，这些序数就会
     被当成「总数写错」报假红。
     """
     return _ORDINAL_RE.sub("第N条", line)
@@ -1072,11 +1148,13 @@ def t_case_count():
             ROOT / ".github" / "workflows" / "ci.yml",
             ROOT / "marketplace-entry.json"]
     docs += sorted((ROOT / "locale").glob("*.json"))
-    # references/ 是 Agent 真正按需加载的说明书，studio.py 的 check 子命令描述也写死过条数：
+    # references/ 是 Agent 真正按需加载的说明书，也写死过条数：
     # 两处都不在旧清单里，于是 v2.7.2 实测仍有 77 / 85 / 97 三个过时数字在流通。
     # 扫描它们，过期数字才会被这条检查当场抓住，而不是靠人翻文档发现。
     docs += sorted((SKILL / "references").glob("*.md"))
-    docs.append(SCRIPTS / "studio.py")
+    # pyproject.toml 的注释里也写着断言条数（曾停在 116 而 CASES 已 124），
+    # 它不在任何文档门禁的扫描范围内，于是过时数字永远查不到。
+    docs.append(ROOT / "pyproject.toml")
     # 只认**总数句式**："72 条全绿 / 72 条断言 / 自检 72 条"。
     # "selfcheck 第 35/36 条" 这种序数引用不能算总数——第一版正则就是这样误伤了 4 处。
     # 分发页文案（marketplace）写的是"自检 69 条"，所以带上这个句式。

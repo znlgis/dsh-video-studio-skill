@@ -34,6 +34,9 @@ function renderHuman(result) {
   for (const item of result.degraded) lines.push("  降级技能：" + item.skill + "（" + item.reason + "）");
   for (const item of result.danglingRefs) lines.push("  悬空引用：" + item.from + " -> " + item.ref);
   for (const item of result.hashMismatch) lines.push("  哈希/IO 异常：" + item);
+  // orphanRefs 只在 JSON 模式里有、人读模式漏了：JSON 里看得见、人读版看不见，
+  // 等于这条附加信号对"看人读版的人"不存在。
+  for (const item of result.orphanRefs || []) lines.push("  未被正文引用的 reference：" + item);
   return lines.join("\n");
 }
 

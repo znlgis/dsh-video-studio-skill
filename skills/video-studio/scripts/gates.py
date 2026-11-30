@@ -718,17 +718,12 @@ def _atomic_json(path, obj):
 
 
 def _setup_stdio():
-    """重定向到管道/文件时切 UTF-8：Windows 默认代码页是 GBK，中文与 →/—/✓ 会乱码
-    甚至 UnicodeEncodeError。与 render.py / studio.py 同一口径。
+    """输出被重定向时切 UTF-8（唯一实现在 stdio_setup，见该模块头注释）。
 
     只在 __main__ 里调用：本模块被 render.py import，模块级改 stdout 会污染调用方。
     """
-    import sys as _sys
-    for stream in (_sys.stdout, _sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:                                   # noqa: BLE001
-            pass
+    from stdio_setup import setup_stdio
+    setup_stdio()
 
 
 if __name__ == "__main__":

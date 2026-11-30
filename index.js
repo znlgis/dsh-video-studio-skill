@@ -196,6 +196,40 @@ function normalizeConfig(raw) {
         throw new Error("video-studio: config.routing 的档位 " + tid + " 至少要有一个带 id 的 impl");
       }
     }
+    // stages 必须是对象：写成数组/null 时旧代码会静默跳过（配置看着"配了"，
+    // 实际一条阶段覆盖都没生效），而 llmroute.py 会直接报错——两边必须同口径。
+    if (routing.stages !== undefined
+        && (!routing.stages || typeof routing.stages !== "object" || Array.isArray(routing.stages))) {
+      throw new Error("video-studio: config.routing.stages 必须是对象（阶段 id -> {tier}）");
+    }
+    const COST_KEYS = ["cacheHitMin", "outputBudgetBase", "outputBudgetPerMinute", "staleIsFail"];
+    const cg = routing.costGate;
+    if (cg !== undefined) {
+      if (!cg || typeof cg !== "object" || Array.isArray(cg)) {
+        throw new Error("video-studio: config.routing.costGate 必须是对象");
+      }
+      for (const [key, val] of Object.entries(cg)) {
+        if (!COST_KEYS.includes(key)) {
+          throw new Error("video-studio: config.routing.costGate 里有未知键 " + JSON.stringify(key)
+            + "（可选 " + COST_KEYS.join(" / ") + "）");
+        }
+        if (key === "staleIsFail") {
+          if (typeof val !== "boolean") {
+            throw new Error("video-studio: config.routing.costGate.staleIsFail 必须是布尔值");
+          }
+          continue;
+        }
+        const num = Number(val);
+        if (!Number.isFinite(num)) {
+          throw new Error("video-studio: config.routing.costGate." + key + " 必须是数字（收到 "
+            + JSON.stringify(val) + "）");
+        }
+        if (num < 0 || (key === "cacheHitMin" && num > 1)) {
+          throw new Error("video-studio: config.routing.costGate." + key + " 越界（"
+            + JSON.stringify(val) + "）");
+        }
+      }
+    }
     for (const [sid, spec] of Object.entries(routing.stages || {})) {
       if (!spec || typeof spec !== "object") {
         throw new Error("video-studio: config.routing 的 stages." + sid + " 必须是对象");
@@ -255,6 +289,13 @@ async function buildRoutingBlock(config) {
     for (const line of flash.summarize(routing)) lines.push(line);
     lines.push("- 成本纪律：能用确定性代码的阶段（问诊 / 排轴 / 门禁计数 / 最小重跑）**不要调模型**；"
       + "每阶段用 `llmroute.py --record` 记账，G16 才会判你便宜得对不对。");
+    // 执行侧与这段文字不是同一个读取点：这段路由表只影响本段正文，**不会**写任何
+    // 文件给 llmroute.py 用。不写清楚的话，用户改了 config.routing（尤其 costGate）
+    // 会以为 G16 阈值也变了，实际 Python 侧仍按默认/示例文件判定。
+    lines.push("- **执行侧仍读自己的路由来源**：`llmroute.py` 的顺序是"
+      + " `--routing` > `LLM_ROUTING_JSON` > `assets/llm-routing.example.json`。"
+      + "要让 G16 / `--print-routing` 跟本节一致，加 `--routing` 指向同一份 JSON，"
+      + "或设 `LLM_ROUTING_JSON` 为该 JSON 的字符串。");
   } catch (error) {
     // 配置在 normalizeConfig 里已校验过一次；这里失败只可能是路由表文件读不到。
     // 不抛错：技能仍该挂上，但要明说"这段路由没生效"，别让人以为配上了。
@@ -292,8 +333,12 @@ function buildConfigBlock(config) {
       + "没声明的模块仍按环境探测。");
   }
   if (config.strictGates) {
-    lines.push("- **strictGates: true** —— 交付前用 `--stage qa --strict-gates`（skipped 也算失败），"
-      + "并加 `--require-proposal` 让提案闸真的拦；报告里 skipped 项仍要逐条说明原因。");
+    // 两件事分开写：--require-proposal 只在出片阶段（--stage all / frames）生效，
+    // 只跑 --stage qa 时它零效果（argparse 接受但不调用提案闸）。旧文案把两者并列，
+    // 会让人以为交付前的 qa 已经把提案闸过了一遍。
+    lines.push("- **strictGates: true** —— 出片（`--stage all` / `frames`）时加 `--strict-gates`"
+      + "（skipped 也算失败）与 `--require-proposal`（提案闸真的拦）；"
+      + "交付前另跑一次 `--stage qa --strict-gates`，报告里 skipped 项仍要逐条说明原因。");
   } else {
     lines.push("- **strictGates: false / 未声明** —— 沿用默认门禁口径（skipped 只告警，不阻断）。");
   }
@@ -666,7 +711,8 @@ const REFERENCE_REF_RE = /references\/[A-Za-z0-9_.\-\/]+/g;
  *
  * 字段：
  *   provider / packageVersion / skills / visible / missing / degraded /
- *   danglingRefs / hashMismatch（本包无 vendored 哈希清单，恒为空数组，占位保持两家同构）/
+ *   danglingRefs / hashMismatch（本包无 vendored 哈希清单，这个字段**承载 IO 异常**：
+ *   目录/文件读不到时 push "<io-error>: ..."，保证健康判定与契约同构）/
  *   orphanRefs（**本包多出的字段**：references 里存在、但正文一次都没提到的文件——双向自检的另一半）/
  *   catalogTokens / hostVersionHint / healthy。
  *
@@ -876,7 +922,11 @@ async function collectOrphanRefs(dirs) {
     for (const entry of refEntries) {
       if (!entry.endsWith(".md")) continue;
       const stem = entry.slice(0, -3);
-      if (!text.includes("references/" + entry) && !text.includes("references/" + stem) && !text.includes(stem)) {
+      // 词边界匹配，不能用裸子串：SKILL.md 里写"我们用 audio 做旁白"时，
+      // text.includes("audio") 会命中，于是 references/audio.md 被漏报成"正文已提到"。
+      const re = new RegExp("(^|[^A-Za-z0-9_-])" + stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        + "([^A-Za-z0-9_.-]|$)");
+      if (!text.includes("references/" + entry) && !text.includes("references/" + stem) && !re.test(text)) {
         orphans.push("references/" + entry);
       }
     }

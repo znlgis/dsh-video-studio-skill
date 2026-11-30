@@ -556,6 +556,17 @@ def t_sfxkit():
     if aliases:
         for k, v in aliases.items():
             assert v in names, "别名 %s -> %s 指向不存在的配方" % (k, v)
+    # filmkit.CueBus 那张"常用别名"表必须与 sfxkit 的全量表兼容（同键同目标）：
+    # 两张表历史上漂过（filmkit 有 typing/wind，sfxkit 有 riser），注释还写着"两边一致"。
+    try:
+        import filmkit as _K
+        fk_aliases = getattr(_K, "CUE_ALIASES", {}) or {}
+    except Exception:                                       # noqa: BLE001
+        fk_aliases = {}
+    if aliases and fk_aliases:
+        drift = {k: (v, aliases.get(k)) for k, v in fk_aliases.items()
+                 if k in aliases and aliases[k] != v}
+        assert not drift, "filmkit.CUE_ALIASES 与 sfxkit 同名键目标不一致：%r" % drift
     return "%d 配方 / 确定性 OK" % len(names)
 
 
@@ -3416,7 +3427,6 @@ def t_cut_frame_alignment():
     背景（实测）：旧实现逐镜 -ss/-t 按秒切，每段各自取整到帧；24 镜累积 0.469s，
     视频比时间轴长，越到后段字幕/叠加层越落后画面——还被帧级质检误报成"单帧闪烁"。
     """
-    import footageedit as FE
     fps = 30.0
     # 造一个"每段都带 .4 帧尾巴"的 EDL：逐段四舍五入会累积，累计帧不会
     shots = []
@@ -4532,8 +4542,121 @@ def t_render_stage_integrity():
                 dispatched.update(re.findall(r'"([a-z]+)"', line))
     lost = [s for s in stages if s != "all" and s not in dispatched]
     assert not lost, "这些 stage 在 STAGES 里却没有分发分支（选了它什么都不做）：%s" % "、".join(lost)
-    return "stage 函数 %d 个全部有定义 / STAGES %d 项都有分发" % (
+    # 单值 --stage 拼错必须当场失败：以前只校验逗号多值，单值会穿过所有分支、
+    # 打印"门禁汇总 pass 0 · fail 0"并退出 0（看上去像"这个阶段跑完了"，实际一步没跑）。
+    # 这条用真子进程验行为，而不是 grep 源码——静态断言挡不住"校验写了但没接上"。
+    probe = subprocess.run([sys.executable, p, "--script", "no-such-film.json",
+                            "--work", os.path.join(tempfile.gettempdir(), "sc_stage_probe"),
+                            "--stage", "no-such-stage"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=120)
+    out = (probe.stdout or "") + (probe.stderr or "")
+    assert probe.returncode != 0, "未知 stage 没有报错（退 0），会让人以为跑完了：%s" % out[-300:]
+    assert "不认识这些阶段" in out, "未知 stage 的报错没点名：%s" % out[-300:]
+    return "stage 函数 %d 个全部有定义 / STAGES %d 项都有分发 / 未知 stage 会报错" % (
         len([n for n in defs if n.startswith("st_")]), len(stages))
+
+
+def t_make_state_machine():
+    """125 make.py 的编排判定：只读 next 指对路、失败摘要不吞错。
+
+    为什么值得一条断言：make.py 是"低 token 主路径"——它判断错一次，模型就会按错的
+    命令跑一轮（整轮 token 白花），而且它自己的输出很短、错了不容易被看出来。
+    这里不跑真渲染，只验三件可静态/离线判定的事：
+      1) 没有剧本 -> next 指到 script，并给出可复制的新建命令；
+      2) 有剧本但没问诊 -> next 指到 intake（铁律 2 不能跳过）；
+      3) 从 render 日志抠门禁摘要时，failed/skipped 条目要保留（不能只剩一句"通过"）。
+    """
+    import importlib.util as _ilu
+    p = os.path.join(HERE, "make.py")
+    assert os.path.exists(p), "缺 scripts/make.py（低 token 编排器）"
+    spec = _ilu.spec_from_file_location("make_probe", p)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            os.chdir(d)
+            os.makedirs(os.path.join("work"), exist_ok=True)
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "script", "没有剧本时 next 应指到 script，实际 %r" % st
+            assert "make.py new" in st["cmd"], "没有剧本时应给出新建命令：%r" % st
+            with open("film.json", "w", encoding="utf-8") as fh:
+                json.dump({"title": "t", "lines": [{"id": "l01", "text": "x"}]}, fh,
+                          ensure_ascii=False)
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "intake", "有剧本没问诊时应指到 intake，实际 %r" % st
+        finally:
+            os.chdir(cwd)
+    log = ("== 门禁汇总：pass 12 · fail 2 · skipped 1\n"
+           "  - [G15] 时长下限 — 实测 21.9s < 174.6s（差 152s）\n"
+           "  - [G12] ASR 回读 — 字符召回 0.28\n"
+           "  - [G16] LLM 成本 — 本次**没有执行**\n")
+    counts, fails, skips = mod._gate_summary(log)
+    assert counts == ("12", "2", "1"), "门禁汇总没抠到：%r" % (counts,)
+    # 快速档承诺：auto 默认必须跳过 VMAF/ASR（这两项是纯等待，只有交付前有意义），
+    # 且 --full / verify --full-qa 必须能把它们补回来。用源码断言（不真跑渲染）。
+    src = open(p, encoding="utf-8").read()
+    assert '"--qa-quick"' in src and '"--vmaf", "off"' in src, \
+        "auto 默认没有走快速档（迭代期会白等 VMAF/ASR）"
+    assert "--full-qa" in src and 'dest="full_qa"' in src, "缺少交付档开关（--full / --full-qa）"
+    # 有**成片**但 work/ 被清理过（换机/清盘最常见）时，next 不能再说"还没出片"——
+    # 那会让人把已交付的片子重渲一遍。成片在、缺 timeline 应该指到 repair 而不是 review。
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            os.chdir(d)
+            os.makedirs("work", exist_ok=True)
+            os.makedirs("out", exist_ok=True)
+            with open("film.json", "w", encoding="utf-8") as fh:
+                json.dump({"title": "t", "lines": [{"id": "l01", "text": "x"}]}, fh)
+            with open(os.path.join("work", "intake.json"), "w", encoding="utf-8") as fh:
+                json.dump({"schema": 2, "answers": {"topic": "t", "mode": "draw",
+                                                    "duration": "at_least_1m",
+                                                    "tone": "bright-lively",
+                                                    "voice": "female-bright",
+                                                    "music": "upbeat"}, "status": "complete"}, fh)
+            with open(os.path.join("work", "intake.brief.txt"), "w", encoding="utf-8") as fh:
+                fh.write("t")
+            # 提案用真实夹具：proposal_state 会核对 designHash 与 design.json 的指纹，
+            # 手写假 design 会被判 stale，测不到"成片已存在"之后的路径。
+            import designkit as _DK
+            design = json.load(open(os.path.join(os.path.dirname(HERE),
+                                                 "assets", "design_fixture.json"),
+                                    encoding="utf-8"))
+            with open(os.path.join("work", "design.json"), "w", encoding="utf-8") as fh:
+                json.dump(design, fh, ensure_ascii=False)
+            with open(os.path.join("work", "proposal.json"), "w", encoding="utf-8") as fh:
+                json.dump({"rev": 1, "status": "confirmed", "chosen": "A",
+                           "designHash": _DK.design_fingerprint(design)}, fh)
+            open("out/film.mp4", "w").write("x")
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "qa", "成片已在、缺 QC 应指 qa，实际 %r" % st
+            open(os.path.join("out", "QC-REPORT.md"), "w").write("# x")
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "repair", "有 QC 但缺 timeline 应指 repair，实际 %r" % st
+            with open(os.path.join("work", "timeline.json"), "w", encoding="utf-8") as fh:
+                json.dump({"fps": 30, "total": 1, "frames": 30, "scenes": []}, fh)
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "review", "成片+QC+timeline 应指 review，实际 %r" % st
+            # 五道签核齐 + 内容指纹一致 = done；内容一变旧签核必须失效（不能假装还签着）
+            with open(os.path.join("work", "gates.json"), "w", encoding="utf-8") as fh:
+                json.dump({"schema": 1, "contentHash": "h1"}, fh)
+            with open(os.path.join("work", "signoff.json"), "w", encoding="utf-8") as fh:
+                json.dump({"schema": 1, "signed": {
+                    g: {"verdict": "approved", "contentHash": "h1"}
+                    for g in ("style", "stills", "facts", "review", "release")}}, fh)
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "done", "签核齐了 next 仍停在 review：%r" % st
+            with open(os.path.join("work", "gates.json"), "w", encoding="utf-8") as fh:
+                json.dump({"schema": 1, "contentHash": "h2"}, fh)
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "review", "内容变了旧签核没失效：%r" % st
+        finally:
+            os.chdir(cwd)
+    assert len(fails) == 2 and "G15" in fails[0], "失败项没保留：%r" % (fails,)
+    assert skips and "G16" in skips[0], "skipped 项没保留（skipped 不等于通过）：%r" % (skips,)
+    return "无剧本指 script / 有剧本指 intake / 门禁摘要保留 fail+skipped"
 
 
 def t_ffmpeg_priority_order():
@@ -4811,7 +4934,11 @@ def t_hybrid_normalize_spec():
     spec.loader.exec_module(mod)
     vf = " ".join(mod.VIDEO_ARGS)
     assert "format=yuv420p" in vf, "统一规格里没有 format=yuv420p：%s" % vf
-    assert "in_range=pc:out_range=tv" in vf, "没把 full-range 转 limited（会偏色）：%s" % vf
+    assert "out_range=tv" in vf, "没把输出转成 limited range（会偏色）：%s" % vf
+    # 反向断言：输入 range 必须交给 swscale 的 auto 判。写死 in_range=pc 会把 limited 的
+    # 图文段当 full-range 解释，黑位被抬到约 30（实测同一源 YAVG 23.88 -> 36.51），深色主题发灰。
+    assert "in_range=pc" not in vf and "in_range=tv" not in vf, (
+        "输入 range 被写死（应按输入帧 color_range 自动判，否则某一路会偏色）：%s" % vf)
     assert "fps=30" in vf, "没统一帧率：%s" % vf
     au = " ".join(mod.AUDIO_ARGS)
     for need in ("-ar 48000", "-ac 2", "aac"):
@@ -4998,8 +5125,19 @@ def t_llm_prefix_stability():
     mod = json.loads(json.dumps(routing))
     mod["stages"]["script.draft"]["impl"] = mod["tiers"]["fast"]["impls"][1]["id"]
     assert LR.stage_prefix_id("script.draft", mod) != a, "换实现后阶段前缀 id 没变"
-    return "前缀 %d tok（sha %s）/ 契约 %d 个全部 <600 tok" % (
-        p1["tokens"], p1["sha"][:8], len(contracts))
+    # 省 token 的三件套必须真的能查（文档里教用户跑，脚本就要真有）：
+    #   --budget 给出常驻/前缀/契约的账单；--contract <stage> 只回那一小段；
+    #   --contracts 列出全部（挑一个再取，避免整篇 reference）。
+    bud = LR.budget()
+    assert bud["resident"]["total"] > 0, "--budget 没算出常驻 token"
+    assert bud["prefix"]["tokens"] > 0 and not bud["prefix"]["missing"], \
+        "--budget 的稳定前缀读不到（路径传错？）"
+    assert bud["contracts"]["total"] > 0, "--budget 没算出阶段契约合计"
+    assert bud["references"], "--budget 没列出 reference 体积"
+    one = LR.stage_contract("script.draft")
+    assert one["tokens"] < 200 and "input" in one["text"], "单阶段契约取不出来或过大"
+    return "前缀 %d tok / 契约 %d 个全部 <600 tok / 常驻 %d tok / reference %d 篇" % (
+        p1["tokens"], len(contracts), bud["resident"]["total"], len(bud["references"]))
 
 
 CASES = [
@@ -5128,6 +5266,7 @@ CASES = [
     ("122 能力档位路由 + G16 cost gate（advisory）接线", t_llm_route_and_cost_gate),
     ("123 G16 进 QC 报告必须给修复建议", t_cost_report_fixes),
     ("124 稳定前缀逐字节一致 + 阶段契约齐全", t_llm_prefix_stability),
+    ("125 make.py 编排判定（next 指对路 / 失败摘要不吞错）", t_make_state_machine),
 ]
 
 

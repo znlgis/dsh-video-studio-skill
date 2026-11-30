@@ -159,7 +159,7 @@ python propose.py --brief "科技发布会，深蓝，要遮幅" --script film.j
 python render.py --script film.json --stage all     # 前提：work/design.json 已存在
 ```
 
-详细契约见 [references/proposal.md](references/proposal.md) 与 `schemas/design.schema.json`。
+详细契约见 [references/proposal.md](proposal.md) 与 `schemas/design.schema.json`。
 
 ## 附：SKILL.md 正文迁入（原 5.5 设计 DSL：外观的唯一来源）
 
@@ -177,7 +177,7 @@ python <SKILL_DIR>/scripts/propose.py --confirm --candidate A --work work   # ->
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage style   # 看这份设计到底定成什么样
 ```
 
-`design.json` 的六块（完整契约见 [references/proposal.md](references/proposal.md) 与
+`design.json` 的六块（完整契约见 [references/proposal.md](proposal.md) 与
 `<REPO>/schemas/design.schema.json`）：
 
 | 块 | 决定什么 | 关键字段 |

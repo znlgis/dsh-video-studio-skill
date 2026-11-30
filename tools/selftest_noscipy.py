@@ -44,15 +44,9 @@ raise SystemExit(mod.selftest())
 
 
 def _setup_stdio():
-    """Windows 管道默认 gbk：→/—/✓ 这类字符会直接 UnicodeEncodeError。
-
-    子进程（sfxkit/scorekit）自己 reconfigure 了，本脚本的中文摘要没有；
-    Agent 用 subprocess 抓输出时就会撞上乱码或直接崩。"""
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:  # noqa: BLE001
-            pass
+    """输出被重定向时切 UTF-8（唯一实现在 stdio_setup，见该模块头注释）。"""
+    from stdio_setup import setup_stdio
+    setup_stdio()
 
 
 def main(argv=None) -> int:

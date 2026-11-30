@@ -6,6 +6,10 @@
 
 > This is the English entry page. The **Chinese [README.md](README.md) is authoritative** — it is
 > more detailed and is updated first. When the two disagree, the Chinese version wins.
+>
+> Coverage note: this page covers the core pipeline (intake -> proposal -> render -> QA). It does
+> **not** duplicate the Chinese-only sections on the footage line, hybrid orchestration, G16 cost
+> routing, review packets or edit hand-off; read README.md for those.
 
 **A DeepSeek Harness skill plugin: two production lines for Chinese-language video. If you have
 footage, cut it (footage mode). If you do not, draw every frame in code.**
@@ -100,30 +104,19 @@ ffmpeg, edge-tts, per-frame rendering, subtitles, storyboard, score, mixing.
 
 ```bash
 mkdir -p myfilm && cd myfilm
-# 1) Write one film.json — the only file you hand-write in your project (see SKILL.md section 1)
-
-# 2) Environment self-check (optional, 124 assertions, offline)
-python <SKILL_DIR>/scripts/selfcheck.py
-
-# 3) Intake: eight fixed questions at once; production mode is recommended per topic
-python <SKILL_DIR>/scripts/intake.py --work work --questions --json --topic "Three years of LLMs"
-python <SKILL_DIR>/scripts/intake.py --work work --recommend "Ten years of Chinese high-speed rail, documentary"
-python <SKILL_DIR>/scripts/intake.py --work work --finalize     # -> work/intake.brief.txt + next commands
-
-# 4) Propose: 3 candidates, each with a still contact sheet; ~2 seconds, fully offline
-python <SKILL_DIR>/scripts/propose.py --script film.json --work work
-
-# 5) Confirm a candidate and freeze the design -> work/design.json (rendering only reads this)
-python <SKILL_DIR>/scripts/propose.py --confirm --candidate A --work work
-
-# 6) Look at stills first, then render the full film
-python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage stills --stills "l01:3,l02:5"
-python <SKILL_DIR>/scripts/render.py --script film.json --work work --out out/film.mp4 --stage all
-
-# 7) Delivery evidence + human sign-off
-cat out/QC-REPORT.md
-python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage accept --gate release
+# 1) One command per step — make.py decides "what is next" from the artifacts on disk
+python <SKILL_DIR>/scripts/make.py new --title "Three years of LLMs" --lines 6
+python <SKILL_DIR>/scripts/make.py auto --brief "Three years of LLMs, 30s explainer, bright"
+#    -> intake -> proposal -> stop (prints the single next command)
+python <SKILL_DIR>/scripts/make.py auto --candidate A   # confirm + render + QA, 5-10 lines back
+python <SKILL_DIR>/scripts/make.py verify --review     # delivery QA + independent review packet
+python <SKILL_DIR>/scripts/make.py report              # delivery summary (numbers copied from QC)
 ```
+
+Stuck? Run `make.py next` (read-only): it prints the current step and the only command to run.
+`next` / `fix` / `report` never write; `auto` only prints the tail of a failing child log
+(full logs in `work/logs/`). The equivalent per-script commands are in the Chinese README;
+`make.py` only forwards to `intake.py` / `propose.py` / `render.py` and changes none of their behavior.
 
 `<SKILL_DIR>` is the resourceBase directory reported by the `skill` tool
 (`.../skills/video-studio/`); `<REPO>` is the package root, i.e. two levels up — `tools/` and
@@ -212,7 +205,7 @@ python tools/ci_check.py -v     # 18 repo-level checks; needs no ffmpeg, fonts o
 
 It does **not** replace `skills/video-studio/scripts/selfcheck.py`, which needs ffmpeg + Chinese
 fonts, actually exercises the encoders, and checks whether the skill can still produce a film
-(**124** assertions).
+(**125** assertions).
 
 ## Changelog & license
 

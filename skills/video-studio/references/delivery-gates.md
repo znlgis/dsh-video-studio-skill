@@ -406,7 +406,7 @@ stills 也照出，但画的是旧图。
 
 ```bash
 python render.py ... --stage qa     # 只读质检：分辨率/音轨/时长/响度/真峰/锐度比/黑帧/字幕条数 + 帧级深检
-python selfcheck.py                 # 技能自身回归（124 条针对真实缺陷的断言）
+python selfcheck.py                 # 技能自身回归（125 条针对真实缺陷的断言）
 python qa_frames.py out/film.mp4 --cues work/cues.json   # 单独跑帧级深检，出 JSON + 图
 # qa / all 收尾会自动写 out/QC-REPORT.md（机器可读交付结论）
 #       并落 work/gates.json（三档 gate matrix）与 work/cost.jsonl（实测耗时台账）
@@ -447,7 +447,7 @@ python render.py ... --stage accept --gate stills --note "看过联系表"   # �
   **留痕不等于通过**。
 
 **耗时台账** `work/cost.jsonl`：每个 stage 一行实测墙钟。**3.3.1 起默认写**（`--no-cost` 关闭）；复盘归因靠它，以前默认不写，事后只能凭感觉估。
-它是 SKILL §12 那张"排期公式"的对照——公式从来没被验证过，现在有数据了。
+它是 SKILL.md「环境与换机」里那张"排期公式"的对照（现已迁到 references/machine-facts.md）——公式从来没被验证过，现在有数据了。
 
 ### 7.0b 阶段新鲜度：别让旧产物混进新片
 
@@ -463,4 +463,4 @@ python scripts/stagewatch.py --work work --json
 
 机制：每个 stage 结束往 `work/manifest.json` 记一行 `{stage, at, inputs:{名:指纹}, outputs:{名:指纹}}`；
 下次该 stage 开始前重算上游输入与自己的产物指纹。**默认只告警**（`--strict-stale` 升级为失败，
-`--allow-stale` 显式放行并留痕）。改一句要重跑什么，见 [references/change-impact.md](references/change-impact.md)。
+`--allow-stale` 显式放行并留痕）。改一句要重跑什么，见 [references/change-impact.md](change-impact.md)。
