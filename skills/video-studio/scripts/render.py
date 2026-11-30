@@ -2692,6 +2692,10 @@ def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode="", asr_skip=F
         _qa_beat_gate(lg, tl, work, script)
         _qa_duration_gate(lg, tl, script)
         _qa_vmaf_gate(lg, film, tl, work, scenes_mod, script, mode=vmaf_mode)
+        _qa_llm_cost_gate(lg, work, tl, script,
+                          routing_path=getattr(st_qa, "_llm_routing", ""),
+                          cache_min=getattr(st_qa, "_llm_cache_min", None),
+                          output_budget=getattr(st_qa, "_llm_output_budget", None))
         # ASR 回读最便宜（模板片 6 s），放最后跑：前面已经 fail 的片没必要再花这 6 秒。
         _qa_asr_gate(lg, film, work, script, tl, cfg=((script or {}).get("qa") or {}),
                      skip=bool(asr_skip))
@@ -2705,6 +2709,56 @@ def _read_json_quiet(path):
             return json.load(fh)
     except Exception:                                       # noqa: BLE001
         return None
+
+
+def _qa_llm_cost_gate(lg, work, tl, script=None, routing_path="", cache_min=None,
+                      output_budget=None):
+    """G16 LLM 成本门禁：按 work/llm-cost.jsonl 判"便宜是不是真的"。
+
+    为什么放在这里、而不是脚本里自动记账：这条产线的代码**不调用 LLM**，真正的
+    推理发生在会话里的 agent 回合。所以账本只能由 agent 自己写（llmroute.py --record），
+    本函数负责**审计**：可缓存前缀占比、加权命中率、本可规则却调模型、输出预算、
+    旧内容记录。判据与阈值都在 llmroute.py 里（唯一真源），这里只做接线与记账。
+
+    三档语义照抄其它门禁：pass / fail / skipped（没账本 = 没查，**不是通过**）。
+    fail 是 advisory：不阻断成片（见 gates.ADVISORY_GATES），但报告里必须给修复建议。
+    """
+    lr = _try_module("llmroute")
+    if lr is None:
+        lg.skip("G16", "LLM 成本（能力档位 / 缓存命中 / 输出预算）",
+                "没有 llmroute.py（拷一份进 scripts/ 才能判成本）")
+        return None
+    content_hash = str(getattr(lg, "content_hash", "") or "")
+    try:
+        routing = lr.load_routing(routing_path or "")
+        res = lr.gate(str(work), content_hash,
+                      duration_s=(float(tl.get("total") or 0) if isinstance(tl, dict) else None),
+                      routing=routing,
+                      overrides={"cacheHitMin": cache_min, "outputBudgetBase": output_budget})
+    except Exception as e:                                  # noqa: BLE001
+        # 门禁自身出错必须记 fail（G11/G12 同一口径）：裸抛会让 --stage qa 连报告都写不出，
+        # 而"成本检查崩了"被静默当成通过，正是本模块最该防的那类假绿。
+        lg.fail("G16", "LLM 成本（能力档位 / 缓存命中 / 输出预算）", "门禁自身失败：%s" % e)
+        print("   [FAIL][G16]", e)
+        return None
+    status = res.get("status")
+    title = "LLM 成本（能力档位 / 缓存命中 / 输出预算）"
+    detail = str(res.get("detail") or "")
+    if status == "pass":
+        lg.ok("G16", title, detail)
+    elif status == "fail":
+        lg.fail("G16", title, detail)
+        print("   [WARN][G16] 成本门禁未达标（advisory：不阻断成片，但交付前该修）：", detail)
+        for f in res.get("fixes") or []:
+            print("       修复建议:", f)
+    else:
+        lg.skip("G16", title, detail)
+    # 摘要给 QC 报告渲染"成本修复建议"小节（gates.render_report 读 gates.json 的 llmCost）
+    lg.llm_cost = dict(status=status, detail=detail, metrics=res.get("metrics") or {},
+                       fixes=res.get("fixes") or [],
+                       thresholds=res.get("thresholds") or {},
+                       durationSec=res.get("durationSec"), records=res.get("records"))
+    return res
 
 
 def _qa_theme_luma_max(theme):
@@ -3255,6 +3309,16 @@ def _finish_gates(a, persist=True):
         mine_bypassed = [dict(b) for b in lg.bypassed]
         try:
             _rel = _reload_ledger_from_disk(a.work, lg)
+            if getattr(lg, "llm_cost", None) is None:
+                # 本轮没跑 qa（mux/accept 等）时把上一轮的 G16 摘要搬过来：
+                # 报告是交付凭据，不能越签越少（成本修复建议被擦掉等于没给法）。
+                try:
+                    _gj = json.load(open(os.path.join(a.work, "gates.json"),
+                                         encoding="utf-8"))
+                    if isinstance(_gj.get("llmCost"), dict):
+                        lg.llm_cost = dict(_gj["llmCost"])
+                except (OSError, json.JSONDecodeError, AttributeError):
+                    pass
         except Exception as e:                              # noqa: BLE001
             _rel = 0
             print("   [WARN] 旧门禁账本没能合并（%s）：本次报告只含本轮条目" % e)
@@ -3632,6 +3696,12 @@ def main():
                     help="跳过人工签核检查（会在 QC 报告里留痕，不算通过）")
     ap.add_argument("--require-proposal", action="store_true",
                     help="把'提案未确认'当成失败（默认只警告；先跑 propose.py 再出片）")
+    ap.add_argument("--llm-routing", default="",
+                    help="路由配置路径（缺省用 assets/llm-routing.example.json；G16 用同一份判档位）")
+    ap.add_argument("--llm-cache-min", type=float, default=None,
+                    help="覆盖 G16 的可缓存前缀占比/命中率下限（缺省 0.80）")
+    ap.add_argument("--llm-output-budget", type=int, default=None,
+                    help="覆盖 G16 的输出 token 预算基数（缺省 8000，另加 2500/分钟）")
     ap.add_argument("--no-cost", action="store_true",
                     help="不写 work/cost.jsonl（默认写：每个 stage 一行实测耗时，事后归因靠它）")
     # ---- 批量 / 画质门禁 ----
@@ -4277,6 +4347,9 @@ def main():
             except SystemExit as _e:
                 print("   [WARN] 没解析出 design（G13 版式门禁会记 skipped）：%s" % _e)
         _t0 = _stage_begin("qa")
+        st_qa._llm_routing = a.llm_routing
+        st_qa._llm_cache_min = a.llm_cache_min
+        st_qa._llm_output_budget = a.llm_output_budget
         errs = st_qa(a.out, tl, a.work, scenes_mod=mod, script=script,
                      vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
                      asr_skip=bool(a.qa_quick or a.no_asr))
@@ -4333,6 +4406,9 @@ def main():
                 return 1 if (rc or _LEDGER.fails()) else 0
             if stage == "all":
                 _t0 = _stage_begin("qa")
+                st_qa._llm_routing = a.llm_routing
+                st_qa._llm_cache_min = a.llm_cache_min
+                st_qa._llm_output_budget = a.llm_output_budget
                 errs = st_qa(film, tl, a.work, scenes_mod=mod, script=script,
                              vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
                              asr_skip=bool(a.qa_quick or a.no_asr))

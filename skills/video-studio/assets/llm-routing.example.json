@@ -1,0 +1,89 @@
+{
+  "$comment": "示例路由配置：能力档位 → 实现的映射。所有模型名都在这里，不在代码里。装成插件后可用 cordis.yml 的 apply(ctx, {routing:{...}}) 覆盖同构对象，或用 LLM_ROUTING_JSON / --routing 指定。凭证与 endpoint 由 DSH 的 provider 配置提供，本文件只写引用名。",
+  "schema": 1,
+  "tiers": {
+    "fast": {
+      "title": "快档：高频、输入重、输出轻",
+      "impls": [
+        {
+          "id": "deepseek-v4.1-flash",
+          "provider": "deepseek",
+          "credentialRef": "dsh.provider.deepseek"
+        },
+        {
+          "id": "deepseek-v4.0-flash",
+          "provider": "deepseek",
+          "credentialRef": "dsh.provider.deepseek"
+        }
+      ]
+    },
+    "balanced": {
+      "title": "均衡档：中长输出 + 多模态评审",
+      "impls": [
+        {
+          "id": "deepseek-v4.1-flash",
+          "provider": "deepseek",
+          "credentialRef": "dsh.provider.deepseek"
+        },
+        {
+          "id": "deepseek-v4.1-pro",
+          "provider": "deepseek",
+          "credentialRef": "dsh.provider.deepseek"
+        }
+      ]
+    },
+    "quality": {
+      "title": "终审档：主观判断，默认不自动调用",
+      "impls": [
+        {
+          "id": "deepseek-v4.1-pro",
+          "provider": "deepseek",
+          "credentialRef": "dsh.provider.deepseek"
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "provider": "deepseek",
+          "credentialRef": "dsh.provider.deepseek"
+        }
+      ]
+    }
+  },
+  "stages": {
+    "script.draft": {
+      "tier": "fast"
+    },
+    "script.polish": {
+      "tier": "balanced"
+    },
+    "storyboard.prompts": {
+      "tier": "fast"
+    },
+    "scene.code": {
+      "tier": "balanced"
+    },
+    "timeline.replan": {
+      "tier": "fast"
+    },
+    "qc.assertion": {
+      "tier": "fast"
+    },
+    "qc.attribution": {
+      "tier": "fast"
+    },
+    "review.final": {
+      "tier": "balanced"
+    },
+    "delivery.report": {
+      "tier": "balanced"
+    },
+    "aesthetic.final": {
+      "tier": "quality"
+    }
+  },
+  "costGate": {
+    "cacheHitMin": 0.8,
+    "outputBudgetBase": 8000,
+    "outputBudgetPerMinute": 2500,
+    "staleIsFail": true
+  }
+}

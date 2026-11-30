@@ -1,3 +1,58 @@
+## 3.5.0 — 能力档位路由 / 缓存感知上下文 / G16 成本门禁
+
+> 这一版把「适配 DeepSeek V4.1 Flash」落成三件可验证的事，而不是把模型名换成 flash：
+> **能力档位**（阶段只说"要什么档"，配置层解析到实现）、**缓存感知上下文**（稳定前缀 +
+> 阶段输入契约 + 账本）、**G16 成本门禁**（advisory，不阻断成片但必须给修复建议）。
+> 质量层零改动：G0–G15 / R1 的判据、阈值与接线一条没动，selfcheck 124 条与仓库体检 18 项全绿。
+
+### 新增 · providers/flash.js：能力档位 → 实现的解析层
+
+- 三个档位：`fast`（高频/输入重/输出轻）、`balanced`（中长结构化输出/多模态评审）、
+  `quality`（主观终审，默认不自动调用）。
+- **代码里没有任何模型名**：映射在 `assets/llm-routing.example.json`（或宿主 config.routing），
+  provider 只做解析与校验；出现 api_key/secret/token 类键或 http(s) 字面 endpoint 一律拒绝。
+- 插件 config 新增 `routing` 键；**不配时技能正文与 3.4.0 逐字节一致**（向后兼容有测试守着）。
+
+### 新增 · scripts/llmroute.py：稳定前缀 / 路由矩阵 / 成本账本 / G16（纯标准库）
+
+- `--print-routing`（含 `--dry-run`）：每个阶段实际走哪个档、哪个实现、契约多少 token。
+- 稳定前缀 `assets/llm-prefix.md`：系统提示 + 不变量 + 输出契约 + 禁止项，逐字节一致（**988 token**）。
+- 阶段输入契约 `assets/llm-stage-contracts.json`：11 个阶段各 69–122 token，替代"整篇 reference"。
+- 成本账本 `work/llm-cost.jsonl`：`--record <stage> --content-hash <hash> --file stage:<契约> --output-file <产出>`，
+  输入 token 按声明文件现算、命中按"前缀是否逐字节相同"推导；`--declare-rule-only` 供纯确定性片声明零调用。
+- `--projection`：改造前后输入 token 对照（同口径估算，可复现）。
+
+### 新增 · G16 成本门禁（advisory）
+
+- 判据：可缓存前缀占比 ≥ 80%（结构性）、加权命中率 ≥ 80%（≥2 次调用才判）、
+  本应规则处理却调了模型 = fail、总 output 超预算（8000 + 2500/分钟）= fail、
+  **本版无记录而只有旧 contentHash 记录** = fail（本版记录齐全时旧记录只记 warning——
+  账本 append-only，历史存档不该让每次改稿都判红）。
+- **fail 不阻断成片**（`gates.ADVISORY_GATES`，`--strict-gates` 也不升级），但 `out/QC-REPORT.md`
+  新增「G16 LLM 成本」专节 + **可执行修复建议**；skipped 仍明写"没查"，不当通过。
+- 门槛：`--llm-routing` / `--llm-cache-min` / `--llm-output-budget`。
+
+### 文档 / 自检
+
+- 新增 `docs/COST-AFTER-FLASH.md`：改造前后 token 对照、路由命中、G16 阈值标定、质量不退化证据。
+- SKILL.md 新增「成本与路由」一节（8 行，控制在 ~200 token 内）。
+- selfcheck **121 → 124 条**：122 路由+advisory 接线+数字卡注脚回归、123 G16 报告修复建议、124 稳定前缀与契约完整性。
+
+### 本轮审查后的修复（3.5.0 内，未升版本号）
+
+> 3.5.0 落地后做了一轮自查 + 独立复审，修掉 5 处「写了但不对」的地方；判据一条没放宽。
+
+- **竖屏数字卡注脚画成整数**（`assets/scenes.py`）：`txt = _fit_size(...)` 把**字号**赋给文本，
+  于是注脚行显示 "28"、落定时把「1.00 未命中」整行顶掉。改为 `nsize_fit = ...` 按字号绘制；
+  selfcheck 第 122 条加源码级回归（只扫代码行、跳过解释性注释）。
+- **`llmroute.py --dry-run` 仍写盘**：`--record` / `--declare-rule-only` 在 dry-run 下照样 append，
+  试跑一次就污染 G16 输入。现在 dry-run 只计算不落盘（新增 `dry_run` 参数与用例）。
+- **`--gate` 不带 `--content-hash` 时误判**：以前把非空指纹记录一律当旧账判 fail，还把
+  「不知道本版指纹」报成「你在用旧账」。现在只做结构判据，并在 detail 明写「旧记录判据未执行」。
+- **路由配置加载期校验不全**（`index.js`）：补三档齐全、每档 impl 带 id、stages tier 合法，
+  与 `providers/flash.js` 同口径——配置错在 `apply` 就炸，不退到异步注入阶段。
+- 删掉 `gates.advisories()`（写了没人调用）与 `_sign = state` 别名；G16 报告节改用统一状态源。
+
 ## 3.4.0 — 场景级增量渲染 / 形态 1 一键编排 / 快速 QA / 中部标签
 
 > 接 3.3.1 的复盘（`docs/COST-REVIEW-2026-11-30.md` 第六节「未做」）。这一版把那次留下的一次性

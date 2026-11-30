@@ -47,6 +47,10 @@
  * （npm run diagnose，healthy=false 时退出码 1）。
  */
 import { access, readFile, readdir } from "node:fs/promises";
+// 能力档位 → 实现的解析层（providers/flash.js）在 buildRoutingBlock 里**动态导入**：
+// 静态 import 会让"只拷了 index.js + skills/ 的最小包"直接 import 失败，
+// 而 providers/ 只是本会话显式配了 routing 时才需要的可选能力（diag 自检也按最小包造）。
+const FLASH_MODULE = "./providers/flash.js";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,7 +66,7 @@ const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PROVIDER_NAME = "video-studio";
 
 /** apply(ctx, config) 允许的配置键。未知键一律抛错：写错的配置静默忽略等于没配。 */
-const CONFIG_KEYS = ["mode", "optionalModules", "strictGates"];
+const CONFIG_KEYS = ["mode", "optionalModules", "strictGates", "routing"];
 /** 产线模式：auto = 按问诊第 2 题落地（默认，行为与未配置版本一致）。 */
 const MODES = {
   auto: "按问诊第 2 题「制作方式」落地（默认；显式选择永远优先于推荐）",
@@ -160,7 +164,103 @@ function normalizeConfig(raw) {
     }
     optionalModules = [...new Set(raw.optionalModules)];
   }
-  return { mode, optionalModules, strictGates };
+  // routing：能力档位路由覆盖（对象）。在这里就校验，是因为"配了 routing 却拼错一个
+  // 字段"如果等到真跑模型时才发现，代价是整个会话换一次上下文。校验器在
+  // providers/flash.js（与 llmroute.py 同一套规则：三档齐全、不许凭证/字面 endpoint）。
+  let routing;
+  if (raw.routing !== undefined) {
+    if (!raw.routing || typeof raw.routing !== "object" || Array.isArray(raw.routing)) {
+      throw new Error("video-studio: config.routing 必须是对象（收到 "
+        + JSON.stringify(raw.routing) + "）");
+    }
+    routing = raw.routing;
+    // 加载期就把结构性错误与凭证字样挡掉：apply 是同步的，不能 await 动态导入的
+    // providers/flash.js，所以这里做一份"最小但够用"的同步校验（完整校验在 get() 里
+    // 由 flash.validateRouting 再做一遍——两层都要有，配置错必须当场报错）。
+    if (Number(routing.schema) !== 1) {
+      throw new Error("video-studio: config.routing.schema 必须是 1（收到 "
+        + JSON.stringify(routing.schema) + "）");
+    }
+    if (!routing.tiers || typeof routing.tiers !== "object") {
+      throw new Error("video-studio: config.routing 缺 tiers 对象");
+    }
+    // 三档齐全 + 每档至少一个 impl：与 providers/flash.js 的校验同口径。
+    // 少一档在 get() 里也能报，但那是异步注入阶段；配置错该在 apply 就炸。
+    for (const tid of ["fast", "balanced", "quality"]) {
+      const spec = routing.tiers[tid];
+      if (!spec || typeof spec !== "object") {
+        throw new Error("video-studio: config.routing 缺档位 " + tid);
+      }
+      if (!Array.isArray(spec.impls) || spec.impls.length === 0
+          || spec.impls.some((im) => !im || typeof im !== "object" || !String(im.id || "").trim())) {
+        throw new Error("video-studio: config.routing 的档位 " + tid + " 至少要有一个带 id 的 impl");
+      }
+    }
+    for (const [sid, spec] of Object.entries(routing.stages || {})) {
+      if (!spec || typeof spec !== "object") {
+        throw new Error("video-studio: config.routing 的 stages." + sid + " 必须是对象");
+      }
+      if (spec.tier !== undefined && !["fast", "balanced", "quality"].includes(spec.tier)) {
+        throw new Error("video-studio: config.routing 的 stages." + sid + " tier="
+          + JSON.stringify(spec.tier) + " 非法（fast / balanced / quality）");
+      }
+    }
+    const SECRET_WORDS = ["api_key", "apikey", "api-key", "secret", "password", "bearer", "token"];
+    const stack = [routing];
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (Array.isArray(node)) {
+        stack.push(...node);
+        continue;
+      }
+      if (!node || typeof node !== "object") continue;
+      for (const [key, value] of Object.entries(node)) {
+        const k = key.toLowerCase();
+        if (SECRET_WORDS.some((w) => k.includes(w))) {
+          throw new Error("video-studio: config.routing 里不该出现凭证类键 "
+            + JSON.stringify(key) + "（凭证走 DSH 凭证管理，这里只写引用名）");
+        }
+        if (typeof value === "string" && /^https?:\/\//i.test(value.trim())) {
+          throw new Error("video-studio: config.routing 里不该出现字面 endpoint（"
+            + JSON.stringify(value) + "）；endpoint 由 provider 配置提供");
+        }
+        stack.push(value);
+      }
+    }
+  }
+  return { mode, optionalModules, strictGates, routing };
+}
+
+/**
+ * 把能力档位路由摘要渲染成追加块（只在本会话显式配了 routing 时注入）。
+ *
+ * 为什么不在正文里写死模型名：档位 → 实现的映射是**会话配置**，不是技能内容。
+ * 路由表被换掉时（换更便宜的档、切到别的 provider），技能正文一行都不用改。
+ *
+ * @param config - normalizeConfig 的返回值（带 routing）。
+ * @returns {Promise<string>} Markdown 块。
+ */
+async function buildRoutingBlock(config) {
+  const lines = [
+    "## 本会话能力档位路由（由 config.routing 解析；模型名来自配置，不在技能正文里）",
+    "",
+    "> 阶段只声明能力档；具体实现由路由表决定。看全表："
+      + "`python <SKILL_DIR>/scripts/llmroute.py --print-routing`。",
+    "",
+  ];
+  try {
+    // 动态导入：providers/ 缺失时降级成"路由未生效"而不是整个插件挂不上。
+    const flash = await import(FLASH_MODULE);
+    const routing = await flash.loadRouting(config.routing);
+    for (const line of flash.summarize(routing)) lines.push(line);
+    lines.push("- 成本纪律：能用确定性代码的阶段（问诊 / 排轴 / 门禁计数 / 最小重跑）**不要调模型**；"
+      + "每阶段用 `llmroute.py --record` 记账，G16 才会判你便宜得对不对。");
+  } catch (error) {
+    // 配置在 normalizeConfig 里已校验过一次；这里失败只可能是路由表文件读不到。
+    // 不抛错：技能仍该挂上，但要明说"这段路由没生效"，别让人以为配上了。
+    lines.push("- **路由解析失败**：" + errorText(error) + "（本次按技能正文的默认档位口径执行）");
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -285,9 +385,15 @@ function createBundledProvider(ctx, config) {
       }
       // 配置块只拼在**返回给模型的内容**上：SKILL.md 源文件永远保持原样，
       // 也没往磁盘写任何东西（卸载插件后不留被改写的文档）。
-      const content = config === undefined
+      let content = config === undefined
         ? parsed.content
         : parsed.content + "\n\n" + buildConfigBlock(config) + "\n";
+      // 路由矩阵只在**本会话显式配了 routing** 时注入：没配时正文必须与未配置版本
+      // 逐字节一致（向后兼容契约，plugin_entry_check / diagnose_selftest 都守着）。
+      // 没配的会话仍可用 `llmroute.py --print-routing` 现场看路由。
+      if (config !== undefined && config.routing !== undefined) {
+        content += "\n" + await buildRoutingBlock(config) + "\n";
+      }
       return {
         name: parsed.name,
         description: parsed.description,

@@ -61,7 +61,7 @@ JSON
 #    画风/配乐/声线/节奏全部由 design 决定，film.json 里**没有** style 字段可写。
 python <SKILL_DIR>/scripts/filmcheck.py film.json          # 契约校验（可选，几秒）
 
-# 2) 先自检一次环境（可选；121 条回归护栏，约 10–25 秒，不联网；缺可选模块会标 SKIP）
+# 2) 先自检一次环境（可选；124 条回归护栏，约 10–25 秒，不联网；缺可选模块会标 SKIP）
 python <SKILL_DIR>/scripts/selfcheck.py
 
 # 3) 【铁律】先问诊（8 题一次问完），再出方案——同一个 brief 每次都不一样，必须让用户看过
@@ -312,6 +312,33 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --run-id her
 - **词级时间轴**：`film.json` 顶层 `"words": true`（默认）。`work/words.json` 提供字幕按词折行与 cue 词锚点（`"at": "l03:w2+0.1"`，从 1 数）；
   句时长仍是唯一权威，**不要用词时长之和反推句子时长**。词锚点写错只 WARN 后退回句偏移——改台词后先看 stdout 有没有这条 WARN。契约与四个坑见 [references/word-timeline.md](references/word-timeline.md)。
 - **停留窗口**：`hold` 只加在语音结束后（不影响旁白节奏），加长量取 0.5 s（120 BPM 一拍）的整数倍；`bar` 可让段长对齐小节（代价是段长不再精确等于语音+停留）。
+
+## 成本与路由（适配 Flash / 任何新模型都走这一节）
+
+**阶段只声明能力档，不写模型名。** 三档：`fast`（分类 / 断言 / 归因，输入重输出轻）、
+`balanced`（剧本润色 / 分镜 / 评审 / 可读报告）、`quality`（审美终裁，**默认不自动调用**）。
+档位 → 实现的映射在 `assets/llm-routing.example.json` 或插件 `config.routing`；先看一眼实际路由：
+
+```bash
+python <SKILL_DIR>/scripts/llmroute.py --print-routing     # 阶段 → 档位 → 实现 → 契约 token
+```
+
+**缓存纪律（省钱的最大来源）**：`assets/llm-prefix.md` 是逐字节一致的稳定前缀（约 990 token）；
+每阶段只追加自己的紧凑契约（`assets/llm-stage-contracts.json`，各 70–120 token）。
+**不要把上一阶段的原文拼进下一阶段**——传 `work/timeline.json` 的 `total` 与 `scenes` 数就够了。
+
+**记账**：每个模型阶段结束记一行，G16 才判得了账（不记 = skipped，**skipped ≠ 通过**）：
+
+```bash
+python <SKILL_DIR>/scripts/llmroute.py --record script.draft --work work \
+  --content-hash <work/gates.json 的 contentHash> --file stage:schemas/film.schema.json \
+  --output-file myfilm/film.json --note "初稿"
+python <SKILL_DIR>/scripts/llmroute.py --declare-rule-only --work work --content-hash <hash>  # 全程纯代码路径才用
+```
+
+**G16 是 advisory**：成本不达标只进 `out/QC-REPORT.md` 的「G16 LLM 成本」专节并给修复建议，
+**不阻断成片**（`--strict-gates` 也不升级）。能用确定性代码的阶段（问诊 / 排轴 / 门禁计数 /
+最小重跑命令）**不要调模型**——调了 G16 直接判 fail。
 
 ## 插件配置（apply(ctx, config)，可选）
 

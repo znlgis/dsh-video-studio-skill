@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.4.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.5.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -105,7 +105,7 @@ mv ~/.dsh/skills/video-studio ~/.dsh/backup/video-studio.bak-$(date +%Y%m%d)
 mkdir -p myfilm && cd myfilm
 # 1) 只写一个 film.json（工程目录里唯一需要你手写的文件；最小骨架见 SKILL.md §1）
 
-# 2) 环境自检（可选，121 条断言，不联网）
+# 2) 环境自检（可选，124 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
 
 # 3) 先问诊：固定 8 题一次问完（题材/制作方式/时长/气质/画幅/声线/配乐/补充），气质默认「明亮活泼」
@@ -178,6 +178,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage acce
 
 ```
 index.js                     插件入口：把 skills/ 挂成 bundled 技能根
+providers/flash.js           能力档位（fast/balanced/quality）→ 实现的解析层（无模型名/无凭证）
 cordis.patch.yml             组合包 patch（insert: video-studio）
 icon.svg / locale/*.json     插件页展示元数据
 skills/video-studio/
@@ -204,7 +205,7 @@ skills/video-studio/
   scripts/preflight.py       渲染前资源预检（字形 / TTS 音频 / 字体 / web 入口页，门禁 G0）
   scripts/qavmaf.py          全片 VMAF/SSIM（参考帧由场景函数实时重渲，门禁 G11）
   scripts/qaasr.py           ASR 回读（成片音轨转文字对账，门禁 G12）
-  scripts/selfcheck.py       回归自检（121 条针对真实缺陷的断言）
+  scripts/selfcheck.py       回归自检（124 条针对真实缺陷的断言）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
   scripts/reviewpacket.py    独立终检评审包拼装（检查清单七组 / packet.json / PACKET.md，不抽帧不写盘）
 scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 输出格式 / 15 分钟时限）
@@ -216,6 +217,7 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/matchstyle.py      hybrid 风格对齐（素材画像 -> 图文段配色/画幅；--apply 前过 theme_lint，失败零写入）
   scripts/layoutkit.py       画布/安全区单一真源（横竖屏 profile；scenes/filmkit/designkit 共用）
   scripts/studio.py          薄门面（studio.py <子命令> 转调现成脚本，未知参数原样透传）
+  scripts/llmroute.py        能力档位路由 / 稳定前缀 / LLM 成本账本 / G16 成本门禁（纯标准库、不联网）
   scripts/sfxkit.py          物理建模音效库（24 配方，scipy 可选）
   scripts/scorekit.py        配乐合成原语（和声 / 律动 / 混音 / 响度 / 24-bit 落盘）
   scripts/musicgen.py        参数化配乐编排器（没有风格表：和弦进行 / 动机 / 鼓型 / 音色全可传参）
@@ -265,6 +267,29 @@ tools/compat_report.mjs      兼容性报告生成器（npm run compat:report ->
 docs/compatibility.md        兼容性证据报告（生成物：DSH 版本 + 证据脚本 + 本轮真实执行结果）
 .github/workflows/ci.yml     CI：repo 体检（ubuntu+windows）+ 技能自检（ubuntu，含 VMAF/素材线/hybrid/web）+ py39 + Windows advisory
 ```
+
+## 成本与路由（v3.5.0+）
+
+**阶段只声明能力档，不写模型名。** 三档：`fast`（分类/断言/归因，输入重输出轻）、
+`balanced`（剧本润色/分镜/评审/可读报告）、`quality`（审美终裁，默认不自动调用）。
+档位 → 实现的映射在 `skills/video-studio/assets/llm-routing.example.json`（或插件 `config.routing`），
+由 `providers/flash.js` 解析——代码里没有任何模型名、endpoint 或凭证，出现即报错：
+
+```bash
+python <SKILL_DIR>/scripts/llmroute.py --print-routing      # 阶段 → 档位 → 实现 → 契约 token
+python <SKILL_DIR>/scripts/llmroute.py --projection         # 改造前后输入 token 对照
+```
+
+**缓存感知**：`assets/llm-prefix.md` 是逐字节一致的稳定前缀（约 990 token）；每阶段只追加
+自己的紧凑契约（`assets/llm-stage-contracts.json`，各 70–120 token），**上一阶段的原文不进下一阶段**。
+每阶段记一行 `work/llm-cost.jsonl`（`llmroute.py --record`），**G16** 据此判定：
+可缓存前缀占比、加权命中率、本可规则却调模型、输出预算、旧内容记录
+（本版无记录而只有旧记录才判 fail；本版齐全时旧记录只记 warning）。G16 是 **advisory**——
+不阻断成片，但 `out/QC-REPORT.md` 会给出可执行修复建议。
+
+改造前后量化：七个模型阶段输入 token **127,941 → 7,602（−94.1%）**，质量指标零退化
+（VMAF 97.08 / 响度 −16.0 LUFS / 锐度 1.430，改造前后静帧逐字节相同）。详见
+[docs/COST-AFTER-FLASH.md](docs/COST-AFTER-FLASH.md)。
 
 ## 环境前提
 
@@ -355,7 +380,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**121 条**断言）。
+查的是"技能本身还能不能出片"（**124 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 

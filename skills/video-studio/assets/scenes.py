@@ -2687,8 +2687,11 @@ def _draw_stat_portrait(scene, t, dur, tg, script, frame, plan, th, stats):
         txt = (head + "  " + lbl) if head else lbl
         if not txt:
             continue
-        txt = _fit_size(txt, max_w, nsize, "reg", th, 18)
-        _draw_text(img, th, v, txt, W * 0.5, 1400.0 + j * step, nsize,
+        # _fit_size 返回的是**字号**，不是文本：早先这里写成 `txt = _fit_size(...)`，
+        # 竖屏数字卡的注脚行于是被画成一个整数（"28"），落定时把「1.00 未命中」整行顶掉。
+        # 横屏同位置用的是 tsize，从来没出过这个错。
+        nsize_fit = _fit_size(txt, max_w, nsize, "reg", th, 18)
+        _draw_text(img, th, v, txt, W * 0.5, 1400.0 + j * step, nsize_fit,
                    "reg", th["muted"], "center", pn)
 
     img = _apply_veil(img, th, lang, scene, t, s_bg)

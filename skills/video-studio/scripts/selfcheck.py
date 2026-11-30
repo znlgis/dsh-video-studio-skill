@@ -4852,6 +4852,156 @@ def t_qa_quick_skips():
     return "qa-quick 接线与跳过文案都在"
 
 
+def t_llm_route_and_cost_gate():
+    """122 能力档位路由 + G16 成本门禁（advisory）接线。
+
+    守三件事（每件都对应一类"看起来配了、其实没生效"的事故）：
+      1) 路由表里不许出现模型名以外的"硬编码"痕迹：代码里不能有 provider SDK 调用；
+         模型 id 只来自配置（assets/llm-routing.example.json），代码只做解析。
+      2) G16 是 advisory：fail 进报告但不改退出码，--strict-gates 也不升级——
+         "成本超支"不该让片子交不出去；但 skipped 不能被当成 pass。
+      3) render.py 的 qa 阶段必须真的调它（接线在 st_qa 里，不是只写了函数）。
+    """
+    import inspect
+    import llmroute as LR
+
+    # ① 路由解析：档位 → 实现，且代码里没有模型名
+    routing = LR.load_routing()
+    rows = LR.resolve_all(routing)
+    assert len(rows) == len(LR.STAGES), "每个阶段都要解析出实现"
+    assert all(r["impl"] for r in rows), "阶段缺首选实现：%r" % [r["stage"] for r in rows if not r["impl"]]
+    assert "timeline.replan" in LR.RULE_FIRST, "规则优先阶段必须声明（能规则就不调模型）"
+    src = inspect.getsource(LR)
+    # 允许出现"禁用词清单"本身（_SECRET_KEY_RE 里就有 api_key 等词），但不许出现真的 SDK/凭证。
+    # 不用 "sk-" 作判据：llmroute.py 自己的 selftest 用 sk-1 当"非法凭证样例"，
+    # 那正是"守卫必须拒绝它"的证据，不是硬编码。只查真的 SDK / 真的供应商。
+    for bad in ("import openai", "import anthropic", "from openai", "from anthropic",
+                "chat/completions", "api.openai"):
+        assert bad not in src, "llmroute.py 里出现硬编码痕迹 %r（凭证/供应商应走配置）" % bad
+    assert "deepseek" not in src, "模型名只允许出现在 assets/llm-routing.example.json，不许进代码"
+
+    # ② 凭证/endpoint 守卫：配置写错必须在加载期报错
+    for bad in ({"api_key": "sk-1"}, {"endpoint": "https://api.example.com"}):
+        cfg = json.loads(json.dumps(routing))
+        cfg["tiers"]["fast"]["impls"] = [dict(bad, id="x")]
+        try:
+            LR._validate_routing(cfg)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("非法配置没被拒绝：%r" % (bad,))
+
+    # ③ advisory 语义：G16 fail 不改退出码，--strict-gates 也不升级
+    import gates as GT
+    assert "G16" in GT.ADVISORY_GATES, "G16 必须是 advisory（不阻断成片）"
+    lg = GT.GateLedger(tempfile.mkdtemp(prefix="vs-g16-"))
+    lg.fail("G16", "LLM 成本", "命中率 12% 低于 80%")
+    assert lg.exit_errors(strict=False) == [], "G16 fail 不该让命令失败（advisory）"
+    assert lg.exit_errors(strict=True) == [], "G16 fail 不该被 --strict-gates 升级成失败"
+    lg2 = GT.GateLedger(tempfile.mkdtemp(prefix="vs-g16b-"))
+    lg2.skip("G16", "LLM 成本", "没有 llm-cost.jsonl")
+    assert lg2.exit_errors(strict=False) == [], "skipped 默认不阻断"
+    # advisory 门禁连 skipped 都不升级：G16 的语义是"成本报警"，不是"交付准入"。
+    # 代价是 --strict-gates 也不会因为"没记账"而拒交——这是刻意的（成本不该挡住成片）；
+    # 但报告里 skipped 仍然明写"没查"，不会伪装成通过。
+    assert lg2.exit_errors(strict=True) == [], "advisory 的 skipped 不该升级成失败"
+    lg3 = GT.GateLedger(tempfile.mkdtemp(prefix="vs-g16c-"))
+    lg3.fail("G4", "容器", "分辨率不符")
+    assert lg3.exit_errors(strict=False), "普通门禁 fail 必须失败"
+
+    # ④ 门禁真值：空账本 skipped / 声明全规则 pass / 规则阶段调模型 fail
+    work = tempfile.mkdtemp(prefix="vs-g16d-")
+    h = "0123456789abcdef"
+    assert LR.gate(work, h, 60.0, routing)["status"] == "skipped", "空账本必须是 skipped"
+    LR.declare_rule_only(work, h, "纯规则路径")
+    assert LR.gate(work, h, 60.0, routing)["status"] == "pass", "声明纯规则路径后应 pass"
+    os.remove(LR.cost_path(work))
+    LR.record(work, "timeline.replan", routing, h, output_tokens=10)
+    assert LR.gate(work, h, 60.0, routing)["status"] == "fail", "规则优先阶段调模型必须 fail"
+
+    # ⑤ 接线：render.py 的 qa 阶段真的调了 G16（不是只定义了函数）
+    import render as R
+    assert hasattr(R, "_qa_llm_cost_gate"), "render.py 缺 _qa_llm_cost_gate"
+    qa_src = inspect.getsource(R.st_qa)
+    assert "_qa_llm_cost_gate" in qa_src, "st_qa 没调 G16（函数写了但没接线等于没有）"
+    # ⑥ 竖屏数字卡的注脚：`_fit_size` 返回的是**字号**，不是文本。2026-11-30 的独立评审
+    # 抓到注脚位置画出一个整数（"28"），把「1.00 未命中」整行顶掉——源码级回归最便宜：
+    # 不许再把 _fit_size 的返回值直接赋回文本变量。
+    scen = open(os.path.join(os.path.dirname(HERE), "assets", "scenes.py"),
+                encoding="utf-8").read()
+    # 只看**代码行**（跳过注释）：本用例的注释里就写着这个错误写法，用来解释来由。
+    bad = [ln.strip() for ln in scen.splitlines()
+           if ln.strip().startswith("txt = _fit_size(")]
+    assert not bad, "scenes.py 里又把 _fit_size 的字号返回值赋给文本变量了（注脚会画成数字）"
+    assert "nsize_fit = _fit_size(" in scen, "竖屏数字卡注脚必须按拟合字号绘制"
+    return "路由 %d 阶段 / advisory 不阻断 / 接线在 st_qa" % len(rows)
+
+
+def t_cost_report_fixes():
+    """123 G16 进 QC 报告时必须给可执行修复建议（fail 也不阻断交付）。
+
+    为什么单列一条：G16 是 advisory，最容易被写成"报告里出现一个红字就完事"。
+    交付凭据里必须能读到"下一条片该怎么改"——否则成本门禁只是个装饰。
+    """
+    import gates as GT
+    import llmroute as LR
+    work = tempfile.mkdtemp(prefix="vs-g16rep-")
+    h = "fedcba9876543210"
+    routing = LR.load_routing()
+    LR.record(work, "script.draft", routing, h, output_tokens=10 ** 6)
+    res = LR.gate(work, h, 60.0, routing)
+    assert res["status"] == "fail" and res["fixes"], "超预算必须给修复建议"
+    md = LR.gate_markdown(res)
+    assert "修复建议" in md and "output" in md, "markdown 片段缺修复建议/实测值"
+    # 账本 -> 报告：llmCost 摘要要真的渲染出"G16 LLM 成本"一节与建议编号
+    lg = GT.GateLedger(work)
+    lg.fail("G16", "LLM 成本（能力档位 / 缓存命中 / 输出预算）", res["detail"])
+    lg.llm_cost = dict(status=res["status"], detail=res["detail"], metrics=res["metrics"],
+                       fixes=res["fixes"], thresholds=res["thresholds"],
+                       durationSec=res["durationSec"], records=res["records"])
+    lg.ok("G4", "容器层", "1920x1080@30")
+    lg.write_json()
+    rep = GT.render_report(work)
+    assert "G16 LLM 成本" in rep, "QC 报告缺 G16 专节"
+    assert "可执行修复建议" in rep, "QC 报告缺可执行修复建议"
+    assert "有条件通过" in rep, "advisory fail 不能写成未通过，也不能写成通过"
+    assert not GT.GateLedger(work).exit_errors(), "G16 fail 不该让退出码非零"
+    return "报告含 G16 专节 + 修复建议 + advisory 结论"
+
+
+def t_llm_prefix_stability():
+    """124 稳定前缀逐字节一致 + 阶段契约齐全（缓存命中率的物理前提）。
+
+    前缀一旦"每次略有不同"（多一个时间戳、多一段当轮产出），缓存就永远不命中，
+    而账本上看起来仍是"我记了 token"。所以这里把前缀与契约当**产物**来断言：
+      * 前缀可读、非空、token 量级合理（>200 且 <3000）；
+      * 同一进程内两次读出的 sha 完全一致（没有时间戳/随机数混进去）；
+      * 每个阶段都有契约，且每份 < 600 token（否则前缀占比塌，命中率判据不可能过）。
+    """
+    import llmroute as LR
+    p1 = LR.stable_prefix()
+    p2 = LR.stable_prefix()
+    assert not p1.get("missing"), "缺 assets/llm-prefix.md（稳定前缀）"
+    assert p1["sha"] == p2["sha"], "稳定前缀两次读出的指纹不一致"
+    assert 200 < p1["tokens"] < 3000, "稳定前缀 token 量级异常：%d" % p1["tokens"]
+    contracts = LR.stage_contracts()
+    assert len(contracts) == len(LR.STAGES), (
+        "阶段契约数与阶段数不一致（%d / %d）" % (len(contracts), len(LR.STAGES)))
+    for st in LR.STAGES:
+        c = LR.stage_contract(st["id"])
+        assert not c["missing"], "阶段 %s 缺输入契约" % st["id"]
+        assert 0 < c["tokens"] < 600, "阶段 %s 契约过大：%d token" % (st["id"], c["tokens"])
+    # 同阶段 + 同实现 → 前缀 id 稳定；换实现 → 变（旧命中不成立）
+    routing = LR.load_routing()
+    a = LR.stage_prefix_id("script.draft", routing)
+    assert a == LR.stage_prefix_id("script.draft", routing), "阶段前缀 id 不稳定"
+    mod = json.loads(json.dumps(routing))
+    mod["stages"]["script.draft"]["impl"] = mod["tiers"]["fast"]["impls"][1]["id"]
+    assert LR.stage_prefix_id("script.draft", mod) != a, "换实现后阶段前缀 id 没变"
+    return "前缀 %d tok（sha %s）/ 契约 %d 个全部 <600 tok" % (
+        p1["tokens"], p1["sha"][:8], len(contracts))
+
+
 CASES = [
 
     ("1  TTS 缓存校验文本", t_cache_key),
@@ -4975,6 +5125,9 @@ CASES = [
     ("119 hybrid.py 统一规格（yuv420p / 30fps / 48k 立体声）", t_hybrid_normalize_spec),
     ("120 midcap 中部标签与 sub 回退", t_midcap_fallback),
     ("121 --qa-quick 跳过 G11/G12 且写明原因", t_qa_quick_skips),
+    ("122 能力档位路由 + G16 cost gate（advisory）接线", t_llm_route_and_cost_gate),
+    ("123 G16 进 QC 报告必须给修复建议", t_cost_report_fixes),
+    ("124 稳定前缀逐字节一致 + 阶段契约齐全", t_llm_prefix_stability),
 ]
 
 
