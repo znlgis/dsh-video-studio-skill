@@ -118,6 +118,12 @@ def check(name: str, fn):
     """跑一项检查；返回 PASS / FAIL / SKIP 三态，detail 保留证据或原因。"""
     try:
         detail = fn() or ""
+        # 空证据不能算 PASS：一个只剩 assert 被删光的空函数同样返回 None，
+        # 那正是本次审计发现第 15 项「有断言但没 return」的那一类假绿。
+        # 约定：检查函数必须显式 return 一行证据，或返回「跳过」前缀。
+        if not str(detail).strip():
+            raise AssertionError("本项没有返回证据（空 detail）：按「没查」处理，"
+                                 "请补 return 或写出 detail")
         if _is_skip(detail):
             _results.append(("SKIP", name, str(detail)))
             return "SKIP"
@@ -171,7 +177,11 @@ def t_syntax_js():
     node = _which("node")
     if node is None:
         return "跳过（没装 node）"
-    js = [p for p in ROOT.glob("*.js")] + sorted((ASSETS / "web").glob("*.js"))
+    # .mjs 也必须进 node --check：tools/ 下有 4 个 .mjs（插件入口冒烟 / 诊断 / 兼容报告 /
+    # 诊断自检），以前一个都不在语法检查里；其中 compat_report.mjs 还没有任何 job 执行，
+    # 语法错误只能等有人手跑 npm run compat:report 才暴露。
+    js = ([p for p in ROOT.glob("*.js")] + sorted((ASSETS / "web").glob("*.js"))
+          + sorted(TOOLS.glob("*.mjs")))
     # glob 匹配为空时不能算 PASS：文件被误删/路径写错时，"0 个 .js 全部通过" 是假绿
     # （实测把全部 .js 删掉后本项仍报 PASS）。至少要有插件入口与页面示例这两类。
     assert js, "没找到任何 .js（index.js / assets/web/*.js）：路径写错或文件被删，本项等于没查"
@@ -267,9 +277,22 @@ def t_json():
     assert m, "CHANGELOG.md 里找不到 \"## X.Y.Z\" 形式的版本标题"
     assert m.group(1) == ver, ("CHANGELOG 顶部版本 %s 与 package.json version %s 不一致"
                                "（发版时两处必须同时改）" % (m.group(1), ver))
+    # 生成物防漂移：docs/compatibility.md 自我声明"由 compat_report.mjs 生成"，但它的
+    # 生成器版本行一直是无人复核的印刷品——实测发布 3.2.0 时报告还停在 3.1.0。
+    # 这条只核版本号（廉价、零依赖），够堵住"发版忘了重跑"这一类；深比对仍需 --check。
+    compat_note = ""
+    compat = ROOT / "docs" / "compatibility.md"
+    if compat.is_file():
+        cm = re.search(r"生成器版本：\S+\s+(\d+\.\d+\.\d+)",
+                       compat.read_text(encoding="utf-8"))
+        assert cm, ("docs/compatibility.md 里找不到「生成器版本：<包名> x.y.z」行："
+                    "它必须是 compat_report.mjs 生成的，手写内容无法核对")
+        assert cm.group(1) == ver, ("docs/compatibility.md 的生成器版本 %s 与 package.json %s 不一致："
+                                    "跑 npm run compat:report 重新生成" % (cm.group(1), ver))
+        compat_note = "；兼容性报告生成器版本一致"
     return ("%d 个 .json 全部可解析（含 schemas/ %d 个，均带 $schema 方言）；"
-            "version=%s 与 README 徽章 / CHANGELOG 顶部一致"
-            % (len(files), len(schema_files), ver))
+            "version=%s 与 README 徽章 / CHANGELOG 顶部一致%s"
+            % (len(files), len(schema_files), ver, compat_note))
 
 
 # ---------------------------------------------------------------- 3 技能清单
@@ -464,8 +487,27 @@ def t_pack():
     assert not not_packed, (
         "这些文件在仓库里但没进包（package.json 的 files 漏了？）：%s"
         % ", ".join(not_packed[:8]))
-    return "%d 个文件 / %.0f KB；%d 个受管目录文件全部进包" % (
-        len(files), meta.get("size", 0) / 1024.0, len(on_disk))
+    # 反向断言：包里的每个文件都必须是 **git 跟踪**的文件。
+    # 为什么需要：files 收的是整目录，工作树里任何未跟踪的临时产物都会被 npm 收走。
+    # 实测诚过：skills/video-studio/scripts/out/QC-REPORT.md（render.py 的产物，被
+    # .gitignore 忽略）被一起打包发布——而旧的派生检查反而把它当成"必须进包"。
+    # 双向不变量：磁盘上的受管文件全部进包 + 包里的文件全部被 git 跟踪 = 发布包没有脏文件。
+    git = _which("git")
+    tracked_note = "git 不可用，未核"
+    if git is not None:
+        r = subprocess.run([git, "ls-files", "-z"], cwd=str(ROOT),
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        if r.returncode == 0:
+            tracked = {p.replace("\\", "/") for p in (r.stdout or "").split("\0") if p}
+            if tracked:
+                untracked = sorted(p for p in packed_set if p not in tracked)
+                assert not untracked, (
+                    "包内有 %d 个未被 git 跟踪的文件（本地产物混进发布包）：%s"
+                    % (len(untracked), ", ".join(untracked[:8])))
+                tracked_note = "包内 %d 个文件全部被 git 跟踪" % len(packed_set)
+    return "%d 个文件 / %.0f KB；%d 个受管目录文件全部进包；%s" % (
+        len(files), meta.get("size", 0) / 1024.0, len(on_disk), tracked_note)
 
 
 # ---------------------------------------------------------------- 6 文档引用
@@ -951,6 +993,17 @@ def t_surface_complete():
 _ORDINAL_RE = re.compile(r"第\s*\d+(?:\s*[、,，/]\s*\d+)*(?:\s*[–\-~至]\s*\d+)?\s*(?:条|项)")
 
 
+# Markdown 强调符会把数字与量词/名词隔开：「（**108 条**断言）」既不命中 claim_re
+# （"条"与"断言"之间隔了 **），同行也没有 selfcheck/自检/回归字样的上下文判定命中。
+# 实测它让 README 里的「108 条」在 CASES 已 116 时静默通过——正是本项要防的数字漂移。
+_EMPHASIS_RE = re.compile(r"\*\*|__|\*|`")
+
+
+def _strip_emphasis(line):
+    """去掉 Markdown 强调符与行内代码反引号（只用于匹配，不改文档本身）。"""
+    return _EMPHASIS_RE.sub("", line)
+
+
 def _strip_ordinals(line):
     """把「第 54 条」「第 52–55 条」「第 71、72 条」这类序数引用换成占位。
 
@@ -1026,8 +1079,12 @@ def t_case_count():
     # 也是同一口径，旧正则只认「仓库体检 N 项」一种说法，于是 15→16 时这几处静默漂移。
     # 序数（「第 12 项」）已在上面的 _strip_ordinals 里剥掉，不会再被当成总数。
     ci_alt_re = re.compile(r"(?:仓库级?体检|ci_check)[^\n]{0,40}?(\d{1,2})\s*项")
-    claim_en_re = re.compile("(\\d{2,3})\\s*self-check assertions?")
-    claim_en1_re = re.compile("(?<![第\\d/])(\\d)\\s*self-check assertions?")
+    # 英文口径：旧正则要求 "N self-check assertions" 连写，于是 README.en 的
+    # "(**108** assertions)"（没有 self-check 前缀，且被强调符隔开）长期逃检——
+    # 中文版已 116、英文版还写 108。现在剥过强调符后，只要同一行在讲 self-check/selfcheck
+    # 或 self-check assertion，这行的 "N assertions" 就必须是 CASES 真值。
+    claim_en_re = re.compile("(?<![\\d/])(\\d{2,3})\\s*assertions?")
+    claim_en1_re = re.compile("(?<![\\d/])(\\d)\\s*assertions?")
     ci_en_re = re.compile("(\\d{1,2})\\s*repo checks?")
     bad = []
     hit_docs = set()
@@ -1035,7 +1092,7 @@ def t_case_count():
         if not doc.is_file():
             continue
         for ln_no, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
-            line = _strip_ordinals(line)
+            line = _strip_ordinals(_strip_emphasis(line))
             claims = (list(claim_re.finditer(line)) + list(selfcheck_re.finditer(line))
                       + list(claim_en_re.finditer(line)) + list(claim1_re.finditer(line))
                       + list(selfcheck1_re.finditer(line)) + list(claim_en1_re.finditer(line)))
@@ -1063,7 +1120,7 @@ def t_case_count():
         if not doc.is_file():
             continue
         for ln_no, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
-            line = _strip_ordinals(line)
+            line = _strip_ordinals(_strip_emphasis(line))
             if not any(k in line for k in ("selfcheck", "自检", "回归")):
                 continue
             for m in ctx_re.finditer(line):
@@ -1111,8 +1168,13 @@ def t_budget_and_form_routing():
 
     qa = (scripts / "footageqa.py").read_text(encoding="utf-8")
     assert "f8_source_variety" in qa, "footageqa.py 没有 F8 门禁函数"
-    _gates = qa[qa.index("GATES = ["):qa.index("]", qa.index("GATES = ["))].replace(" ", "")
-    assert "GATES=[" in _gates or "GATES=[" in qa.replace(" ", ""), "找不到 GATES 注册表"
+    # 真解析 GATES 注册表，别再拿切片 + replace 做恒真断言：
+    # 旧写法 `"GATES=[" in _gates or "GATES=[" in qa.replace(" ", "")` 的第一个
+    # 分支恒真（_gates 本来就是从 "GATES = [" 切出来的），于是"找不到注册表"永远
+    # 触发不了；而且它俩只取到**第一个** ]，嵌套结构会截断。这里直接用正则取整段。
+    _m = re.search(r"GATES\s*=\s*\[(.*?)\]\s*\n", qa, re.S)
+    assert _m, "footageqa.py 找不到 GATES 注册表（函数写了但没挂上 = 没执行）"
+    _gates = _m.group(1)
     assert "f8_source_variety" in _gates, \
         "F8 没注册进 GATES（函数写了但没执行，等于没这门禁）"
     # 门禁清单里"最后一项"最容易漏挂：新加 F9 时只改函数不改 GATES，注册就会静默失效。
@@ -1149,6 +1211,10 @@ def t_budget_and_form_routing():
 
     md = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     assert "--hybrid-form 1" in md, "SKILL.md 没写「形态 1 需显式 --hybrid-form 1」"
+    # 必须显式 return 一行证据：check() 现在把空证据当「没查」（以前只有 assert、
+    # 没有 return 也会记 PASS，本项曾长期以空证据冒充通过）。
+    return ("素材预算常量 3/分钟 · 2/分钟 · 3；F8/F9 已注册；compose 叠加审计在位；"
+            "intake hybrid 路由指向 compose；SKILL.md 写明形态 1 需显式")
 
 def t_layout_gate_registered():
     """G13 版式冲突 / F9 字幕排版：门禁必须真的挂上，采集钩子必须在。

@@ -2,7 +2,8 @@
 #
 # 这个仓库是 **npm 包**（package.json），Python 侧只是随包分发的脚本目录，
 # 所以这里**没有** [project] / [build-system]：pip 不该把它当 Python 包安装。
-# 它存在的唯一目的是让 ruff / mypy / pytest 在仓库根一次配置、处处一致。
+# 它存在的唯一目的是让 ruff 在仓库根一次配置、处处一致；
+# 其余静态/回归检查各有真跑它的入口（selfcheck.py / ci_check.py / ci.yml），不在这里配第二份。
 #
 # 为什么默认规则这么保守：仓库里有 20+ 个上百 KB 的脚本，全是“先能跑再谈风格”
 # 的历史代码。一上来开 ALL 规则只会得到几千条告警，然后所有人加 noqa 关掉它们——
@@ -10,6 +11,9 @@
 # E9（语法类错误）、B（常见陷阱：除零、可变默认参数、循环里改 list）。
 
 [tool.ruff]
+# 钉版本：本地与 CI 必须用同一个 ruff（CI 里 pip install ruff==0.17.4）。
+# 不钉的话，换一版 ruff 可能新增/移除规则，"本地全绿、CI 红"或反过来都会发生。
+required-version = '>=0.17.4,<0.18'
 line-length = 120          # 历史代码偏长，120 而不是 88，避免噪声淹没有效告警
 target-version = 'py39'    # 与 ci_check 第 8 项（3.9 语法兼容）+ THIRD_PARTY_NOTICES 一致
 extend-exclude = [
@@ -30,17 +34,10 @@ ignore = [
 # 里面大量 “缺可选模块时只 SKIP 该条” 的函数内 import。
 'skills/video-studio/scripts/selfcheck.py' = ['F401']
 
-[tool.mypy]
-python_version = '3.9'
-# 历史代码没有类型注解：先只查**显式标注过**的函数内部，
-# 新写的代码自动受保护，老代码不会一次爆出几千条 error。
-check_untyped_defs = false
-disallow_untyped_defs = false
-warn_unused_ignores = true
-warn_redundant_casts = true
-ignore_missing_imports = true
-exclude = ['skills/video-studio/assets/web/.*', 'node_modules/', '__pycache__/']
-
-[tool.pytest.ini_options]
-# 主回归不用 pytest（selfcheck.py 是零依赖自带断言器）；这条只为将来新增 tests/ 时不踩路径坑。
-testpaths = ['tests']
+# 曾经这里还有 [tool.mypy] 与 [tool.pytest.ini_options]：两者都**从未被任何 CI job 执行**，
+# 而且配的是坏约定（mypy 声明 python_version='3.9'，当前 mypy 已不支持 3.9；pytest 的
+# testpaths 指向不存在的 tests/，pytest 只能报 warning 然后收集 0 个用例）。
+# 本仓库的立场是"配置存在却不执行，比没有配置更糟"——它让人以为已经查过了。
+# 于是删掉：静态检查由 ruff 真跑（CI lint step + 本地 python -m ruff check .），
+# 回归由 scripts/selfcheck.py（116 条）与 tools/ci_check.py（18 项）真跑，
+# 两者都在 .github/workflows/ci.yml 里有明确 job。要重新引入类型检查，先做到"有 job 执行它"。

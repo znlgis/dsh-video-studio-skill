@@ -37,9 +37,12 @@ const OUT = join(ROOT, "docs", "compatibility.md");
  */
 function runCheck(command, args, timeoutMs) {
   const started = Date.now();
+  // 不用 shell:true：带 args 数组时 Node 只会把参数拼成一行字符串，路径里有空格/引号就坏，
+  // 而且会触发 DEP0190（"args 不被转义"）。Windows 上 python 是 python.exe，
+  // CreateProcess 能按 PATH 直接找到，不需要 shell。
   let result;
   try {
-    result = spawnSync(command, args, { cwd: ROOT, encoding: "utf8", timeout: timeoutMs, shell: process.platform === "win32" });
+    result = spawnSync(command, args, { cwd: ROOT, encoding: "utf8", timeout: timeoutMs });
   } catch (error) {
     return { ok: false, notRun: true, reason: "无法启动 " + command + "：" + (error && error.message ? error.message : String(error)), exitCode: null, seconds: 0, tail: "" };
   }
@@ -52,6 +55,40 @@ function runCheck(command, args, timeoutMs) {
     return { ok: false, notRun, reason: notRun ? "找不到 " + command + "（这台机器没装）" : "执行失败：" + result.error.message, exitCode: null, seconds, tail };
   }
   return { ok: result.status === 0, notRun: false, reason: result.status === 0 ? "" : "退出码 " + result.status, exitCode: result.status, seconds, tail };
+}
+
+/**
+ * 从 ci_check 的汇总行解析检查项总数。
+ *
+ * ci_check 最后一行固定是「PASS n / FAIL n / SKIP n」，总数 = 三者之和。
+ * 这里不再手写 18：ci_check 的检查表加一项时，生成物里的「仓库体检 18 项」曾经照旧写着 18
+ * ——生成器把过期数字固化进了对外文档。解析不到就返回 null，报告里不写数字（不写错的）。
+ *
+ * @param {string} tail - 命令输出的最后一行。
+ * @returns {number|null} 总项数。
+ */
+function parseCiTotal(tail) {
+  const m = /PASS\s+(\d+)\s*\/\s*FAIL\s+(\d+)\s*\/\s*SKIP\s+(\d+)/.exec(String(tail ?? ""));
+  if (!m) return null;
+  return Number(m[1]) + Number(m[2]) + Number(m[3]);
+}
+
+/**
+ * 依次探测候选 python 命令，返回第一个能启动的。
+ *
+ * 去掉 shell 之后，命令名必须是能直接启动的可执行文件；有些机器只有 python3，
+ * 或 PYTHON 指向一个装了但跑不起来的路径。全失败返回 null（报告写 not-run，不猜）。
+ *
+ * @param {string[]} candidates - 候选命令名。
+ * @returns {string|null} 可用命令名。
+ */
+function resolvePython(candidates) {
+  for (const name of candidates) {
+    if (!name || typeof name !== "string") continue;
+    const probe = spawnSync(name, ["-c", "print(1)"], { encoding: "utf8", timeout: 15000 });
+    if (!probe.error && probe.status === 0) return name;
+  }
+  return null;
 }
 /**
  * 校验 dsh.compatibility 声明：证据脚本必须真实存在，字段不许缺。
@@ -151,7 +188,10 @@ function render(data) {
   lines.push("```bash");
   lines.push("npm run compat:report                # 重新生成本文件（覆盖）");
   lines.push("node tools/plugin_entry_check.mjs    # 只跑入口/配置面/诊断冒烟");
-  lines.push("python tools/ci_check.py -v          # 仓库体检 18 项");
+  // 项数从本轮真实输出里取（解析不到就不写数字）：写死 18 会在检查表增长时变谎话。
+  lines.push("python tools/ci_check.py -v          # "
+    + (data.ciTotal === null || data.ciTotal === undefined
+      ? "仓库体检" : "仓库体检 " + data.ciTotal + " 项"));
   lines.push("npm run diagnose                     # 一行诊断（JSON；healthy=false 退 1）");
   lines.push("```");
   lines.push("");
@@ -170,9 +210,20 @@ async function main() {
   const entry = runCheck(process.execPath, [join(ROOT, "tools", "plugin_entry_check.mjs")], 180000);
   checks.push({ name: "插件入口 / 配置面 / 诊断冒烟", command: "node tools/plugin_entry_check.mjs", ...entry });
 
-  const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
-  const repo = runCheck(python, [join(ROOT, "tools", "ci_check.py")], 600000);
-  checks.push({ name: "仓库体检（18 项）", command: python + " tools/ci_check.py", ...repo });
+  const python = resolvePython([
+    process.env.PYTHON,
+    process.platform === "win32" ? "python" : "python3",
+    "python",
+  ]);
+  const repo = python === null
+    ? { ok: false, notRun: true, reason: "找不到可用的 python（试过 PYTHON / python3 / python）", exitCode: null, seconds: 0, tail: "" }
+    : runCheck(python, [join(ROOT, "tools", "ci_check.py")], 600000);
+  const ciTotal = parseCiTotal(repo.tail);
+  checks.push({
+    name: ciTotal === null ? "仓库体检" : "仓库体检（" + ciTotal + " 项）",
+    command: (python ?? "python") + " tools/ci_check.py",
+    ...repo,
+  });
 
   const diag = await diagnose().catch(() => null);
   const notRunNotes = checks.filter((check) => check.notRun).map((check) => check.name + "：" + check.reason);
@@ -194,6 +245,7 @@ async function main() {
     assumed: decl.assumed,
     checks,
     notRunNotes,
+    ciTotal,
   });
   await mkdir(dirname(OUT), { recursive: true });
   await writeFile(OUT, markdown, "utf8");

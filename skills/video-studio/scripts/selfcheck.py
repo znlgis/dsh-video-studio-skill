@@ -4625,7 +4625,18 @@ def t_beat_grid_fingerprint():
     g14 = src.split("def _qa_beat_gate(")[1].split("def st_editlist(")[0]
     assert 'musicFp' in g14, 'G14 没校验 musicFp：换 BGM 会拿旧网格判 pass'
     assert 'lg.fail(' in g14 and 'G14' in g14, 'G14 校验失败必须 fail'
-    return 'beats 写入/读取/G14 三处都绑 musicFp'
+    # G14 判的是**锚点**，不是"有没有音乐"：score 路线也有 work/music.wav，但没写
+    # beat:/bar: 锚点时 G14 没有判定对象，旧实现会因 has_music=True 一路往下判 fail
+    # （把"没查"写成"查了没过"）；单跑 --stage qa 时 beat_data.json 还不存在，同样踩。
+    assert 'anchors' in g14 and '"beat:"' in g14 and '"bar:"' in g14, \
+        'G14 没按 beat:/bar: 锚点区分「非卡点片」：没有锚点时会被误判 fail'
+    # 落点必须与写入端共用 filmkit.cue_time 复算，不能各写一份解析：旧实现给 bar: 留了
+    # 8 秒容差，而写入端 cue_time 会把 bar:3+0.1 的偏移算进落点，于是这类 cue 差 0.1s 也
+    # 永远 pass，真的偏 5 秒同样 pass。
+    assert 'cue_time(' in g14, 'G14 没有复用 filmkit.cue_time 复算落点：两边解析口径会漂'
+    assert '1.0 / fps' in g14, 'G14 的锚点容差不再是 1 帧：bar 锚点曾是 8 秒硬容差（等于没判）'
+    assert '> 8.0' not in g14, 'G14 里还留着 8 秒硬容差（旧代码 abs(t - base) > 8.0）'
+    return 'beats 写入/读取/G14 三处都绑 musicFp；G14 按锚点三态 + cue_time 复算'
 
 
 def t_strict_gates_pil_passable():

@@ -1,14 +1,15 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.2.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.3.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
 **DeepSeek Harness 技能插件：两条生产线做中文视频——有素材就剪素材（footage 模式），没素材才用代码画。**
 
 写剧本 → edge-tts 旁白 → **实测时长**排时间轴 → **提示点**驱动配乐与音效 → PIL 或浏览器逐帧渲染 →
-ffmpeg 编码 → 采样级混音 → **四层质检**（容器 / 信号 / 时间 / 页面）+ **五道新闸**
-（渲前资源预检 `G0` / 词级时间戳 `G10` / 全片 VMAF `G11` / ASR 回读 `G12` / 版式文字冲突 `G13`）。
+ffmpeg 编码 → 采样级混音 → **四层质检**（容器 / 信号 / 时间 / 页面）+ **账本门禁**
+（渲前资源预检 `G0` / 词级时间戳 `G10` / 全片 VMAF `G11` / ASR 回读 `G12` / 版式文字冲突 `G13` /
+卡点网格 `G14` / 时长下限 `G15` / 独立终检 `R1`）。
 零素材、可复现、可断点续跑、可脚本化验收；装成插件后，整片生产流程随技能一起进入每个会话。
 
 ## 这个技能解决什么
@@ -334,22 +335,28 @@ npm run diagnose -- --human         # 人读版
 ## 仓库自检（给贡献者与 CI 用，不是给用户用的）
 
 ```bash
-python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarning 记失败）/ node --check + 插件入口冒烟 + 诊断坏包自检 /
-                                #         JSON + 版本号一致性（package.json vs README 徽章 vs CHANGELOG）/
-                                #         技能清单 / 依赖白名单 / npm pack 打包卫生 /
+python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarning 记失败）/
+                                #         node --check（.js + .mjs）+ 插件入口冒烟 + 诊断坏包自检 /
+                                #         JSON + 版本号一致性（package.json vs README 徽章 vs CHANGELOG
+                                #         vs 生成物 docs/compatibility.md 的生成器版本）/
+                                #         技能清单 / 依赖白名单 / npm pack 打包卫生（含**双向不变量**：
+                                #         磁盘受管文件全部进包 + 包内文件全部被 git 跟踪）/
                                 #         文档路径 + 正文相对链接 / Python 3.9 语法 /
                                 #         Markdown 围栏（状态机）/ CI workflow /
                                 #         单文件体积 / film.json 契约（调 filmcheck.py，规则只留一份）/
                                 #         footage.json 契约（调 footagekit.load_footage；缺 numpy/Pillow 记 SKIP）/
+                                #         断言条数一致（会先剥掉 ** 强调符再匹配：加粗数字曾经逃过检查）/
                                 #         素材预算与 hybrid 形态路由（source_budget 常量、F8 注册、--hybrid-form）/
-                                #         版式文字冲突门禁（G13/F9 注册 + 采集钩子）
+                                #         版式文字冲突门禁（G13/F9 注册 + 采集钩子）/
+                                #         包面清单完整（README 文件结构不漏文件）/
+                                #         文档命令行开关一致（--flag 真存在）
 ```
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**108 条**断言）。
+查的是"技能本身还能不能出片"（**116 条**断言）。
 
-三条产线级自检（都要 ffmpeg，在 `ci.yml` 的 skill job 里跑）：
+产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 
 ```bash
 python tools/footage_selftest.py      # 素材线：自己造带烧录字幕/水印的片子，跑 F1–F9 全链路

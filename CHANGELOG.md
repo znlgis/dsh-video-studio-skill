@@ -1,3 +1,133 @@
+## 3.3.0 — 全面复审：发布包混入本地产物 / 检查器三处假绿 / G14 判据基本不生效 / ffmpeg 无超时
+
+> 一次全面审查（三路只读审计 + 全量自检 + 端到端冒烟：intake → propose → confirm → stills 真跑通）。
+> 基线是「ci_check 18/18 + selfcheck 116/116 + ruff 全绿」，所以下面每条都不是"补测试"，
+> 而是"现有的绿是假的"。断言总数不变（116 条），新判据折进对应条目，避免数字漂移。
+
+### P0 · 发布包会混进本地产物
+
+**1. `skills/video-studio/scripts/out/QC-REPORT.md` 被打进 npm 包**
+
+- 事故：`npm pack --dry-run` 的 116 个文件里有一个**未被 git 跟踪**的产物（`render.py --stage qa`
+  的输出，已被 `.gitignore` 忽略），而打包检查不但不拦，反而把它算成"必须进包"。
+- 根因：`files` 收的是整目录；`t_pack` 的垃圾规则只认相对仓库根的 `out/` 前缀，认不出
+  `skills/**/out/`；派生检查"磁盘上有就必须进包"把它反向合法化。
+- 修法：`package.json` 加 `!skills/**/out`、`!skills/**/work`；`t_pack` 增加**反向不变量**
+  "包内每个文件都必须被 git 跟踪"（用 `git ls-files` 实取，git 不可用时如实记"未核"而不是通过）；
+  删掉工作树里那份残留产物。
+
+### P1 · 检查器自己假绿
+
+**2. 第 15 项没有 `return`：只有 assert、没有证据，照样记 PASS**
+
+- 修法：`check()` 现在把**空 detail 当失败**（"没查"不能变"通过"）；第 15 项补真正的一行证据。
+  顺带修掉同函数里一条恒真断言（`"GATES=[" in _gates`，而 `_gates` 就是从 `"GATES = ["` 切出来的）——
+  改成用正则取整段注册表再断言 F8/F9 在表内。
+
+**3. 断言条数检查对 Markdown 加粗失明：README 写着「**108 条**断言」而 CASES 已是 116**
+
+- 根因：`条`与`断言`之间被 `**` 隔开，claim 正则不命中；该行又没有 selfcheck/自检/回归字样，
+  上下文兜底也不命中——一条过时数字就这样静默存活。
+- 修法：匹配前先剥掉 `**`/`__`/`*`/反引号（`_strip_emphasis`），再把 README 改回 116。
+
+**4. `docs/compatibility.md` 是生成物，但没人核它属于哪一版**
+
+- 事故：包已是 3.2.0，报告还写着生成器 3.1.0（本次重新生成时当场复现，4 处同时变）。
+- 修法：`ci_check` 第 3 项加一条廉价断言——报告里的「生成器版本」必须等于 `package.json` 的 version；
+  `compat_report.mjs` 去掉 `shell:true`（DEP0190：带 args 时参数不被转义）与写死的「仓库体检 18 项」
+  （改成从本轮 ci_check 汇总行解析，解析不到就不写数字），并依次探测 `PYTHON` / `python3` / `python`。
+
+**5. 必需依赖 edge-tts 从不在 CI 安装，第 47 条依赖漂移体检永远 SKIP**
+
+- 事故：`requirements.txt` 与 README 都把 edge-tts 列为必需，但 CI 只装 numpy/Pillow/cv2/scipy；
+  `t_dependency_drift` 在 import 失败时返回 skip，而 selfcheck 的退出码只看 FAIL——
+  于是"上游改 `Communicate(boundary=...)` → 词级时间戳静默退化"这条风险从未被 CI 覆盖。
+- 修法：skill job 改成 `pip install -r skills/video-studio/requirements.txt`（+ scipy）。
+
+### P1 · 运行时真缺陷
+
+**6. G14（卡点门禁）的两条路径都不判真正要判的东西**
+
+- 事故 A：判的是"有没有 music.wav"而不是"有没有 beat:/bar: 锚点"。走 score 路线的片都有
+  `work/music.wav`，但没写卡点锚点时 G14 没有判定对象；旧实现一路往下判 `fail`（"有音乐但
+  beat_data.json 不存在"），把"没查"写成"查了没过"——单跑 `--stage qa` 必然踩。
+- 事故 B：`bar:` 锚点的容差是 **8 秒**硬编码，而写入端 `filmkit.cue_time` 会把声明里的偏移
+  （如 `bar:3+0.1`）算进落点：这类 cue 只差 0.1s，永远落不进 8s 容差；真的偏 5 秒也照样 pass。
+  同一函数里 `beat:` 的容差却是 1 帧，两条判据差 240 倍。
+- 修法：先读 `cues.json` 统计锚点——没有锚点记 skipped 并写明"非卡点片"；有锚点才要求网格，
+  然后**复用同一个 `filmkit.cue_time` 复算声明落点**，容差统一 1 帧。
+
+**7. ASR 回读：没有可对照文本时算出 recall=0 并判 fail**
+
+- `_judge` 是公开纯函数（自检与 `--asr-json` 离线回放都直接调），`tot_ref==0` 时旧代码
+  `recall = 0.0` → 低于 fail 线 → 结论"成片旁白与剧本不一致"：把上游数据问题（原稿只剩标点）
+  说成成片缺陷。修法：`tot_ref<=0` 记 `skipped` 并写明"没有可对照文本"，与 `report()` 同口径。
+
+**8. ffmpeg/ffprobe 调用没有超时：一个半截素材就能让整条渲染永久挂住**
+
+- 素材线的源来自网络下载，而 `filmkit._run` 是整条链路唯一没有上限的外部依赖（webengine 侧
+  早就有 300s）。修法：`_run` 默认 900s 上限（`FILMKIT_FFMPEG_TIMEOUT` 可覆盖），超时转成
+  `RuntimeError` 走既有领域错误出口，而不是把 `TimeoutExpired` 漏给调用方。
+
+### P2 · 边角
+
+**9. G7 读 `sub.srt` 不关句柄**：Windows 上杀软扫描窗口里可能短暂锁文件，紧接着写 QC 报告
+   会偶发 `PermissionError`，被记成"报告写入失败"。改成 `with open(...)`。
+
+**10. G8 对 `black_segments` 直接 `int()`**：那是**读第三方产物**（qa_frames 报告），旧版本或手改成
+   `"0 段"` 时会整条 `st_qa` 崩掉——本该记"判不了"。改成先容错解析，解析不了记 skipped。
+
+**11. `stylekit.py` 只给 stdout 切了 UTF-8**：而它的中文提示全走 stderr，Windows 管道下仍会乱码。
+   （同类问题 3.2.0 修过四个入口，这是漏网的一个。）
+
+**12. `node --check` 只查 `.js`**：`tools/*.mjs`（含无任何 job 执行的 `compat_report.mjs`）不在语法检查里。
+
+**13. `pyproject.toml` 里配了 mypy 与 pytest，但没有任何 job 执行它们**：mypy 声明 `python_version='3.9'`
+   当前 mypy 已不支持；pytest 的 `testpaths=['tests']` 指向不存在的目录（实测只报 warning、收集 0 个用例）。
+   按本仓库"配置存在却不执行比没有更糟"的立场删除，并钉住 ruff 版本（`required-version`），
+   避免本地/CI 用不同 ruff 得出不同结论。
+
+### P2 · 文档与代码口径（审计发现的"文档承诺了、代码里没有"）
+
+**14. README 写着渲染器有 `--deterministic`，但 `render.py` 根本没有这个开关**
+
+- 事故：`--engine web` 的确定性只有环境变量 `WEBENGINE_DETERMINISTIC=1` 一条路；照 README 给
+  `render.py` 传 `--deterministic` 会直接 argparse 报错。
+- 修法：`render.py` 新增 `--deterministic`，一路透传到 `st_frames` / `_st_frames_web` →
+  `webengine.render_full(deterministic=...)`，`cues` 阶段的页面导出（`export_cues`）也走同一开关
+  ——同一份页面导出的时间点必须与帧渲染同口径。
+
+**15. 英文入口页的断言数停在 108，且校验器抓不到**
+
+- `README.en.md` 两处写着 108 assertions（中文版与 CASES 都是 116）。根因：英文正则要求
+  `N self-check assertions` 连写，`(**108** assertions)` 既不连写又被强调符隔开。
+- 修法：剥强调符后按 `N assertions` 匹配（只在该行讲 self-check/assertion 时才认），改回 116。
+
+**16. 素材线口径一份文档内部打架（10 vs 12 个 stage、F1–F8 vs F1–F9）**
+
+- `references/script-index.md` 写 "10 个 stage…F1–F8"，同文件另一行与 SKILL/README 都写 12 个/F1–F9；
+  `ci.yml` 三处注释同样停在 F1–F8，另有一处写"16 项汇总"（实际 18 项）。全部按代码对齐。
+
+**17. 门禁清单少列 G14/G15/R1，G13 的指针指到了一页没有 G13 的文档**
+
+- README 中英的"五道新闸"停在 G13；`SKILL.md` 把 G13 指到 `delivery-gates.md`，而那一页自述
+  只讲 G0/G10–G12（G13 真身在 `frame-qa.md` 与 `qatext.py`）；`quality-gates.md` 的记法停在 G4–G13。
+- 修法：中英 README 列全 G0/G10–G15 + R1；SKILL 把 G13 指到 frame-qa.md；quality-gates 与
+  delivery-gates 的标题/导语按**实际覆盖范围**重写（delivery-gates 现在如实列出 G0/G11/G12/G14/G15/R1）。
+
+**18. 插件页（`locale/*.json`）与 `SKILL.md` 的 25 条故障速查数字过期**
+
+- 插件页描述仍是单产线（"用代码从零生成"），与两产线现状不符；SKILL 写"完整 22 条"，实际 25 条。
+
+### 验证
+
+- `python tools/ci_check.py -v` → 18/18；`python skills/video-studio/scripts/selfcheck.py` → 116/116；
+- `python -m ruff check .` → 全绿；`npm pack --dry-run` → 无 out/work 产物；
+- 各模块 `--selftest`（sfxkit 16 / scorekit 19 / qa_frames 22 / musicgen 26 / qaasr 15 / qavmaf 11 /
+  webengine 36）与产线自检（footage 16 / matchstyle 5 / audio_similarity --strict / 无 scipy 兜底）全绿；
+- 端到端：`intake --finalize → propose → --confirm → render --stage stills` 真跑出设计、时间轴与 2 张静帧（31.93s / 958 帧 / 4 段）；
+- 实测 G14 四态：无锚点→skipped、有锚点无网格→fail、网格好+锚点对→pass、锚点偏 200ms→fail（旧 8 秒容差会放过最后一种）。
+
 ## 3.2.0 — 素材线实测复审：日志乱码 / 静帧死图 / 门禁永远 skipped / 改一镜跑全片
 
 > 全部来自一次真实出片会话（12 分 35 秒 / 178 镜 / 55 个 Commons 素材源 / 1920x1080@30）。

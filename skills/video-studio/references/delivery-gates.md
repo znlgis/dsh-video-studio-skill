@@ -1,9 +1,11 @@
-# 渲染前预检 / 全片 VMAF / ASR 回读三道门禁
+# 账本门禁：渲前预检 / VMAF / ASR / 卡点 / 时长下限 / 独立终检
 
-> 本页只讲这三个**模块**（`G0` / `G11` / `G12`）。账本里还有第四行 `G10` 词级时间戳，
-> 它的判据与关闭方式在 [word-timeline.md](word-timeline.md)。
+> 本页讲账本里的这几行：`G0` 渲前预检 · `G11` 全片 VMAF · `G12` ASR 回读 ·
+> `G14` 卡点网格 · `G15` 时长下限 · `R1` 独立终检。`G10` 词级时间戳在
+> [word-timeline.md](word-timeline.md)；`G13` 版式文字冲突在 [frame-qa.md](frame-qa.md)；
+> 方法论与可复制代码（G0–G8）在 [quality-gates.md](quality-gates.md)。
 
-> 三个模块、三道账本门禁，都是**可选**的（模块不可用、web 引擎或显式关闭就记 `skipped` 并写明原因，不会让渲染失败）。
+> 这些行都是**可选**的（模块不可用、web 引擎或显式关闭就记 `skipped` 并写明原因，不会让渲染失败）。
 > 三档语义：`pass` = 这次真的查了且通过；`fail` = 查了没过；
 > `skipped` = **这次没执行**——它**不等于通过**，交付时要逐项说明为什么没跑。
 
@@ -11,7 +13,7 @@
 |---|---|---|---|---|
 | `scripts/preflight.py` | `G0` | `frames` 之前（任何 stage 开渲前） | < 1 s | `--no-preflight`（留痕，不算通过） |
 | `scripts/qavmaf.py` | `G11` | `qa` 收尾，全片逐帧 | 29 s 片 **14.2 s**（同机负载高时 28.8 s） | `--vmaf off` / `"qa": {"vmaf": {"mode": "off"}}` |
-| `scripts/beatgrid.py` | `G14` | `qa` 收尾（只读 beat_data.json + cues.json） | 不跑 ffmpeg，毫秒级 | 没音乐 → `skipped` |
+| `scripts/beatgrid.py` | `G14` | `qa` 收尾（只读 beat_data.json + cues.json） | 不跑 ffmpeg，毫秒级 | 本片没有 `beat:`/`bar:` 锚点 → `skipped`（判锚点，不看有没有 music.wav） |
 | `scripts/qaasr.py` | `G12` | `qa` 收尾，转写成片音轨 | 29 s 片 **8.7 s**（faster-whisper small / CPU） | `"qa": {"asr": {"enabled": false}}` |
 
 ---
@@ -278,12 +280,12 @@ work/beat_data.json 还是上一版，音效就整片偏半拍。
 
 | 情况 | 结论 |
 | --- | --- |
-| 没有音乐，也没有网格 | skipped：非卡点片（**不假装通过**） |
-| 有音乐但 work/beat_data.json 不存在 | fail：先跑 --stage beats |
-| 网格 ok=false | fail：有音乐却定不了拍（氛围乐/纯人声属正常，但那就不该做逐拍卡点） |
+| 本片没有 `beat:`/`bar:` 锚点 | skipped：非卡点片（**不假装通过**；判的是锚点，不是"有没有 music.wav"——score 路线也有音乐，但没做卡点） |
+| 有锚点但 work/beat_data.json 不存在 | fail：先跑 --stage beats |
+| 网格 ok=false | fail：有锚点却定不了拍（氛围乐/纯人声属正常，但那就不该做逐拍卡点） |
 | residualMs > 30 | fail：等距不成立，卡点必然漂 |
-| beat: / bar: cue 离最近拍 > 1 帧（33ms @30fps） | fail：列出前几条与偏差毫秒 |
-| 以上都没有 | pass：报 BPM / 拍数 / 残差 / 核对了几条节拍 cue |
+| `beat:`/`bar:` 锚点的落点与声明差 > 1 帧（33ms @30fps） | fail：用 `filmkit.cue_time` 按声明值复算（含 `bar:3+0.1` 的偏移），列出前几条与偏差毫秒 |
+| 以上都没有 | pass：报 BPM / 拍数 / 残差 / 核对了几条卡点锚点 |
 
 为什么容差是 1 帧：抢拍/拖拍是合法表演手段，但超过一帧就不是表演而是没卡上。
 
@@ -294,7 +296,7 @@ G14 会比对当前音乐与网格的指纹：
 
 - 不一致 → **fail**，点名「先跑 --stage beats」；
 - 旧网格没有这个字段（v3.1.0 之前的产物）→ 有音乐就重算一次，不复用；
-- 没有音乐 → 不校验（非卡点片）。
+- 本片没有任何 `beat:`/`bar:` 锚点 → 不校验（非卡点片）；有锚点但音乐缺失时仍然校验并报错。
 
 为什么必须绑：换 BGM 而不重跑 beats 时，旧网格会让 G14 拿**上一首曲子**的拍点去判这一版
 成片 —— 那种 pass 毫无意义。这条也是修 `--stage all` 顺序缺陷的副产品：修之前网格总是

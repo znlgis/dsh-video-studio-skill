@@ -1076,7 +1076,7 @@ def st_beats(script, work):
 
 
 # ---------------------------------------------------------------- 提示点
-def st_cues(script, work, tl, engine="pil"):
+def st_cues(script, work, tl, engine="pil", deterministic=False):
     """画面提示点 -> work/cues.json。
 
     三个来源按顺序合并（后写的覆盖同类型同时间的项不做去重，音效叠加是合理行为）：
@@ -1162,7 +1162,7 @@ def st_cues(script, work, tl, engine="pil"):
     n_web = 0
     events = []
     if engine == "web":
-        from_web = _st_cues_web(script, work)
+        from_web = _st_cues_web(script, work, deterministic=deterministic)
         for it in from_web.get("cues") or []:
             row = dict(it)
             row["src"] = "web"
@@ -1190,7 +1190,7 @@ def st_cues(script, work, tl, engine="pil"):
     return payload
 
 
-def _st_cues_web(script, work):
+def _st_cues_web(script, work, deterministic=False):
     """调用 webengine.export_cues 导出页面提示点（engine=web 时）。"""
     we = _opt_module("webengine", "浏览器逐帧渲染需要 webengine.py；只用 PIL 路线可以不改 engine")
     entry = _web_entry(script)
@@ -1203,7 +1203,9 @@ def _st_cues_web(script, work):
         tl = {}
     style = _web_style_payload(we, script, tl, work)
     vp = (tl.get("video") or {})
-    data = we.export_cues(entry, style=style,
+    # export_cues 也要跟着确定性开关走：cues 是从**同一份页面**导出的，
+    # 非确定性光栅下拉出的时间点可能与帧渲染不一致（尤其着色器/粒子页面）。
+    data = we.export_cues(entry, style=style, deterministic=deterministic,
                           width=int(vp.get("out_w") or K.W),
                           height=int(vp.get("out_h") or K.H),
                           fps=int(tl.get("fps") or K.FPS))
@@ -1781,10 +1783,12 @@ def _render_chunk_worker(args):
     return out_path
 
 
-def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil"):
+def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
+              deterministic=False):
     print("== Frames（engine=%s）" % engine)
     if engine == "web":
-        return _st_frames_web(tl, work, script, jobs=jobs, resume=resume)
+        return _st_frames_web(tl, work, script, jobs=jobs, resume=resume,
+                              deterministic=deterministic)
     script = dict(script)
     script["_total"] = tl["total"]           # 场景算全局进度条要用
     # 分块 worker 是 spawn 出来的新进程：主题必须随快照走，否则子进程算出的
@@ -1937,7 +1941,7 @@ def _web_style_payload(we, script, tl=None, work=None):
         return None
 
 
-def _st_frames_web(tl, work, script, jobs=1, resume=True):
+def _st_frames_web(tl, work, script, jobs=1, resume=True, deterministic=False):
     """浏览器逐帧渲染：交给 webengine.render_full（分块并行 + 断点续跑 + 缺口检测）。
 
     页面的 window.DURATION / window.FPS 是切块与校验的唯一真值来源：
@@ -1983,7 +1987,11 @@ def _st_frames_web(tl, work, script, jobs=1, resume=True):
                              crf=int(script.get("crf", 17)),
                              preset=str(script.get("preset", "slow")),
                              style=style, width=canvas_w, height=canvas_h,
-                             fps=int(tl["fps"]))
+                             fps=int(tl["fps"]),
+                             # 页面的 random/时钟/光栅差异会让同一帧两次截图不同字节：
+                             # 要跨会话字节级复现必须显式打开（同 WEBENGINE_DETERMINISTIC=1），
+                             # 代价约 +22%/帧，所以不做默认。
+                             deterministic=bool(deterministic))
     except ValueError as e:
         # webengine 的断点续跑会比对块目录里的 _plan.json 指纹（页面/帧率/块长/crf/preset/画布），
         # 不一致就拒绝复用旧块。这里转成一行中文 + 可执行修法，别把 ValueError 的 traceback
@@ -2091,7 +2099,11 @@ def _qa_gates(lg, rep, deep, tl, work):
     srt = os.path.join(str(work), "sub.srt")
     got = 0
     if os.path.exists(srt):
-        got = len([b for b in open(srt, encoding="utf-8").read().strip().split("\n\n") if b.strip()])
+        # with：读句柄必须显式关闭。Windows 上杀软扫描窗口里未关闭的句柄会短暂锁文件，
+        # 紧接着 _finish_gates 里 gate 报告要写同一目录，偶发 PermissionError 会被记成
+        # "QC 报告写入失败"，把一次成功的渲染说成交付失败。
+        with open(srt, encoding="utf-8") as fh:
+            got = len([b for b in fh.read().strip().split("\n\n") if b.strip()])
     want = len(tl["scenes"])
     if not os.path.exists(srt):
         # 文件根本没有：sub 阶段没跑过，记 skipped（skipped != 通过）。
@@ -2112,10 +2124,21 @@ def _qa_gates(lg, rep, deep, tl, work):
         black_n = None
     else:
         black_n = rep.get("black_segments")
+    # black_segments 是**读第三方产物**（qa_frames 报告）：旧版本/手改成 "0 段" 这类
+    # 非数字值时，int() 会直接抛，让 st_qa 整个炸掉——而这里该记的是"判不了"。
+    _bn = None
+    if black_n is not None:
+        try:
+            _bn = int(black_n)
+        except (TypeError, ValueError):
+            _bn = None
     if black_n is None:
         lg.skip("G8", "首尾之外无长黑帧", "检测未执行（blackdetect 失败），本次没查")
-    elif int(black_n) > 0:
-        lg.fail("G8", "首尾之外无长黑帧", "检测到 %d 段长黑帧" % int(black_n))
+    elif _bn is None:
+        lg.skip("G8", "首尾之外无长黑帧",
+                "black_segments 不是整数（%r）：本次判不了" % (black_n,))
+    elif _bn > 0:
+        lg.fail("G8", "首尾之外无长黑帧", "检测到 %d 段长黑帧" % _bn)
     else:
         lg.ok("G8", "首尾之外无长黑帧", "0 段")
 
@@ -2759,11 +2782,11 @@ def _qa_beat_gate(lg, tl, work, script):
     任何既有门禁都量不到。而它恰恰是卡点片最容易翻车的点：BGM 换了、剪辑重排了、
     bpm 手改过，beat_data.json 还是上一版，音效就整片偏半拍。
 
-    三档口径：
-      * 没有音乐 / 没有卡点锚点  -> skipped（不假装通过）
-      * 网格算不出来(ok=false)   -> fail（有音乐却定不了拍，卡点片不可能对）
-      * 网格有、但残差 > 30ms    -> fail（"等距"不成立，卡点必然漂）
-      * 网格有、cue 有 beat 锚点 -> 复算每个 cue 与最近拍的距离，> 1 帧记问题
+    三档口径（判的是**锚点**，不是"有没有音乐"）：
+      * 没有 beat:/bar: 锚点         -> skipped（本片不做卡点，没有判定对象）
+      * 有锚点但没有网格 / ok=false  -> fail（卡点片定不了拍，落点必然漂）
+      * 网格有、但残差 > 30ms        -> fail（"等距"不成立，卡点必然漂）
+      * 网格有、锚点对不上           -> fail（按声明值精确复算，容差 1 帧）
     """
     has_music = bool((_music_path(script or {}, work)))
     data = None
@@ -2774,12 +2797,34 @@ def _qa_beat_gate(lg, tl, work, script):
                 data = json.load(fh)
         except Exception:                                       # noqa: BLE001
             data = None
-    if not has_music and not (data or {}).get("beats"):
-        lg.skip("G14", "节拍网格（卡点片 BPM/落点）", "没有音乐、也没有节拍网格：非卡点片")
+    # 先读"本片到底有没有卡点锚点"。旧逻辑只看 has_music：score 路线也有 work/music.wav，
+    # 没写任何 beat:/bar: 锚点时 G14 本来没有判定对象，却被往下判成 fail（把"没查"写成
+    # "查了没过"）；单跑 --stage qa 时 beat_data.json 还不存在，同样会踩。
+    anchors, cues_err = [], ""
+    cues_p = os.path.join(work, "cues.json")
+    if os.path.exists(cues_p):
+        try:
+            with open(cues_p, encoding="utf-8") as fh:
+                cj = json.load(fh)
+            anchors = [c for c in (cj.get("cues") or [])
+                       if str(c.get("at") or "").startswith(("beat:", "bar:"))]
+        except Exception as e:                                  # noqa: BLE001
+            cues_err = str(e)
+    if cues_err:
+        lg.fail("G14", "节拍网格（卡点片 BPM/落点）",
+                "cues.json 读不了（%s）：无法判断本片有没有卡点锚点" % cues_err)
+        return
+    if not anchors:
+        why = "本片没有 beat:/bar: 锚点"
+        if not has_music and not (data or {}).get("beats"):
+            why = "没有音乐、也没有节拍网格"
+        lg.skip("G14", "节拍网格（卡点片 BPM/落点）",
+                why + "：G14 没有判定对象（非卡点片）")
         return
     if not data:
         lg.fail("G14", "节拍网格（卡点片 BPM/落点）",
-                "有音乐但 work/beat_data.json 不存在（先跑 --stage beats）")
+                "有 %d 条卡点锚点但 work/beat_data.json 不存在（先跑 --stage beats）"
+                % len(anchors))
         return
     if not data.get("ok"):
         lg.fail("G14", "节拍网格（卡点片 BPM/落点）",
@@ -2799,53 +2844,37 @@ def _qa_beat_gate(lg, tl, work, script):
         lg.fail("G14", "节拍网格（卡点片 BPM/落点）",
                 "网格残差 %.1fms > 30ms（等距不成立，卡点会漂）" % resid)
         return
-    # cue 落点复算：只有写了 beat:/bar: 锚点的才需要对账
-    cues_p = os.path.join(work, "cues.json")
-    bad, offgrid, nbeat = [], [], 0
-    if os.path.exists(cues_p):
+    # 锚点落点复算：与写入端**共用同一个函数**（filmkit.cue_time），不再各写一份解析。
+    # 旧实现给 bar: 锚点留了 8.0 秒容差（beat: 却按 1 帧判），而写入端 cue_time 会把声明
+    # 里的偏移（如 bar:3+0.1）算进落点：漏掉偏移只会差 0.1s，永远落不进 8s 容差；
+    # 反过来，真的偏 5 秒也照样放过——这条判据当时基本不生效。
+    bad = []
+    try:
+        beats = [float(b) for b in (data.get("beats") or [])]
+    except (TypeError, ValueError):
+        beats = []
+    for c in anchors:
+        at = str(c.get("at") or "")
         try:
-            with open(cues_p, encoding="utf-8") as fh:
-                cj = json.load(fh)
-            beats = [float(b) for b in (data.get("beats") or [])]
-            for c in cj.get("cues") or []:
-                at = str(c.get("at") or "")
-                if not (at.startswith("beat:") or at.startswith("bar:")):
-                    continue
-                nbeat += 1
-                t = float(c.get("t") or 0.0)
-                if not beats:
-                    continue
-                if at.startswith("bar:"):
-                    T = float(data.get("T") or 0.0)
-                    t0 = float(data.get("t0") or 0.0)
-                    if T <= 0:
-                        continue
-                    # 小节锚点带偏移时，偏差就是它自己声明的偏移量
-                    num = at[4:].split("+")[0].split("-")[0]
-                    try:
-                        base = t0 + float(num) * 4.0 * T
-                    except ValueError:
-                        bad.append(at)
-                        continue
-                    if abs(t - base) > 8.0:
-                        bad.append(at)
-                    continue
-                nearest = min(beats, key=lambda b: abs(b - t))
-                if abs(nearest - t) > 1.0 / fps:
-                    offgrid.append("%s 偏 %.0fms" % (at, (t - nearest) * 1000))
-        except Exception as e:                                  # noqa: BLE001
-            bad.append("cues.json 读不了：%s" % e)
+            t = float(c.get("t") or 0.0)
+        except (TypeError, ValueError):
+            bad.append("%s 的落点 t 不是数字（%r）" % (at, c.get("t")))
+            continue
+        try:
+            want = float(K.cue_time(at, beat_data=data))
+        except (ValueError, TypeError) as e:
+            bad.append("%s 解析不了（%s）" % (at, e))
+            continue
+        if abs(t - want) > 1.0 / fps:
+            bad.append("%s 声明 %.3fs / 落点 %.3fs（差 %.0fms）"
+                       % (at, want, t, (t - want) * 1000))
     if bad:
         lg.fail("G14", "节拍网格（卡点片 BPM/落点）",
-                "%d 条节拍锚点落不到网格上：%s" % (len(bad), "、".join(bad[:4])))
-        return
-    if offgrid:
-        lg.fail("G14", "节拍网格（卡点片 BPM/落点）",
-                "%d 条 cue 离最近拍超过 1 帧：%s" % (len(offgrid), "、".join(offgrid[:4])))
+                "%d 条卡点锚点对不上声明落点：%s" % (len(bad), "、".join(bad[:4])))
         return
     lg.ok("G14", "节拍网格（卡点片 BPM/落点）",
-          "%.2f BPM，%d 拍，残差 %.1fms；%d 条节拍 cue 全部在 1 帧内"
-          % (float(data.get("bpm") or 0), len(data.get("beats") or []), resid, nbeat))
+          "%.2f BPM，%d 拍，残差 %.1fms；%d 条卡点锚点全部在 1 帧内"
+          % (float(data.get("bpm") or 0), len(beats), resid, len(anchors)))
 
 def st_editlist(script, work, out_mp4=""):
     """剪辑交接清单 -> work/editlist.json + work/EDITLIST.md。
@@ -3413,6 +3442,9 @@ def main():
                     help="qa 阶段的全片 VMAF/SSIM 模式（缺省读 film.json 的 qa.vmaf.mode）")
     ap.add_argument("--no-preflight", action="store_true",
                     help="跳过渲染前资源预检（会在 QC 报告里留痕，不算通过）")
+    ap.add_argument("--deterministic", action="store_true",
+                    help="浏览器引擎（--engine web）跨会话字节级可复现：软件光栅，代价约 +22%/帧。"
+                         "PIL 引擎本身就是确定性的，不需要它。（等价于 WEBENGINE_DETERMINISTIC=1）")
     ap.add_argument("--preview", default="",
                     help="只渲前 N 秒做预览片（出 out/preview/*.mp4 + .gif），不写交付报告")
     ap.add_argument("--run-id", default="",
@@ -3894,7 +3926,8 @@ def main():
     if stage in ("all", "cues"):
         tl = tl if stage == "all" else ensure_tl()
         _t0 = _stage_begin("cues")
-        cues = st_cues(script, a.work, tl, engine=engine)
+        cues = st_cues(script, a.work, tl, engine=engine,
+                       deterministic=bool(a.deterministic))
         _stage_end("cues", _t0,
                    n_cues=(len((cues or {}).get("cues") or []) if isinstance(cues, dict) else None))
     if stage in ("all", "sfx"):
@@ -4024,7 +4057,7 @@ def main():
                 mod = load_scenes()
             _t0 = _stage_begin("frames")
             silent = st_frames(tl, a.work, mod, script, jobs=a.jobs, resume=a.resume,
-                               engine=engine)
+                               engine=engine, deterministic=bool(a.deterministic))
             _stage_end("frames", _t0, frames=int(tl["frames"]))
             if stage == "frames":
                 _LEDGER.ok("frames", "逐帧渲染", "%d 帧（%s）" % (int(tl["frames"]), engine))

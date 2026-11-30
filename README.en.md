@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.2.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.3.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -12,9 +12,10 @@ footage, cut it (footage mode). If you do not, draw every frame in code.**
 
 Script -> edge-tts narration -> timeline built from **measured** durations -> a **cue system** drives
 music and SFX -> per-frame rendering with PIL or a browser -> ffmpeg encode -> sample-accurate mixing ->
-**four layers of QA** (container / signal / time / page) plus **five newer gates**
+**four layers of QA** (container / signal / time / page) plus **eight ledger gates**
 (`G0` pre-render resource check / `G10` word-level timestamps / `G11` full-film VMAF /
-`G12` ASR readback / `G13` layout text collision).
+`G12` ASR readback / `G13` layout text collision / `G14` beat-grid sync /
+`G15` duration floor / `R1` independent review).
 Zero stock footage, reproducible, resumable, scriptable to verify; once installed as a plugin, the
 whole production pipeline comes along with the skill into every session.
 
@@ -101,7 +102,7 @@ ffmpeg, edge-tts, per-frame rendering, subtitles, storyboard, score, mixing.
 mkdir -p myfilm && cd myfilm
 # 1) Write one film.json — the only file you hand-write in your project (see SKILL.md section 1)
 
-# 2) Environment self-check (optional, 108 assertions, offline)
+# 2) Environment self-check (optional, 116 assertions, offline)
 python <SKILL_DIR>/scripts/selfcheck.py
 
 # 3) Intake: eight fixed questions at once; production mode is recommended per topic
@@ -211,7 +212,7 @@ python tools/ci_check.py -v     # 18 repo-level checks; needs no ffmpeg, fonts o
 
 It does **not** replace `skills/video-studio/scripts/selfcheck.py`, which needs ffmpeg + Chinese
 fonts, actually exercises the encoders, and checks whether the skill can still produce a film
-(**108** assertions).
+(**116** assertions).
 
 ## Changelog & license
 

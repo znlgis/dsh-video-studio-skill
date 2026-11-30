@@ -607,10 +607,13 @@ def main(argv=None):
     ap.add_argument("--lint", action="store_true", help="（没有此能力）批量体检内置主题")
     ap.add_argument("--json", action="store_true", help="配合 --show 输出 JSON")
     a = ap.parse_args(argv)
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:                                   # noqa: BLE001
-        pass
+    # stderr 也要切：_explain_removed 的中文全部走 stderr，而 Windows 管道默认 GBK——
+    # 只切 stdout 时，`python stylekit.py --list > log 2>&1` 里的提示会乱码。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                               # noqa: BLE001
+            pass
     if a.show or a.list or a.lint:
         _explain_removed("--list / --show / --lint")
         # 退出码 2：与 render.py 的「未知取值」口径一致（不是 1 的「跑失败」）。

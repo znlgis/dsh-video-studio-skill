@@ -285,8 +285,27 @@ def ffmpeg_source() -> str:
     return txt
 
 
-def _run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, **kw)
+# 外部命令统一超时上限：正常的 ffmpeg/ffprobe 调用在秒级到分钟级，
+# 900s 只用来兜住"永久挂住"（半截下载文件、挂载点掉线、坏封装）。
+# 素材线的源来自网络下载，而 _run 是整条渲染链路上唯一没有上限的外部依赖——
+# 没有它，一个坏文件就让进程无限等待，日志停在最后一行，人只能说"卡死了"。
+# 需要更长时限时用 FILMKIT_FFMPEG_TIMEOUT 覆盖（例如极慢机器上的整片单次编码）。
+_RUN_TIMEOUT_S = float(os.environ.get("FILMKIT_FFMPEG_TIMEOUT") or 900)
+
+
+def _run(cmd, timeout=None, **kw):
+    """跑外部命令（ffmpeg/ffprobe）并兜住超时。
+
+    超时转成 RuntimeError（与 mux/probe 的失败同一条领域错误出口），不把
+    subprocess.TimeoutExpired 漏给调用方——那一层只认识 RuntimeError 与返回值。
+    """
+    if timeout is None:
+        timeout = _RUN_TIMEOUT_S
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("外部命令超时（%ss，可用 FILMKIT_FFMPEG_TIMEOUT 调）：%s"
+                           % (timeout, " ".join(str(x) for x in cmd[:4]))) from None
 
 
 # ---------------------------------------------------------------- 字体与字形

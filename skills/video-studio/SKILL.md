@@ -162,8 +162,8 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage qa -
 - **error 档**（出现即 red）：分辨率/帧率不符交付规格、音轨缺失、时长差 ≥0.5 s、真峰 > -1.0 dBTP、锐度比 < 0.85、单帧闪烁 >0、画面空窗、音画同步超差、字幕条数 ≠ 剧本句数、G0 渲前预检 error、G10 词级异常、G11 VMAF<92、G12 字符召回<0.72。
 - **warning 档**：采样率非 48 kHz、响度偏离 -16±1、真峰余量不足、锐度比 0.85–0.92、长黑帧/长静音、字幕安全区告警、缺字形、画面静止 >6 s、**门禁没执行**（最重要——它说明"看起来通过"其实没查）。
 - **音画同步门禁在 PIL 路线默认可能没在查**：要么给 cue 写 `visual_at`（画面上事件真正发生的绝对秒数），要么设 `QA_REQUIRE_SYNC=1` 把"没查"升级成 error。看到 `sync: []` 先确认是真同步还是根本没查。
-- **门禁矩阵、G0/G10/G11/G12/G13/G14/G15 + R1 判据、交付凭据 `out/QC-REPORT.md`、阶段新鲜度**：见 [references/delivery-gates.md](references/delivery-gates.md)；
-  帧级深检怎么读 `work/qa/deep.json`、闪烁/空窗/同步的判定与反例：见 [references/frame-qa.md](references/frame-qa.md)；方法论 G0–G8 与可复制代码见 [references/quality-gates.md](references/quality-gates.md)。
+- **门禁矩阵、G0/G10/G11/G12/G14/G15 + R1 判据、交付凭据 `out/QC-REPORT.md`、阶段新鲜度**：见 [references/delivery-gates.md](references/delivery-gates.md)；
+  帧级深检怎么读 `work/qa/deep.json`、闪烁/空窗/同步的判定与反例、**G13 版式文字冲突判据**：见 [references/frame-qa.md](references/frame-qa.md)（实现是 `scripts/qatext.py`）；方法论 G0–G8 与可复制代码见 [references/quality-gates.md](references/quality-gates.md)。
 
 ### 交付话术（不许自我宣称"做好了"）
 
@@ -276,7 +276,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --run-id her
 - `--batch`：任一条预检失败就一条都不跑；单条失败不阻断其余；收尾写 `batch-report.json`，部分失败退出码 1。
 - `--preview N`：秒数下限是一帧（0/负数/nan/inf 报错）；只支持 PIL 引擎；与单 stage 互斥。
 
-## 常见故障速查（前 8 条；完整 22 条见 references/pitfalls.md）
+## 常见故障速查（前 8 条；完整 25 条见 references/pitfalls.md）
 
 | 现象 | 根因 | 修法 |
 |---|---|---|
