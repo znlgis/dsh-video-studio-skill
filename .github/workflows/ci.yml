@@ -7,7 +7,7 @@
 #                     素材预算与 hybrid 形态路由、G13 注册、包面清单完整）。
 #                     不需要 ffmpeg、字体、网络，任何平台都能跑，所以 Ubuntu + Windows 各跑一遍
 #                     （matrix 展开 = 2 个 runner）。
-#   skill          —— skills/video-studio/scripts/selfcheck.py：121 条针对真实缺陷的回归断言
+#   skill          —— skills/video-studio/scripts/selfcheck.py：124 条针对真实缺陷的回归断言
 #                     （数为准的是 CASES 列表，不是文档里的任何数字）。
 #                     需要 ffmpeg（含 libx264/aac/loudnorm）+ 中文字体；Python 依赖按
 #                     skills/video-studio/requirements.txt 装（numpy/Pillow/edge-tts/cv2）。
@@ -136,7 +136,7 @@ jobs:
       # scipy 决定 sfxkit 走 IIR 还是 FFT 兜底（两条路径都要有覆盖，见下一步）。
       # 按 requirements.txt 装（而不是手抄一份）：这份文件里的**上界**只有真装上才验证得到。
       # 其中 edge-tts 是必需依赖，也是 selfcheck 第 47 条（依赖漂移体检）的判定对象——
-      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"121 条全绿"。
+      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"124 条全绿"。
       # 上游改了 Communicate(boundary=...) 时会静默退化成整句字幕，正是这条断言要抓的。
       - name: install python deps
         run: |
