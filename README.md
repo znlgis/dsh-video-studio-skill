@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.3.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.4.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -105,7 +105,7 @@ mv ~/.dsh/skills/video-studio ~/.dsh/backup/video-studio.bak-$(date +%Y%m%d)
 mkdir -p myfilm && cd myfilm
 # 1) 只写一个 film.json（工程目录里唯一需要你手写的文件；最小骨架见 SKILL.md §1）
 
-# 2) 环境自检（可选，116 条断言，不联网）
+# 2) 环境自检（可选，121 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
 
 # 3) 先问诊：固定 8 题一次问完（题材/制作方式/时长/气质/画幅/声线/配乐/补充），气质默认「明亮活泼」
@@ -204,7 +204,7 @@ skills/video-studio/
   scripts/preflight.py       渲染前资源预检（字形 / TTS 音频 / 字体 / web 入口页，门禁 G0）
   scripts/qavmaf.py          全片 VMAF/SSIM（参考帧由场景函数实时重渲，门禁 G11）
   scripts/qaasr.py           ASR 回读（成片音轨转文字对账，门禁 G12）
-  scripts/selfcheck.py       回归自检（116 条针对真实缺陷的断言）
+  scripts/selfcheck.py       回归自检（121 条针对真实缺陷的断言）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
   scripts/reviewpacket.py    独立终检评审包拼装（检查清单七组 / packet.json / PACKET.md，不抽帧不写盘）
 scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 输出格式 / 15 分钟时限）
@@ -223,6 +223,7 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/qa_frames.py       帧级深检（单帧闪烁 / 画面空窗 / 画面静止 / 音画同步 / 亮度响度曲线）
   scripts/stylekit.py        视觉/音频原语库（颜色数学、版式几何、主题体检；纯数据 + 纯函数，不含任何外观成品）
   scripts/compose.py         hybrid 形态 3 合成入口（素材打底 + 小面积叠加；overlay.json 契约）
+  scripts/hybrid.py          hybrid 形态 1 一键编排（素材段 + 图文段 + 可选片尾卡 → 统一规格 → 拼接）
   scripts/qatext.py          版式文字冲突门禁 G13（文本框相交 / 越出安全区 / 压字幕带；PIL 路线的采集与判定）
   scripts/footage.py         素材剪辑一条龙（12 个 stage，含 accept/explain；契约是 footage.json）
   scripts/footagekit.py      素材线取材层（load_footage / probe / fetch / transcribe / locate / 画面治理滤镜）
@@ -354,7 +355,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**116 条**断言）。
+查的是"技能本身还能不能出片"（**121 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 

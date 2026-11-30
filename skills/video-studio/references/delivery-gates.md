@@ -139,6 +139,10 @@ qavmaf 会在报告里打 warning 提醒这一点，但**不因此改判**——
 所以这里只写"这一跑"的数，不写承诺。纯 libvmaf 比较（参考帧已就绪）约 1.2× 实时——
 **别把"纯比较的 1.2×"当成端到端成本**。
 
+**迭代期用 `--qa-quick`**：G11 VMAF（130–180 s）+ G12 ASR（42 s）占 `--stage qa` 的大头
+（同一片实测 210 s → 53.8 s）。`--qa-quick` 把这两项记 skipped 并写明原因（**不等于通过**），
+其余门禁照跑；`--no-asr` 只跳 ASR。交付前必须再跑一次完整 `--stage qa`。
+
 **qa 比渲染还贵**：29 s 示例片 `--stage all --cost` 实测总 **47.3 s**，
 其中 `frames` 12.5 s、`qa` 23.9 s（VMAF 14.2 + ASR 8.7 + 其余）。
 决策影响：**批量出片的瓶颈在质检而不是渲染**——想压回渲染量级就 `--vmaf off` 或 `--vmaf sample`。
@@ -402,7 +406,7 @@ stills 也照出，但画的是旧图。
 
 ```bash
 python render.py ... --stage qa     # 只读质检：分辨率/音轨/时长/响度/真峰/锐度比/黑帧/字幕条数 + 帧级深检
-python selfcheck.py                 # 技能自身回归（116 条针对真实缺陷的断言）
+python selfcheck.py                 # 技能自身回归（121 条针对真实缺陷的断言）
 python qa_frames.py out/film.mp4 --cues work/cues.json   # 单独跑帧级深检，出 JSON + 图
 # qa / all 收尾会自动写 out/QC-REPORT.md（机器可读交付结论）
 #       并落 work/gates.json（三档 gate matrix）与 work/cost.jsonl（实测耗时台账）
@@ -442,7 +446,7 @@ python render.py ... --stage accept --gate stills --note "看过联系表"   # �
 - 逃生阀是 `--no-gate`（整体跳过签核检查），但会写进 QC 报告的"本次绕过的门禁"一节，
   **留痕不等于通过**。
 
-**耗时台账** `work/cost.jsonl`：每个 stage 一行实测墙钟。**只有显式加 `--cost` 才记**——`--stage all` 不会替你打开它（旧文写"自动记"，与实现不符）。
+**耗时台账** `work/cost.jsonl`：每个 stage 一行实测墙钟。**3.3.1 起默认写**（`--no-cost` 关闭）；复盘归因靠它，以前默认不写，事后只能凭感觉估。
 它是 SKILL §12 那张"排期公式"的对照——公式从来没被验证过，现在有数据了。
 
 ### 7.0b 阶段新鲜度：别让旧产物混进新片

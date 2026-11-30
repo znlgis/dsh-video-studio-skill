@@ -123,6 +123,66 @@ def _file_sha1(path):
         return "missing"
 
 
+def _scene_frame_bounds(tl):
+    """把时间轴切成"每段一条"的帧区间，返回 [(i, f0, f1), ...]，恰好铺满 [0, frames)。
+
+    为什么按段切而不是按固定帧数切：固定 2400 帧的块横跨若干段，改任意一句都会让整块
+    （以及所有随后的块）的指纹失效 —— 实测一部 27 段 6 分钟片，改一行文案就要重渲 9767 帧
+    约 100 s。按段切之后，受影响的只有被改那一段（约 2–13 s / 60–400 帧）。
+
+    边界用 round(start*fps) 而不是累加：累加会漂，而 tl["scenes"] 的 start/end 本来就是
+    由同一套取整算出来的，round 回去与时间轴逐帧对齐。最后一段强制收到 frames 上，
+    保证没有尾帧被漏掉（也不会越界）。
+    """
+    fps = float(tl["fps"])
+    total = int(tl["frames"])
+    out = []
+    scenes = tl.get("scenes") or []
+    for i, s in enumerate(scenes):
+        f0 = int(round(float(s.get("start") or 0.0) * fps))
+        f1 = total if i == len(scenes) - 1 else int(round(float(s.get("end") or 0.0) * fps))
+        # 相邻段必须首尾相接：时间轴有 min_dur 夹持时，个别段可能算成 0 帧或倒挂。
+        if out and f0 != out[-1][2]:
+            f0 = out[-1][2]
+        f1 = max(f0, min(f1, total))
+        if f0 >= total:
+            break
+        out.append((i, f0, f1))
+    if not out:
+        return [(0, 0, total)]
+    # 兜底：最后一段必须收到 total
+    i, f0, f1 = out[-1]
+    out[-1] = (i, f0, total)
+    return out
+
+
+def _scene_chunk_stamp(tl, script, scenes_path, idx, f0, f1, crf, preset, engine):
+    """单段分块的指纹：只含这一段自己的输入。
+
+    刻意**不含**整份 timeline / 整份 script：那正是固定分块的问题——任何改动都会让全部
+    块失效。这里只放这一段的 scene（含 start/end/dur/sub/type/items…）与该段用到的
+    全局量（总帧数、fps、画幅、主题指纹、scenes.py 内容、编码参数）。
+
+    仍然安全的理由：场景函数是 draw_frame(scene, t_local, dur, t_global, script, frame)，
+    对同一 (scene, t_local, dur, t_global, script 中本段相关的字段) 是纯函数；
+    跨段连续动效走 t_global/frame，而这两者由本段 f0 与 fps 唯一确定 —— 所以
+    "本段 f0 变了" 一定会进指纹（f0 在 payload 里），不会出现"复用了错位帧"。
+    """
+    scene = (tl.get("scenes") or [])[idx] if idx < len(tl.get("scenes") or []) else {}
+    keep = ("id", "start", "end", "dur", "text", "sub", "midcap", "big", "subtitle",
+            "chapter", "kicker", "kind", "type", "tone", "items", "stats", "series",
+            "sides", "steps", "quote", "by", "voice", "words_abs")
+    slim = {k: scene.get(k) for k in keep if scene.get(k) is not None}
+    script_slim = {k: script.get(k) for k in ("video", "subtitle", "_total") if script.get(k) is not None}
+    payload = dict(f0=int(f0), f1=int(f1), fps=int(tl["fps"]), frames=int(tl["frames"]),
+                   crf=int(crf), preset=str(preset), engine=str(engine),
+                   scenes=_file_sha1(scenes_path),
+                   theme=str(script.get("_theme_fp") or ""),
+                   script=json.dumps(script_slim, sort_keys=True, ensure_ascii=False, default=str),
+                   scene=json.dumps(slim, sort_keys=True, ensure_ascii=False, default=str))
+    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
 def _frames_plan_stamp(tl, script, scenes_path, chunk):
     """分块计划的指纹：时长 / scenes.py 内容 / 剧本快照 / 时间轴内容任一变化，旧分块就画出错帧。
 
@@ -1784,8 +1844,14 @@ def _render_chunk_worker(args):
 
 
 def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
-              deterministic=False):
+              deterministic=False, reset_segments=False):
     print("== Frames（engine=%s）" % engine)
+    if reset_segments:
+        import shutil as _shutil
+        _sd = os.path.join(str(work), "segments")
+        if os.path.isdir(_sd):
+            _shutil.rmtree(_sd, ignore_errors=True)
+            print("   [reset-segments] 已清空 %s（本次全量重渲）" % _sd)
     if engine == "web":
         return _st_frames_web(tl, work, script, jobs=jobs, resume=resume,
                               deterministic=deterministic)
@@ -1810,24 +1876,40 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
     seg_dir = os.path.join(work, "segments")
     os.makedirs(seg_dir, exist_ok=True)
     jobs = max(1, int(jobs))
-    chunk = int(script.get("chunk_frames") or 0) or \
-        int(round(total_frames / float(jobs) / float(tl["fps"]) / 4.0)) * 4 * int(tl["fps"])
-    chunk = max(int(tl["fps"]) * 2, int(round(chunk / int(tl["fps"]))) * int(tl["fps"]))
-    plan = []
-    f = 0
-    while f < total_frames:
-        f1 = min(total_frames, f + chunk)
-        plan.append((f, f1))
-        f = f1
-    print("   分块: %d 段 x 约 %d 帧，并行 %d" % (len(plan), chunk, jobs))
+    # 分块模式：
+    #   scene（默认）—— 一段一文件，指纹只含本段输入，改一句只重渲那一段；
+    #   chunk        —— 固定 N 帧一整块，块内任一句改动都要重渲整块（--frame-chunks 显式选）。
+    # 想回到旧行为：--frame-chunks，或 film.json 写 "chunk_mode": "chunk"。
+    chunk_mode = str(script.get("chunk_mode") or "").strip().lower()
+    if chunk_mode not in ("scene", "chunk"):
+        chunk_mode = "scene"
+    if script.get("chunk_frames"):
+        chunk_mode = "chunk"                       # 显式给 chunk_frames = 明确要固定块
+    if chunk_mode == "scene":
+        scene_bounds = _scene_frame_bounds(tl)
+        plan = [(f0, f1) for (_i, f0, f1) in scene_bounds]
+        chunk = 0
+        print("   分块: scene 模式 %d 段（按场景边界，改一句只重渲该段），并行 %d"
+              % (len(plan), jobs))
+    else:
+        scene_bounds = []
+        chunk = int(script.get("chunk_frames") or 0) or \
+            int(round(total_frames / float(jobs) / float(tl["fps"]) / 4.0)) * 4 * int(tl["fps"])
+        chunk = max(int(tl["fps"]) * 2, int(round(chunk / int(tl["fps"]))) * int(tl["fps"]))
+        plan = []
+        f = 0
+        while f < total_frames:
+            f1 = min(total_frames, f + chunk)
+            plan.append((f, f1))
+            f = f1
+        print("   分块: chunk 模式 %d 段 x 约 %d 帧，并行 %d" % (len(plan), chunk, jobs))
 
     script_path = os.path.join(work, "_script_snapshot.json")
     json.dump(script, open(script_path, "w", encoding="utf-8"), ensure_ascii=False)
     tl_path = os.path.join(work, "timeline.json")
     scenes_path = script.get("_scenes") or os.path.join(script["_dir"], "scenes.py")
 
-    # ---- 断点续跑的前置校验：计划变了就不许复用旧分块 ----
-    stamp = _frames_plan_stamp(tl, script, scenes_path, chunk)
+    # ---- 断点续跑的前置校验 ----
     stamp_path = os.path.join(seg_dir, "_plan.json")
     old_stamp = None
     if os.path.exists(stamp_path):
@@ -1835,14 +1917,40 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
             old_stamp = (json.load(open(stamp_path, encoding="utf-8")) or {}).get("stamp")
         except Exception:                                   # noqa: BLE001
             old_stamp = "unreadable"
-    if resume and old_stamp and old_stamp != stamp:
-        raise SystemExit(
-            "[断点续跑] 分块计划已变化（timeline / scenes.py / 剧本 / 编码参数改过），\n"
-            "  旧分块会画出与当前时间轴不符的画面，拒绝拼接。\n"
-            "  确认要重渲就删掉分块目录再跑：rm -rf %s" % seg_dir)
+    scene_stamps = {}
+    if chunk_mode == "scene":
+        # scene 模式：整体计划指纹只用来发现"分块模式/总长/fps 变了"，**逐段复用**由
+        # _scene_stamps.json 决定（下面按段比对）。这样改一句台词不会掀翻整目录。
+        stamp = _frames_plan_stamp(tl, script, scenes_path, total_frames)
+        stamp_meta = dict(stamp=stamp, mode="scene", total=tl["total"],
+                          frames=tl["frames"], fps=int(tl["fps"]))
+        old_mode = ""
+        try:
+            with open(stamp_path, encoding="utf-8") as _fh:
+                old_mode = str((json.load(_fh) or {}).get("mode") or "")
+        except Exception:                                   # noqa: BLE001
+            old_mode = ""
+        if old_mode and old_mode != "scene" and not reset_segments and resume:
+            print("   [分块] 检测到上一轮是 %r 模式的旧分块：本轮按 scene 模式全量重渲"
+                  "（旧块不会被拼接）" % old_mode)
+            resume = False
+        sstamp_path = os.path.join(seg_dir, "_scene_stamps.json")
+        try:
+            with open(sstamp_path, encoding="utf-8") as _fh:
+                scene_stamps = json.load(_fh) or {}
+        except Exception:                                   # noqa: BLE001
+            scene_stamps = {}
+    else:
+        stamp = _frames_plan_stamp(tl, script, scenes_path, chunk)
+        stamp_meta = dict(stamp=stamp, mode="chunk", total=tl["total"],
+                          frames=tl["frames"], chunk=chunk)
+        if resume and old_stamp and old_stamp != stamp and not reset_segments:
+            raise SystemExit(
+                "[断点续跑] 分块计划已变化（timeline / scenes.py / 剧本 / 编码参数改过），\n"
+                "  旧分块会画出与当前时间轴不符的画面，拒绝拼接。\n"
+                "  确认要重渲：加 --reset-segments（等价于 rm -rf %s）" % seg_dir)
     with open(stamp_path, "w", encoding="utf-8") as fh:
-        json.dump(dict(stamp=stamp, total=tl["total"], frames=tl["frames"], chunk=chunk),
-                  fh, ensure_ascii=False)
+        json.dump(stamp_meta, fh, ensure_ascii=False)
 
     todo = []
     planned = set()
@@ -1855,12 +1963,25 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
                 os.remove(os.path.join(seg_dir, n))
             except OSError:
                 pass
-    for (f0, f1) in plan:
+    new_scene_stamps = {}
+    for k, (f0, f1) in enumerate(plan):
         seg = os.path.join(seg_dir, "seg_%06d_%06d.mp4" % (f0, f1))
         planned.add(os.path.basename(seg))
-        if resume and _seg_usable(seg, int(f1) - int(f0)):
-            print("   skip 段 %d-%d（已存在）" % (f0, f1))
-            continue
+        if chunk_mode == "scene":
+            sidx = scene_bounds[k][0]
+            sst = _scene_chunk_stamp(tl, script, scenes_path, sidx, f0, f1, crf, preset, engine)
+            new_scene_stamps[os.path.basename(seg)] = sst
+            usable = resume and _seg_usable(seg, int(f1) - int(f0))
+            if usable and scene_stamps.get(os.path.basename(seg)) == sst:
+                print("   skip 段 %d-%d（本段输入未变）" % (f0, f1))
+                continue
+            if usable:
+                print("   rerun 段 %d-%d（本段内容变了：%s -> %s）"
+                      % (f0, f1, scene_stamps.get(os.path.basename(seg)), sst))
+        else:
+            if resume and _seg_usable(seg, int(f1) - int(f0)):
+                print("   skip 段 %d-%d（已存在）" % (f0, f1))
+                continue
         if os.path.exists(seg):
             # 存在但不可用（半截 / 时长不符）：删掉重渲，别让它混进拼接
             print("   [WARN] 段 %d-%d 已存在但帧数/时长对不上，重渲（%d 字节）"
@@ -1872,6 +1993,12 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
         part = os.path.join(seg_dir, "_part_" + os.path.basename(seg))
         todo.append((tl_path, scenes_path, script_path, f0, f1, seg, crf, preset, part,
                      str(work)))
+    if chunk_mode == "scene":
+        try:
+            with open(os.path.join(seg_dir, "_scene_stamps.json"), "w", encoding="utf-8") as fh:
+                json.dump(new_scene_stamps, fh, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
 
     # 旧计划留下的分块不会参与拼接，但会一直占盘：说出来，不静默
     stale = [n for n in os.listdir(seg_dir)
@@ -2396,7 +2523,7 @@ QA_ASR_RECALL_PASS = 0.85
 QA_ASR_RECALL_WARN = 0.72
 
 
-def _qa_asr_gate(lg, film, work, script, tl=None, cfg=None):
+def _qa_asr_gate(lg, film, work, script, tl=None, cfg=None, skip=False):
     """ASR 回读门禁：把成片音轨转回文字，和剧本逐句对账。
 
     为什么值得：容器/响度/帧级质检都默认"音轨里念的就是剧本那几句"。TTS 缓存串了、
@@ -2405,6 +2532,12 @@ def _qa_asr_gate(lg, film, work, script, tl=None, cfg=None):
     """
     qa = cfg if isinstance(cfg, dict) else {}
     a = qa.get("asr") if isinstance(qa.get("asr"), dict) else {}
+    if skip:
+        # --qa-quick / --no-asr：迭代期跳过。**必须记 skipped 并写明原因**——
+        # "没执行"不等于"通过"，交付前的完整 qa 才是凭据。
+        lg.skip("G12", "ASR 回读（原稿 vs 成片旁白）",
+                "本次显式跳过（--qa-quick / --no-asr）：迭代期快速 QA 不跑 ASR，交付前请重跑完整 qa")
+        return None
     if a.get("enabled") is False:
         lg.skip("G12", "ASR 回读（原稿 vs 成片旁白）",
                 "本次显式关闭（qa.asr.enabled=false）")
@@ -2451,7 +2584,7 @@ def _qa_asr_gate(lg, film, work, script, tl=None, cfg=None):
     return res
 
 
-def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode=""):
+def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode="", asr_skip=False):
     print("== QA")
     th = _theme_for(script, work) if script is not None else None
     shots, refs = [], []             # refs: [(frac 下标, PIL 原图)]
@@ -2532,7 +2665,7 @@ def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode=""):
     if sheet:
         print("   联系表:", sheet, "  <- 必须亲眼看")
     # ---- 帧级深检：单帧闪烁 / 画面空窗 / 音画同步 / 响度曲线 ----
-    deep = _qa_deep(film, work, tl, script)
+    deep = _qa_deep(film, work, tl, script, theme=_theme_for(script, work))
     if deep:
         for w in deep.get("warnings") or []:
             print("   [WARN][deep]", w)
@@ -2560,11 +2693,36 @@ def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode=""):
         _qa_duration_gate(lg, tl, script)
         _qa_vmaf_gate(lg, film, tl, work, scenes_mod, script, mode=vmaf_mode)
         # ASR 回读最便宜（模板片 6 s），放最后跑：前面已经 fail 的片没必要再花这 6 秒。
-        _qa_asr_gate(lg, film, work, script, tl, cfg=((script or {}).get("qa") or {}))
+        _qa_asr_gate(lg, film, work, script, tl, cfg=((script or {}).get("qa") or {}),
+                     skip=bool(asr_skip))
     return errors
 
 
-def _qa_deep(film, work, tl, script):
+def _read_json_quiet(path):
+    """读 JSON，读不到/坏文件返回 None（用于"有没有上次的记录"这类不影响主流程的判断）。"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:                                       # noqa: BLE001
+        return None
+
+
+def _qa_theme_luma_max(theme):
+    """从主题里取空窗阈值（0–1）；取不到/非法返回 None（交给 qa_frames 的默认值）。
+
+    为什么必须传：designkit 对暗色主题推导 luma_max=0.030 并写进 theme，QC 报告也照它
+    打印"空窗阈值 luma_max=0.030"，但 qa_frames 内部写死 0.045。同一份报告两个口径，
+    暗底片（逐帧均值 0.039–0.053）会被判"画面空窗"，逼着人把整片提亮重渲。这里是
+    唯一该决定阈值的地方——报告里印的和判据用的必须是同一个数。
+    """
+    try:
+        v = float(((theme or {}).get("qa") or {}).get("luma_max"))
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def _qa_deep(film, work, tl, script, theme=None):
     """调用 qa_frames.py 做帧级/时间轴级深检；没有这个模块就跳过（不阻断）。"""
     qf = _try_module("qa_frames")
     if qf is None:
@@ -2573,11 +2731,15 @@ def _qa_deep(film, work, tl, script):
     qa_dir = os.path.join(work, "qa")
     os.makedirs(qa_dir, exist_ok=True)
     cues_path = os.path.join(work, "cues.json")
+    luma_max = _qa_theme_luma_max(theme)
+    if luma_max is not None:
+        print("   [deep] 空窗阈值取自主题：luma_max=%.3f" % luma_max)
     try:
         deep = qf.report(film, cues_json=cues_path if os.path.exists(cues_path) else None,
                          expect_duration=float(tl["total"]),
                          out_json=os.path.join(qa_dir, "deep.json"),
-                         out_png=os.path.join(qa_dir, "deep.png"))
+                         out_png=os.path.join(qa_dir, "deep.png"),
+                         luma_max=luma_max)
     except Exception as e:                                  # noqa: BLE001
         # 不能只打印就 return None：G9 的 skipped 文案会把"qa_frames 缺失"与"深检自己炸了"
         # 混成同一句，报告里看不出真实的失败原因（例如 0 帧解码、坏文件）。
@@ -2620,6 +2782,33 @@ def st_review(tl, work, script, out_mp4, report_path=""):
     outdir = os.path.join(work, "review")
     fdir = os.path.join(outdir, "frames")
     os.makedirs(fdir, exist_ok=True)
+    # ---- 来源指纹：成片换了就整目录作废重新抽帧（P0）----
+    # 帧名 = 段号_id_enter/settle_秒数。改章节号、改卡片文案都不改秒数 -> 文件名不变，
+    # 旧实现只判 os.path.exists 就直接复用，于是评审包整包是上一版的画面，评审者照着
+    # 错帧写结论（实测发生：帧 mtime 09:23，被评审的 mp4 已经是 10:17 的那一版）。
+    src_meta = dict(mp4=os.path.abspath(str(out_mp4)),
+                    size=int(os.path.getsize(out_mp4)),
+                    mtime=round(float(os.path.getmtime(out_mp4)), 3),
+                    frames=len(marks) * 2)
+    src_path = os.path.join(outdir, "_source.json")
+    prev_src = _read_json_quiet(src_path)
+    reuse = bool(prev_src) and all(prev_src.get(k) == src_meta[k] for k in ("mp4", "size", "mtime"))
+    if not reuse:
+        if prev_src:
+            print("   [review] 成片变了（size/mtime 与上次不同），作废旧验收帧重抽")
+        try:
+            for name in os.listdir(fdir):
+                if name.endswith(".png"):
+                    os.remove(os.path.join(fdir, name))
+        except OSError:
+            pass
+        try:
+            with open(src_path, "w", encoding="utf-8") as fh:
+                json.dump(src_meta, fh, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+    else:
+        print("   [review] 复用验收帧（成片未变）")
     made, missing = [], []
     for i, m in enumerate(marks):
         sid = str(m.get("id") or ("s%02d" % i))
@@ -3261,7 +3450,7 @@ def run_batch(a):
         if j.get("scenes"):
             cmd += ["--scenes", j["scenes"]]
         cmd += ["--engine", a.engine] if a.engine else []
-        cmd += ["--cost"] if a.cost else []
+        cmd += ["--no-cost"] if not a.cost else []
         cmd += ["--strict-gates"] if a.strict_gates else []
         # --layout 必须透传：父进程的 _early_layout 只作用于父进程，子进程是独立进程，
         # argv 里没有 --layout 就按横屏渲——批量出竖屏片会静默全变横屏。
@@ -3400,10 +3589,14 @@ def main():
                          "（默认只打印来源与指纹，不阻断）")
     ap.add_argument("--out", default="out/film.mp4")
     ap.add_argument("--work", default="work")
-    ap.add_argument("--stage", default="all", choices=STAGES)
+    ap.add_argument("--stage", default="all",
+                    help="阶段：all（默认）/ 单个阶段 / 逗号分隔多个（如 tts,layout —— 按依赖顺序归一，"
+                         "与 footage.py 的 --stage 口径一致）。合法值：%s" % " / ".join(STAGES))
     ap.add_argument("--engine", default="", choices=("", "pil", "web"),
                     help="渲染引擎：pil=逐帧 Pillow（默认）；web=无头浏览器（需 webengine.py + 页面）")
-    ap.add_argument("--jobs", type=int, default=1, help="分块并行渲染进程数（frames 阶段）")
+    ap.add_argument("--jobs", type=int, default=0,
+                    help="分块并行渲染进程数（frames 阶段）。0（默认）= 自动："
+                         "min(4, max(1, cpu//2))；1 = 单进程整片渲染（--resume 不生效）")
     ap.add_argument("--plate", default="",
                     help="干净画面 mp4（无字幕无音效）；--stage jianying 用它当素材盘")
     ap.add_argument("--no-subs", action="store_true",
@@ -3412,7 +3605,14 @@ def main():
                     help="画布布局：landscape=1920x1080（默认）；portrait=1080x1920（**实验性**，"
                          "版式骨架与 compare/process/chart 的构图内部都已竖屏原生，"
                          "但排版节奏（停留窗口、estimate 耗时基准）未按竖屏复核）")
-    ap.add_argument("--resume", action="store_true", help="复用已存在的分块")
+    ap.add_argument("--resume", action="store_true",
+                    help="复用已存在的分块（计划变了会拒绝复用，见 --reset-segments）")
+    ap.add_argument("--frame-chunks", action="store_true",
+                    help="分块模式改回『固定 N 帧一整块』（旧行为）。默认 scene 模式："
+                         "一段一文件、指纹只含本段，改一句只重渲该段")
+    ap.add_argument("--reset-segments", action="store_true",
+                    help="frames 前先删掉 work/segments（计划变化后强制重渲时用，"
+                         "等价于手动 rm -rf；与 --resume 同时给时本参数优先）")
     ap.add_argument("--force-tts", action="store_true", help="丢弃 TTS 缓存重新合成")
     ap.add_argument("--force-music", action="store_true", help="丢弃配乐重出（score 阶段）")
     ap.add_argument("--stills", default="", help="stills 阶段用：逗号分隔的 id:秒")
@@ -3432,12 +3632,17 @@ def main():
                     help="跳过人工签核检查（会在 QC 报告里留痕，不算通过）")
     ap.add_argument("--require-proposal", action="store_true",
                     help="把'提案未确认'当成失败（默认只警告；先跑 propose.py 再出片）")
-    ap.add_argument("--cost", action="store_true",
-                    help="每个 stage 往 work/cost.jsonl 记一行实测耗时")
+    ap.add_argument("--no-cost", action="store_true",
+                    help="不写 work/cost.jsonl（默认写：每个 stage 一行实测耗时，事后归因靠它）")
     # ---- 批量 / 画质门禁 ----
     ap.add_argument("--batch", default="",
                     help="批量清单（JSON 数组或 {\"films\":[...]}，≤100 条）："
                          "先全量预检，再逐条渲染，单条失败不阻断其余")
+    ap.add_argument("--qa-quick", action="store_true",
+                    help="迭代期快速 QA：跳过 G11 VMAF/SSIM 与 G12 ASR 回读（其余照跑；"
+                         "报告里记 skipped 并写明原因，不算通过）。交付前必须再跑一次完整 qa")
+    ap.add_argument("--no-asr", action="store_true",
+                    help="只跳过 G12 ASR 回读（VMAF 照跑）")
     ap.add_argument("--vmaf", default="", choices=("", "full", "sample", "off"),
                     help="qa 阶段的全片 VMAF/SSIM 模式（缺省读 film.json 的 qa.vmaf.mode）")
     ap.add_argument("--no-preflight", action="store_true",
@@ -3450,6 +3655,50 @@ def main():
     ap.add_argument("--run-id", default="",
                     help="本次运行的标签（写进 QC 报告，便于对照多版本）")
     a = ap.parse_args()
+    # ---- 参数归一化（都放在这一处，后文只读归一化后的值）----
+    # 1) --cost 反转为 --no-cost：耗时台账默认写（事后归因全靠它），要省 IO 才关。
+    a.cost = not bool(getattr(a, "no_cost", False))
+    # 2) --jobs 0 = 自动：默认单进程会让"改一句重渲 9767 帧"变成每次 8 分钟的等待。
+    if int(getattr(a, "jobs", 0) or 0) <= 0:
+        try:
+            _cpu = os.cpu_count() or 4
+        except Exception:                                   # noqa: BLE001
+            _cpu = 4
+        a.jobs = max(1, min(4, max(1, _cpu // 2)))
+    # 3) --stage 支持逗号分隔多值（与 footage.py 一致）：拆开后**逐个 stage 重入本命令**，
+    #    而不是在进程内循环——每个 stage 的收尾（gates/manifest 落盘、退出码）都按单 stage
+    #    语义写好了，进程内循环会把"一次运行的结论"拆散。重入用环境变量防无限递归。
+    _stage_raw = str(getattr(a, "stage", "all") or "all").strip()
+    if "," in _stage_raw and not os.environ.get("FILMKIT_STAGE_REENTRY"):
+        _wanted = [s.strip() for s in _stage_raw.split(",") if s.strip()]
+        _badstage = [s for s in _wanted if s not in STAGES]
+        if _badstage:
+            raise SystemExit("[stage] 不认识这些阶段：%s\n  合法值：%s"
+                             % ("、".join(_badstage), " / ".join(STAGES)))
+        _order = {n: i for i, n in enumerate(STAGES)}
+        _wanted = sorted(dict.fromkeys(_wanted), key=lambda s: _order.get(s, 999))
+        print("[stage] 多阶段：%s（按依赖顺序逐个执行）" % " → ".join(_wanted))
+        _env = dict(os.environ, FILMKIT_STAGE_REENTRY="1")
+        for _st in _wanted:
+            _argv = [sys.executable, os.path.abspath(__file__)]
+            for _k, _v in vars(a).items():
+                if _k in ("stage", "cost", "jobs") or _v in (None, False, "", 0):
+                    continue
+                _flag = "--" + _k.replace("_", "-")
+                if isinstance(_v, bool):
+                    _argv.append(_flag)
+                elif isinstance(_v, list):
+                    _argv.extend([_flag] + [str(x) for x in _v])
+                else:
+                    _argv.extend([_flag, str(_v)])
+            _argv.extend(["--stage", _st, "--jobs", str(a.jobs)])
+            if not a.cost:
+                _argv.append("--no-cost")
+            _rc = subprocess.call(_argv, env=_env)
+            if _rc != 0:
+                print("[stage] 阶段 %s 失败（退出码 %d），后续阶段不再执行" % (_st, _rc))
+                return _rc
+        return 0
     if a.layout:
         _early_layout(["--layout", a.layout])    # 与顶部扫描同一逻辑（--batch 也走这里）
     if (os.environ.get("VIDEO_STUDIO_LAYOUT") or "").strip().lower() in (
@@ -4028,7 +4277,9 @@ def main():
             except SystemExit as _e:
                 print("   [WARN] 没解析出 design（G13 版式门禁会记 skipped）：%s" % _e)
         _t0 = _stage_begin("qa")
-        errs = st_qa(a.out, tl, a.work, scenes_mod=mod, script=script, vmaf_mode=a.vmaf)
+        errs = st_qa(a.out, tl, a.work, scenes_mod=mod, script=script,
+                     vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
+                     asr_skip=bool(a.qa_quick or a.no_asr))
         _stage_end("qa", _t0)
         _check_signoff("qa")
         rc = _finish_gates(a)
@@ -4056,7 +4307,10 @@ def main():
             if engine == "pil":
                 mod = load_scenes()
             _t0 = _stage_begin("frames")
+            if a.frame_chunks:
+                script = dict(script, chunk_mode="chunk")
             silent = st_frames(tl, a.work, mod, script, jobs=a.jobs, resume=a.resume,
+                               reset_segments=bool(a.reset_segments),
                                engine=engine, deterministic=bool(a.deterministic))
             _stage_end("frames", _t0, frames=int(tl["frames"]))
             if stage == "frames":
@@ -4080,7 +4334,8 @@ def main():
             if stage == "all":
                 _t0 = _stage_begin("qa")
                 errs = st_qa(film, tl, a.work, scenes_mod=mod, script=script,
-                             vmaf_mode=a.vmaf)
+                             vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
+                             asr_skip=bool(a.qa_quick or a.no_asr))
                 _stage_end("qa", _t0)
                 rc = _finish_gates(a)
                 if errs or rc:

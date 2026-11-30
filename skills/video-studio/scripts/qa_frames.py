@@ -1101,7 +1101,7 @@ def _write_json(rep, out_json):
 
 
 def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
-           out_json=None, out_png=None, require_sync=None) -> dict:
+           out_json=None, out_png=None, require_sync=None, luma_max=None) -> dict:
     """对成片做帧级深检，返回 CONTRACT §4.5 结构的 dict（并可选写 JSON / PNG）。
 
     一次流式解码同时得到：亮度曲线、单帧闪烁、画面空窗、静止段；音频轨另解一次得到响度曲线。
@@ -1143,7 +1143,10 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
     suppressed: list = []
     flicker = _flicker_from_scores(scores, boxes, fps, FLICKER_THRESH,
                                    returns=returns, suppressed=suppressed)
-    blacks = _black_from_means(means, fps, BLACK_LUMA_MAX, BLACK_MIN_DUR, HEAD_SKIP, TAIL_SKIP)
+    luma_th = BLACK_LUMA_MAX if luma_max is None else float(luma_max)
+    if not math.isfinite(luma_th) or luma_th <= 0:
+        raise ValueError("luma_max 必须是正有限数，收到 %r" % (luma_max,))
+    blacks = _black_from_means(means, fps, luma_th, BLACK_MIN_DUR, HEAD_SKIP, TAIL_SKIP)
 
     if require_sync is None:
         require_sync = str(os.environ.get("QA_REQUIRE_SYNC") or "").strip().lower() in (
@@ -1207,7 +1210,7 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
                FLICKER_RETURN_RATIO))
     for w in blacks:
         errors.append("画面空窗 %.2f–%.2fs（持续 %.2fs 近黑，阈值 %.3f，片头/片尾 %.1fs 内不计）"
-                      % (w["t0"], w["t1"], w["t1"] - w["t0"], BLACK_LUMA_MAX, HEAD_SKIP))
+                      % (w["t0"], w["t1"], w["t1"] - w["t0"], luma_th, HEAD_SKIP))
     for s in sync:
         errors.append("音画同步超差：cue '%s' @ %.3fs 与视觉事件 @ %.3fs（dt=%+.3fs，容差 ±%.3fs）"
                       % (s["cue"], s["cue_t"], s["event_t"], s["dt"], SYNC_TOL))

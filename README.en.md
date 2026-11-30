@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.3.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.4.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -102,7 +102,7 @@ ffmpeg, edge-tts, per-frame rendering, subtitles, storyboard, score, mixing.
 mkdir -p myfilm && cd myfilm
 # 1) Write one film.json — the only file you hand-write in your project (see SKILL.md section 1)
 
-# 2) Environment self-check (optional, 116 assertions, offline)
+# 2) Environment self-check (optional, 121 assertions, offline)
 python <SKILL_DIR>/scripts/selfcheck.py
 
 # 3) Intake: eight fixed questions at once; production mode is recommended per topic
@@ -212,7 +212,7 @@ python tools/ci_check.py -v     # 18 repo-level checks; needs no ffmpeg, fonts o
 
 It does **not** replace `skills/video-studio/scripts/selfcheck.py`, which needs ffmpeg + Chinese
 fonts, actually exercises the encoders, and checks whether the skill can still produce a film
-(**116** assertions).
+(**121** assertions).
 
 ## Changelog & license
 

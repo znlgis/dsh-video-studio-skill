@@ -1550,7 +1550,10 @@ def _draw_hero(scene, t, dur, tg, script, frame, plan, th):
                    y + i * lh + _entrance_y(th, p), size, "bold",
                    th["ink"], align, p, trk)
 
-    sub = scene.get("lead") or scene.get("sub") or ""
+    # midcap：卡片上的中部标签。缺省回退到 sub（老剧本零改动、画面逐像素不变）。
+    # 有 midcap 时底部字幕仍用 sub —— 这两处以前都取同一个 sub，于是在成片里
+    # 同一句短文案会在中部和底部各出现一次（独立评审把它列为"字幕带被标签占用"）。
+    sub = scene.get("midcap") or scene.get("lead") or scene.get("sub") or ""
     # 副标题与大字重复时不要画第二遍：模板片里 big 与 sub 都是"零素材，全代码生成"，
     # 照抄会让画面出现两行一样的字（实测踩到过）。
     if sub and (str(sub).strip() == str(big).strip()
@@ -1664,7 +1667,7 @@ def _draw_statement(scene, t, dur, tg, script, frame, plan, th):
         d.line([v.x(x0), v.y(ul_y), v.x(x0 + ul_w), v.y(ul_y)],
                fill=_rgba(th["accent"], 170), width=_lw(3, lang))
 
-    sub = scene.get("sub") or ""
+    sub = scene.get("midcap") or scene.get("sub") or ""
     if sub and (str(sub).strip() == str(big).strip()
                 or (len(str(sub)) >= 6 and str(sub).strip() in str(big).strip())):
         sub = ""                       # 与大字重复的落款不画（理由同 hero）
@@ -1742,7 +1745,7 @@ def _draw_list(scene, t, dur, tg, script, frame, plan, th):
                    y0 + i * lh, bsize, "bold", th["ink"], align, p1, trk)
     sub_bottom = y0 + len(lines) * lh
 
-    sub = scene.get("sub") or ""
+    sub = scene.get("midcap") or scene.get("sub") or ""
     if sub:
         ssize = int(th["scale"]["body"][0])
         sy = max(sub_bottom + int(bsize * 0.30),
@@ -2866,7 +2869,7 @@ def _draw_outro(scene, t, dur, tg, script, frame, plan, th):
                    size, "bold", th["ink"], "center", 0.02 + 0.98 * pa, trk)
     bottom = top + len(lines) * lh + _entrance_y(th, pa)
 
-    sub = scene.get("sub") or ""
+    sub = scene.get("midcap") or scene.get("sub") or ""
     # 与大字重复的副标题不画（同 hero：模板片 sub 与 big 是同一句）
     if sub and (str(sub).strip() == str(big).strip()
                 or (len(str(sub)) >= 6 and str(sub).strip() in str(big).strip())):

@@ -955,7 +955,7 @@ def adopt(work, script=None, script_path="", by="user", note="", json_out=False)
 
 # ---------------------------------------------------------------- 确认 / 修订
 def confirm(work, candidate, by="user", note="", json_out=False,
-            script=None, script_path=""):
+            script=None, script_path="", force_design=False):
     prev = _load_json(proposal_path(work), default=None)
     if not prev:
         raise SystemExit("[proposal] 没有 %s——先跑一次提案" % proposal_path(work))
@@ -970,6 +970,28 @@ def confirm(work, candidate, by="user", note="", json_out=False,
     if bad:
         raise SystemExit("[proposal] 候选 %s 的设计没过校验，不能确认：\n  - %s"
                          % (cid, "\n  - ".join(bad)))
+    # ---- 手改设计的保护闸（P0）----
+    # design.json 本来就是给人改的（配色/节奏/字幕都是开放字段），--adopt 也明确
+    # 支持"重新绑到这份手改过的 design.json"。但 --confirm 会无条件把候选设计整份
+    # 写回去：实测发生过"先 adopt 提亮了调色板，随后为绑剧本指纹又跑 confirm ->
+    # 候选的原始暗色板覆盖回来 -> 成片整体回归、空窗门禁整片 FAIL、白跑一轮全量渲"。
+    # 判据用指纹而不是 mtime：指纹只认内容，--adopt 之后被重绑的正是这个指纹。
+    design_path_chk = os.path.join(str(work), "design.json")
+    cur_fp, want_fp = "", ""
+    if os.path.isfile(design_path_chk) and not force_design:
+        try:
+            cur_design = _load_json(design_path_chk)
+            cur_fp = designkit.design_fingerprint(cur_design) if isinstance(cur_design, dict) else ""
+        except Exception:                                   # noqa: BLE001
+            cur_fp = ""
+        want_fp = str(prev.get("designHash") or "")
+        if cur_fp and want_fp and cur_fp != want_fp:
+            raise SystemExit(
+                "[proposal] work/design.json 已被手改过（指纹 %s != 确认时 %s），"
+                "拒绝用候选 %s 覆盖。\n"
+                "  只想把剧本指纹重新绑上（不改外观）：python propose.py --work %s --adopt --script %s\n"
+                "  确认要丢弃手改、整份换回候选设计：加 --force-design"
+                % (cur_fp, want_fp, cid, work, "<剧本路径>"))
     prev["status"] = "confirmed"
     prev["chosen"] = cid
     prev["confirmedAt"] = _now()
@@ -1181,6 +1203,9 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true", help="列出当前提案")
     ap.add_argument("--show", nargs="?", const="", default=None, help="看单个候选（给候选 id）")
     ap.add_argument("--confirm", action="store_true", help="确认某个候选（配 --candidate）")
+    ap.add_argument("--force-design", action="store_true",
+                    help="确认候选时允许覆盖被手改过的 work/design.json"
+                         "（默认拒绝：手改过就报错并提示 --adopt）")
     ap.add_argument("--adopt", action="store_true",
                     help="把手改过的 work/design.json 重新绑成 confirmed（只改指纹，不动候选）")
     ap.add_argument("--candidate", default="", help="要确认的候选 id（A/B/C…）")
@@ -1235,7 +1260,8 @@ def main(argv=None):
             except SystemExit:
                 script, spath = None, ""
             confirm(a.work, a.candidate, by=a.by, note=a.note, json_out=a.json,
-                    script=script, script_path=spath)
+                    script=script, script_path=spath,
+                    force_design=bool(a.force_design))
             return 0
         if a.show is not None:
             show(a.work, a.show, json_out=a.json)

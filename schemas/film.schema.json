@@ -165,6 +165,10 @@
             "type": "string",
             "description": "上屏字幕：短、一行优先（横屏约 ≤24 个中文字、竖屏 ≤14，见 layoutkit 的 sub_max_chars）；缺省沿用 text"
           },
+          "midcap": {
+            "type": "string",
+            "description": "卡片中部标签（可选）：写了就在画面中部画这一句，sub 仍走底部字幕带——同一句不会出现两遍；不写则回退 sub（老剧本画面不变）"
+          },
           "big": {
             "type": "string",
             "description": "画面大字（标题/金句）"

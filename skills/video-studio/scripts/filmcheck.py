@@ -299,6 +299,9 @@ LINE_SPEC = {
         "kind": {"t": "str", "enum": KINDS},
         "text": {"t": "str", "nonempty": True},
         "sub": {"t": "str"},
+        # 卡片中部标签（3.3.1+）：不写则回退 sub（老剧本画面逐像素不变）。
+        # 写了 midcap，midcap 画中部、sub 仍走底部字幕带，同一句不会出现两遍。
+        "midcap": {"t": "str"},
         "big": {"t": "str"},
         "subtitle": {"t": "str"},
         "chapter": {"t": "str"},
@@ -694,6 +697,27 @@ def check_cross(script, script_path, rep, ctx):
                     % lid, "dup_id")
         ids.append(lid)
     idset = set(ids)
+
+    # ---- 章节号必须单调（06 → 08 → 07 这种乱序在成片里就是编号跳号） ----
+    # 事故：为了让"顺带三条"排在收尾前，插行时把 chapter 写成 08 而收尾还是 07，
+    # 契约全绿、渲染也过（chapter 只用来分组），成片角标却是 06 → 08 → 07，
+    # 独立评审一眼看出"章节号乱序"。分组顺序是叙事结构，必须在写剧本时就拦住。
+    _chap_seen = []
+    for i, ln in enumerate(lines):
+        raw = str(ln.get("chapter") or "").strip()
+        if not raw:
+            continue
+        m = re.match(r"^\s*(\d+)", raw)
+        if not m:
+            continue                                    # 不带数字的章节标签不参与单调检查
+        _num = int(m.group(1))
+        if _chap_seen and _num < _chap_seen[-1][0]:
+            rep.warn("lines[%d].chapter" % i,
+                     "章节号倒退：%r（第 %d 段）出现在 %r（第 %d 段）之后 —— "
+                     "成片角标会跳号，观众会以为漏了一段；插行时记得把后面的章节号一起顺延"
+                     % (raw, _num, _chap_seen[-1][1], _chap_seen[-1][0]),
+                     "chapter_order")
+        _chap_seen.append((_num, i))
 
     # ---- lines[].persona 已废弃（voicekit 删掉了 PERSONA_IDS，voice_plan 对它直接 ValueError） ----
     # 本段以前从 voicekit 读枚举校验拼写；枚举删掉后辅助函数恒返回 None，整段**静默不查**——

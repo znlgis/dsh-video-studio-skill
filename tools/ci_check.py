@@ -1044,6 +1044,27 @@ def t_case_count():
             break
     assert cases is not None, "selfcheck.py 顶层找不到 CASES = [...]（断言器的主清单）"
 
+    # ---- 文件头那张"编号表"也要管 ----
+    # 那张表两次落后（停在 43 / 停在 51），而上面的总数检查只看"N 条断言"这类句子，
+    # 表本身写得多旧都查不到。这里用机器口径兜底：**表里的编号必须从 1 连续到 N，
+    # 且 N <= CASES 实际条数**。这样"表停在旧数字"（N 太小）与"表里出现不存在的编号"
+    # （N 超了）都会红；表只覆盖前一段历史重点项是允许的（新用例只登在 CASES 里）。
+    _src_text = src.read_text(encoding="utf-8")
+    _open = _src_text.find('"""')
+    _doc_end = _src_text.find('"""', _open + 3) if _open >= 0 else -1
+    _head = _src_text[:_doc_end if _doc_end > 0 else 4000]
+    _tbl = sorted({int(m.group(1)) for m in
+                   re.finditer(r"(?m)^\s{2}(\d{1,3})\s+\S", _head)})
+    if _tbl:
+        # 这张表是**选择性索引**（只记历史重点项，1..9 与 25..72 两段之间本来就有空档），
+        # 所以不查"连续"，只查两件能让它变成假话的事：
+        #   ① 从 1 开始（否则读者以为没有第 1 条）；
+        #   ② 最大编号不超过 CASES 真值（否则表里写着一个不存在的用例）。
+        assert _tbl[0] == 1, "selfcheck.py 文件头编号表不是从 1 开始：%r" % (_tbl[:5],)
+        assert _tbl[-1] <= cases, (
+            "selfcheck.py 文件头编号表写到了第 %d 条，但 CASES 只有 %d 条"
+            "（表里出现了不存在的用例）" % (_tbl[-1], cases))
+
     # 分发页文案也算"文档"：marketplace-entry.json 曾写着"自检 69 条、仓库体检 12 项"，
     # 而 CASES 已经是 72 —— 用户看到的简介与仓库真实状态不一致，比内部文档漂移更伤。
     docs = [SKILL / "SKILL.md", ROOT / "README.md", ROOT / "README.en.md",

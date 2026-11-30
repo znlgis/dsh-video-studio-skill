@@ -86,9 +86,12 @@
   72  前景不随镜头位移：`_view` 与 s 无关、push=0 时缩放恒 1.0、
       标题带连续 30 帧逐字节一致（慢速亚像素位移 -> 1px 台阶的回归护栏）
 
-说明：本文件里 CASES 的**实际条数**是唯一真理，上面的编号表要与它同步。
+说明：本文件里 CASES 的**实际条数**是唯一真理。上面这张表是**历史重点项索引**，
+只覆盖前 72 条；73 条以后的新用例只登记在 CASES 里（每条的名字就是它的说明）。
 这张表落后过两次：停在 43 条而 CASES 已有 51 条、停在 51 条而 CASES 已有 58 条。
-改 CASES 时请同批改这张表，别让它再次落后。
+现在由 ci_check 第 14 项机器兜底：表必须从 1 开始、且最大编号不超过 CASES 实际条数，
+所以"表里出现不存在的用例"（例如 CASES 删了条目而表还留着编号）会让仓库体检变红。
+表本身是**选择性索引**、不是全量清单，所以不要求连续。
 """
 import argparse
 import copy
@@ -4744,6 +4747,111 @@ def t_review_brief_and_stills_adhoc():
     assert 'adhoc' in acc_block, '签核证据没认 adhoc 联系表：只跑手挑静帧的工程签不了核'
     return '任务单要素齐 + stills 分目录 + 签核证据认 adhoc'
 
+def t_scene_frame_bounds():
+    """117 scene 分块（3.4.0）：按段切块必须首尾相接且恰好铺满 [0, frames)。
+
+    为什么必须测：scene 模式把"改一句重渲整片"变成"只重渲该段"，代价是分块边界必须与
+    时间轴逐帧对齐。边界取整错一帧，拼接后就会出现重复帧或缺帧（画面上是"卡一下"），
+    而拼接后时长校验的 0.5 s 容差根本抓不到。
+    """
+    import render as R
+    tl = dict(fps=30, frames=300, scenes=[
+        dict(id="a", start=0.0, end=3.0),
+        dict(id="b", start=3.0, end=7.0),
+        dict(id="c", start=7.0, end=10.0),
+    ])
+    b = R._scene_frame_bounds(tl)
+    assert len(b) == 3, "段数不对：%r" % (b,)
+    assert b[0][1] == 0 and b[-1][2] == tl["frames"], "首尾没覆盖 0..frames：%r" % (b,)
+    for i in range(len(b) - 1):
+        assert b[i][2] == b[i + 1][1], "第 %d/%d 段之间有空隙或重叠：%r" % (i, i + 1, b)
+    covered = sum(f1 - f0 for _i, f0, f1 in b)
+    assert covered == tl["frames"], "帧覆盖 %d != frames %d" % (covered, tl["frames"])
+    tl2 = dict(fps=30, frames=301, scenes=[dict(id="a", start=0.0, end=10.0)])
+    b2 = R._scene_frame_bounds(tl2)
+    assert b2[-1][2] == 301, "末段没收到 frames 上：%r" % (b2,)
+    return "段边界首尾相接、覆盖 %d 帧" % covered
+
+
+def t_scene_chunk_stamp_scope():
+    """118 scene 分块指纹只含本段：改别的段不许让本段失效（这正是它比固定分块快的原因）。"""
+    import copy
+    import render as R
+    fps = 30
+    tl = dict(fps=fps, frames=300, scenes=[
+        dict(id="a", start=0.0, end=3.0, text="甲", sub="甲"),
+        dict(id="b", start=3.0, end=7.0, text="乙", sub="乙"),
+    ])
+    script = dict(video=dict(width=1920, height=1080, fps=fps))
+    kw = ("nofile.py", 0, 0, 90, 18, "medium", "pil")
+    s_a = R._scene_chunk_stamp(tl, script, *kw)
+    assert s_a == R._scene_chunk_stamp(tl, script, *kw), "同一输入两次指纹不一致（不是纯函数）"
+    tl_b = copy.deepcopy(tl)
+    tl_b["scenes"][1]["items"] = [{"text": "改了 B"}]
+    assert R._scene_chunk_stamp(tl_b, script, *kw) == s_a, \
+        "改了别的段却让本段指纹失效（增量渲染会退化成全量）"
+    tl_a = copy.deepcopy(tl)
+    tl_a["scenes"][0]["sub"] = "甲改"
+    assert R._scene_chunk_stamp(tl_a, script, *kw) != s_a, "改了本段却复用旧指纹（会拿到旧画面）"
+    moved = R._scene_chunk_stamp(tl, script, "nofile.py", 0, 30, 120, 18, "medium", "pil")
+    assert moved != s_a, "f0 变了却复用旧指纹（会复用到错位的帧）"
+    return "指纹只看本段、且随本段变化"
+
+
+def t_hybrid_normalize_spec():
+    """119 hybrid.py 统一规格：三段都必须被转成 yuv420p limited + 30fps + 48k 立体声。
+
+    手拼 ffmpeg 的三类翻车（yuvj420p 偏色 / 时基走形 / 音频不一致）都靠这一段兜住，
+    所以这里断言命令参数，而不是"跑一遍看能不能拼上"。
+    """
+    import importlib.util as _ilu
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hybrid.py")
+    spec = _ilu.spec_from_file_location("hybrid_probe", p)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    vf = " ".join(mod.VIDEO_ARGS)
+    assert "format=yuv420p" in vf, "统一规格里没有 format=yuv420p：%s" % vf
+    assert "in_range=pc:out_range=tv" in vf, "没把 full-range 转 limited（会偏色）：%s" % vf
+    assert "fps=30" in vf, "没统一帧率：%s" % vf
+    au = " ".join(mod.AUDIO_ARGS)
+    for need in ("-ar 48000", "-ac 2", "aac"):
+        assert need in au, "音频统一里缺 %s：%s" % (need, au)
+    assert set(mod.STAGES) == {"footage", "graphic", "endcard", "normalize", "concat"}
+    assert mod._resolve("all") == list(mod.STAGES)
+    assert mod._resolve("concat,footage") == ["footage", "concat"], mod._resolve("concat,footage")
+    return "pix_fmt / 帧率 / 音频 / stage 归一化都对"
+
+
+def t_midcap_fallback():
+    """120 midcap 中部标签：写了画中部、sub 仍走字幕带；不写回退 sub（老剧本不变）。"""
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "assets", "scenes.py"), encoding="utf-8").read()
+    assert 'scene.get("midcap")' in src, "scenes.py 没读 midcap"
+    assert src.count('scene.get("midcap") or scene.get("sub")') >= 2, \
+        "midcap 回退 sub 的分支数不对"
+    import importlib.util as _ilu
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "filmcheck.py")
+    spec = _ilu.spec_from_file_location("filmcheck_probe", p)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "midcap" in mod.LINE_SPEC["props"], "filmcheck 的 LINE_SPEC 没登记 midcap"
+    return "midcap 可画、可回退、契约认识"
+
+
+def t_qa_quick_skips():
+    """121 --qa-quick：G11/G12 必须记 skipped 且写明原因（"没执行"不等于"通过"）。"""
+    import inspect
+    import render as R
+    assert "asr_skip" in inspect.getsource(R.st_qa), "st_qa 没接 asr_skip"
+    asr_src = inspect.getsource(R._qa_asr_gate)
+    assert "if skip:" in asr_src, "_qa_asr_gate 没有跳过分支"
+    assert "qa-quick" in asr_src, "跳过文案没说清是 --qa-quick"
+    argsrc = inspect.getsource(R.main)
+    assert '"--qa-quick"' in argsrc, "CLI 没有 --qa-quick"
+    assert '"--no-asr"' in argsrc, "CLI 没有 --no-asr"
+    return "qa-quick 接线与跳过文案都在"
+
+
 CASES = [
 
     ("1  TTS 缓存校验文本", t_cache_key),
@@ -4862,6 +4970,11 @@ CASES = [
     ("114 process 构图不压盖（标签/序号/说明分带）", t_process_no_overlap),
     ("115 时长下限 G15 + 独立终检签核闸 review", t_duration_floor_and_review_gate),
     ("116 评审任务单与手挑静帧分目录", t_review_brief_and_stills_adhoc),
+    ("117 scene 分块边界（按段切、首尾相接、覆盖满帧）", t_scene_frame_bounds),
+    ("118 scene 分块指纹只看本段（改别的段不许失效）", t_scene_chunk_stamp_scope),
+    ("119 hybrid.py 统一规格（yuv420p / 30fps / 48k 立体声）", t_hybrid_normalize_spec),
+    ("120 midcap 中部标签与 sub 回退", t_midcap_fallback),
+    ("121 --qa-quick 跳过 G11/G12 且写明原因", t_qa_quick_skips),
 ]
 
 

@@ -61,7 +61,7 @@ JSON
 #    画风/配乐/声线/节奏全部由 design 决定，film.json 里**没有** style 字段可写。
 python <SKILL_DIR>/scripts/filmcheck.py film.json          # 契约校验（可选，几秒）
 
-# 2) 先自检一次环境（可选；116 条回归护栏，约 10–25 秒，不联网；缺可选模块会标 SKIP）
+# 2) 先自检一次环境（可选；121 条回归护栏，约 10–25 秒，不联网；缺可选模块会标 SKIP）
 python <SKILL_DIR>/scripts/selfcheck.py
 
 # 3) 【铁律】先问诊（8 题一次问完），再出方案——同一个 brief 每次都不一样，必须让用户看过
@@ -84,6 +84,11 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --out out/fi
 **素材线（footage）走法**：契约是 `footage.json`，一条链 `footage.py --stage all`（下载/转写定位/切镜/混音/字幕/门禁），
 需要叠加图文时再接 `compose.py --stage all`（形态 3）。完整命令与契约见 [references/footage.md](references/footage.md) 与 [references/hybrid-overlay.md](references/hybrid-overlay.md)。
 
+**形态 1（按段拼接）一键出片**：`hybrid.py --footage footage.json --script film.json --work work --out out/film.mp4 --stage all`
+（素材段 → 图文段 → 可选 `--end-card` → 统一 pix_fmt/时基/音频 → 拼接）。**别再手拼 ffmpeg**：
+素材段常是 `yuvj420p` full-range、图文段是 `yuv420p` limited，copy 拼接会偏色；时基不一致时
+`avg_frame_rate` 会变成怪值。
+
 ```python
 # 真实签名（六个参数，少一个都会崩）：scenes.draw_frame
 def draw_frame(scene, t_local, dur, t_global, script, frame):
@@ -104,13 +109,14 @@ def draw_frame(scene, t_local, dur, t_global, script, frame):
 
 ```bash
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage style   # 解析已确认的 design，打印主题/视觉语言/版式轮换/字幕样式
+# --stage 支持逗号分隔多值（按依赖顺序执行，如 --stage tts,layout）；改一处只想跑后半段时别再敲四遍
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage tts      # 合成旁白 + 实测时长（带输入校验的缓存），并顺带排一次轴
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage layout   # 只排时间轴 + 选构图，落 timeline.json / sub.srt / storyboard.json
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage cues     # 只出提示点 -> work/cues.json
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage score    # 只出配乐 -> work/music.wav（musicgen 现场编排）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage sfx      # 只出音效轨（sfxkit，按 cues.json）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage audio    # 只混音（旁白+配乐+音效，旁白优先）
-python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage frames   # 只渲染帧（--engine pil|web，--jobs N 分块并行）
+python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage frames   # 只渲染帧（--engine pil|web，--jobs N 分块并行；--jobs 缺省=自动 min(4, cpu//2)）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage mux      # 只合成（视频流 copy，两遍 loudnorm）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage qa       # 只质检（只读输入，写 work/qa/；另写 out/QC-REPORT.md 与 work/gates.json）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage stills   # 只渲母版静帧 + 联系表
@@ -131,7 +137,7 @@ python <REPO>/tools/estimate.py --script film.json --jobs 4
 **看交付凭据再签核**：`cat out/QC-REPORT.md`（gate matrix 分 pass / fail / skipped 三档，skipped = 本次没执行，不等于通过），
 然后 `--stage accept --gate review`（独立终检结论）与 `--stage accept --gate release`。签核绑内容指纹：改了剧本 / `scenes.py` / 设计，旧签核自动失效。交付前要强制（skipped 也算失败）加 `--strict-gates`。
 
-**长片渲染**（分块并行 + 断点续跑）：`--stage frames --jobs 4`，断点续跑再加 `--resume`。分块落在 `work/segments/`（按绝对起始帧命名，
+**长片渲染**（分块并行 + 断点续跑）：`--stage frames`（`--jobs` 缺省自动取 `min(4, cpu//2)`，要固定就显式写 `--jobs 4`），断点续跑再加 `--resume`。分块落在 `work/segments/`（按绝对起始帧命名，
 拼接前显式检测缺口）。**改台词 / 改 scenes.py / 改设计之后 `--resume` 会拒绝复用旧分块**（计划指纹对不上），并提示 `rm -rf work/segments`——旧分块配新时间轴会拼出"画面对不上旁白"的片子。
 
 ### 标准八阶段（P0–P7）+ 前置 P0.5（速查）
@@ -208,7 +214,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage qa -
 | 竖屏（9:16）怎么出 / 亚像素推镜为什么不采用 | [portrait-and-motion.md](references/portrait-and-motion.md) | 竖屏现状与版式骨架、动感评估结论与验收判据 |
 
 **脚本清单（速查）**：出片 `scripts/render.py`（17 个 stage）/ 提案 `scripts/propose.py` / 问诊 `scripts/intake.py` /
-素材线 `scripts/footage.py` / hybrid 合成 `scripts/compose.py` / 风格对齐 `scripts/matchstyle.py` / 评候选 `scripts/critic.py` /
+素材线 `scripts/footage.py` / hybrid 合成 `scripts/compose.py`（形态 3）/ `scripts/hybrid.py`（形态 1 一键）/ 风格对齐 `scripts/matchstyle.py` / 评候选 `scripts/critic.py` /
 记不住入口时 `scripts/studio.py <子命令>`（薄门面）。完整表见 [references/script-index.md](references/script-index.md)。
 
 ```bash
