@@ -29,7 +29,6 @@ import hashlib
 import json
 import math
 import re
-import sys
 import wave
 from pathlib import Path
 

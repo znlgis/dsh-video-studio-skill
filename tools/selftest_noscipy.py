@@ -45,6 +45,8 @@ raise SystemExit(mod.selftest())
 
 def _setup_stdio():
     """输出被重定向时切 UTF-8（唯一实现在 stdio_setup，见该模块头注释）。"""
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
     from stdio_setup import setup_stdio
     setup_stdio()
 

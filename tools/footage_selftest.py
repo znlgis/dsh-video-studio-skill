@@ -190,6 +190,8 @@ def gates(report):
 
 def main():
     try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
         from stdio_setup import setup_stdio
         setup_stdio()
     except Exception:                                        # noqa: BLE001

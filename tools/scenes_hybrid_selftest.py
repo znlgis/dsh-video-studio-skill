@@ -43,6 +43,9 @@ def build_script():
 
 def _setup_stdio():
     """输出被重定向时切 UTF-8（唯一实现在 stdio_setup，见该模块头注释）。"""
+    scripts = os.path.join(SK, "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
     from stdio_setup import setup_stdio
     setup_stdio()
 

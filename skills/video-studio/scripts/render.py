@@ -337,7 +337,8 @@ def _to_gif(mp4, gif, fps=12, width=640):
         try:
             p = subprocess.run(args, capture_output=True, timeout=GIF_TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            raise RuntimeError("GIF 生成超时（>%d s）：%s" % (GIF_TIMEOUT_S, os.path.basename(gif)))
+            raise RuntimeError("GIF 生成超时（>%d s）：%s"
+                               % (GIF_TIMEOUT_S, os.path.basename(gif))) from None
         if p.returncode != 0:
             raise RuntimeError("GIF 生成失败: " + p.stderr.decode("utf-8", "replace")[:400])
     try:
