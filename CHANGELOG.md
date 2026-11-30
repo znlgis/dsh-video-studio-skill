@@ -119,6 +119,12 @@
 
 - 插件页描述仍是单产线（"用代码从零生成"），与两产线现状不符；SKILL 写"完整 22 条"，实际 25 条。
 
+**19. CI 的 Actions 停在 v4/v5，每轮都报 Node.js 20 弃用注解**
+
+- 已升到 `checkout@v7` / `setup-python@v7` / `setup-node@v7`。升级前先在临时分支用
+  `workflow_dispatch` 真跑了一轮完整 CI（6/6 job 全绿，含 py39 与 Windows advisory）再合入，
+  避免把"猜它能跑"直接推上 main。
+
 ### 验证
 
 - `python tools/ci_check.py -v` → 18/18；`python skills/video-studio/scripts/selfcheck.py` → 116/116；
