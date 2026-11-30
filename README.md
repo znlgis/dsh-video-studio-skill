@@ -252,6 +252,7 @@ tools/audio_offset.py        音轨偏移实测（成片音轨 vs 混音母带�
 tools/refscan.py             参考片逆向（scene 切点 + 逐镜时长/动幅/亮度 + 三列拆解模板 REVERSE.md）
 tools/asset_license.py       外部音频素材授权台账（来源/授权/商用/署名；缺项不可交付，可生成 CREDITS 与台账）
 tools/ci_check.py            仓库级体检（18 项；语法/JSON/依赖白名单/打包卫生/文档引用/film+footage 契约/断言条数/素材预算与形态路由/G13 注册/包面清单，不需 ffmpeg）
+tools/ci_dirty_stat.py       抓「同长度改动被 git stat 缓存漏提交」（本地推送前跑，防本地绿/远程红）
 tools/estimate.py            开渲前成本预演（帧数/耗时/磁盘/分块建议，--json 可机读；含 preflight/vmaf/asr）
 tools/golden_frames.py       金帧像素回归（--write 重录 / --check 校验；同环境像素变了 = fail）
 tools/silhouette_qa.py       剪影可区分门禁 S13（离线检查，不进账本；换设计不能只是换色）
@@ -390,6 +391,7 @@ python tools/matchstyle_selftest.py   # hybrid：素材画像 -> 图文段配色
 node tools/plugin_entry_check.mjs   # 插件入口：apply 必须真的注册 provider（0.2.x 契约）
 node tools/diagnose_selftest.mjs    # 诊断入口：好包全绿 + 五类坏包必须报出来（不写工作树）
 node tools/diagnose.mjs             # 一行诊断：真包必须 healthy=true
+python tools/ci_dirty_stat.py       # 推送前必跑：抓同长度改动被 stat 缓存漏提交（本地绿/远程红的元凶）
 npm run compat:report               # 兼容性报告：真跑入口冒烟 + 仓库体检，生成 docs/compatibility.md
 ```
 
