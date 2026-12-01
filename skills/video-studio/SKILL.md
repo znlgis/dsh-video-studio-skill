@@ -50,6 +50,13 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 - 问诊答案不知道就先只给 `--brief`：其余选项题用推荐项补齐（输出会明写补了几项）；`--json-questions` 拿题目 JSON。
 - 分步/细调时直接调原脚本（下表与目录）；`--stage` 支持逗号多值并按依赖序执行。
 
+## 自检纪律（Tier 0-3，按这个顺序跑，别一路重跑全量）
+
+1. **Tier 0** `precheck.py film.json --design work/design.json`：0 帧秒级，拦 statement 超 24 字被截、构图原料缺失、深色 wipe、同 type 连坐（见 [precheck.md](references/precheck.md)）。
+2. **Tier 1** 亲眼看 3 张静帧（封面/数字卡/收尾）+ 联系表：截断、同句两现、字幕带被占只有眼睛能判。
+3. **Tier 2** `render.py --stage all --qa-quick` 一次全量门禁。**过了别再改内容**，改一句就回 Tier 0。
+4. **Tier 3** 交付档 `--stage qa`（VMAF+ASR）+ `seal.py` 冻结材料 + **一轮**独立评审（只读封存目录）。
+
 ## 目录（**卡住/要改这一块时**才读；一行一篇）
 
 > 体积：最重的三篇 `frame-qa`(~14k) / `audio`(~10k) / `delivery-gates`(~9k) 都比整份 SKILL.md 大。
@@ -57,6 +64,7 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 
 | 何时读 | reference |
 |---|---|
+| 剧本写完还没出片 / 解释为什么门禁没抓到 | [precheck.md](references/precheck.md) |
 | 有素材要剪 / 分诊拿不准 / 素材太少或下载失败 | [footage.md](references/footage.md) |
 | 素材+图文混合 / 要不要调色 / 叠加占比 | [hybrid-overlay.md](references/hybrid-overlay.md) |
 | 出提案 / 换方向 / 手改 design 重绑 / 候选怎么选 | [proposal.md](references/proposal.md) |
@@ -116,7 +124,7 @@ PIL 路线音画同步默认可能没在查：给 cue 写 `visual_at`，或 `QA_
 
 **换机/环境**：必需 ffmpeg（libx264/aac/loudnorm）+ numpy/Pillow/edge-tts；可选 cv2、scipy、playwright+Chromium、faster-whisper（G12）、libvmaf（G11）。
 依赖清单只有一份：`pip install -r skills/video-studio/requirements.txt`；ffmpeg 路径可用 `FILMKIT_FFMPEG` 覆盖。
-换机先跑：`cd <SKILL_DIR>/scripts && python selfcheck.py`（**自检 125 条**，不联网）+ `python <REPO>/tools/ci_check.py -v`（**仓库体检 18 项**）。
+换机先跑：`cd <SKILL_DIR>/scripts && python selfcheck.py`（**自检 129 条**，不联网）+ `python <REPO>/tools/ci_check.py -v`（**仓库体检 18 项**）。
 
 ## 插件配置（apply(ctx, config)，可选）
 

@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import inspect
 import json
 import math
 import os
@@ -2635,7 +2636,9 @@ def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode="", asr_skip=F
     if sheet:
         print("   联系表:", sheet, "  <- 必须亲眼看")
     # ---- 帧级深检：单帧闪烁 / 画面空窗 / 音画同步 / 响度曲线 ----
-    deep = _qa_deep(film, work, tl, script, theme=_theme_for(script, work))
+    # 转场边界由设计决定：plan 里有 transition.dur 才生成窗口，拿不到就老行为。
+    deep = _qa_deep(film, work, tl, script, theme=_theme_for(script, work),
+                    transition_windows=_qa_transition_windows(tl, _plan))
     if deep:
         for w in deep.get("warnings") or []:
             print("   [WARN][deep]", w)
@@ -2731,6 +2734,39 @@ def _qa_llm_cost_gate(lg, work, tl, script=None, routing_path="", cache_min=None
     return res
 
 
+def _qa_transition_windows(tl, plan):
+    """设计里的转场窗口 [(t0, t1), ...]；拿不到返回 None（= 不降级，旧行为）。
+
+    为什么窗口在 render.py 算而不是让 qa_frames 自己推：只有这里同时握着
+    "每个场景的起点" 和 "设计里 transition.dur"。qa_frames 只看成片像素，
+    它不知道场景从哪开始；让它去猜时间轴等于在门禁里复制一份时间轴逻辑，
+    两份一旦不同步就是下一条假红/假绿。窗口只覆盖转场本身（start -> start+dur），
+    不额外放宽：放宽会把转场之后真正的单帧闪烁一起吞进"结构"里。
+    """
+    if not isinstance(plan, dict):
+        return None
+    lang = plan.get("language")
+    tr = lang.get("transition") if isinstance(lang, dict) else None
+    if not isinstance(tr, dict):
+        return None
+    try:
+        dur = float(tr.get("dur") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(dur) or dur <= 0.0:
+        return None                     # 硬切（dur=0）没有过渡带，不降级任何候选
+    out = []
+    for s in (tl or {}).get("scenes") or []:
+        try:
+            st0 = float(s.get("start") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(st0):
+            continue
+        out.append((st0, st0 + dur))
+    return out or None
+
+
 def _qa_theme_luma_max(theme):
     """从主题里取空窗阈值（0–1）；取不到/非法返回 None（交给 qa_frames 的默认值）。
 
@@ -2746,7 +2782,7 @@ def _qa_theme_luma_max(theme):
     return v if v > 0 else None
 
 
-def _qa_deep(film, work, tl, script, theme=None):
+def _qa_deep(film, work, tl, script, theme=None, transition_windows=None):
     """调用 qa_frames.py 做帧级/时间轴级深检；没有这个模块就跳过（不阻断）。"""
     qf = _try_module("qa_frames")
     if qf is None:
@@ -2758,12 +2794,24 @@ def _qa_deep(film, work, tl, script, theme=None):
     luma_max = _qa_theme_luma_max(theme)
     if luma_max is not None:
         print("   [deep] 空窗阈值取自主题：luma_max=%.3f" % luma_max)
+    # 旧版 qa_frames 不认 transition_windows：盲传会抛 TypeError，被下面的通用 except
+    # 记成 _failed，G9 就从"降级了 N 条"退化成"深检没执行"——比误报更糟。
+    _tw_kw = {}
+    if transition_windows:
+        try:
+            _params = inspect.signature(qf.report).parameters
+        except (TypeError, ValueError):
+            _params = {}
+        if "transition_windows" in _params:
+            _tw_kw["transition_windows"] = transition_windows
+        else:
+            print("   [deep] qa_frames.py 不认 transition_windows（旧版），转场边界不参与降级")
     try:
         deep = qf.report(film, cues_json=cues_path if os.path.exists(cues_path) else None,
                          expect_duration=float(tl["total"]),
                          out_json=os.path.join(qa_dir, "deep.json"),
                          out_png=os.path.join(qa_dir, "deep.png"),
-                         luma_max=luma_max)
+                         luma_max=luma_max, **_tw_kw)
     except Exception as e:                                  # noqa: BLE001
         # 不能只打印就 return None：G9 的 skipped 文案会把"qa_frames 缺失"与"深检自己炸了"
         # 混成同一句，报告里看不出真实的失败原因（例如 0 帧解码、坏文件）。

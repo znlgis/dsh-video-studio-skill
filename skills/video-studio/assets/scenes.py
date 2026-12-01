@@ -1587,6 +1587,32 @@ def _draw_hero(scene, t, dur, tg, script, frame, plan, th):
 
 # ---------------- 2) statement 金句（居中大字，无卡片） ----------------
 
+# statement 大字最多画几个字。为什么要有这个常量：_draw_statement 里原本是字面量
+# big[:24]，于是「门禁知道上限是 24」只能靠门禁自己再抄一遍 24——两边各写一个数，
+# 改了一边就悄悄错位（qatext 的「框内文字被裁」检测正是要拿它判上限）。
+# 渲染结果仍是 24 字：提取常量不改变任何像素。
+STATEMENT_MAX_CHARS = 24
+
+
+def display_cap(scene):
+    """scene 的大字最多显示几个字；返回 None = 本场景不做字数截断。
+
+    纯函数，只给门禁复用：qatext 用它判断「剧本里的字比画面上能出现的长」。
+    为什么不给 qatext 塞一个「上限 = 24」：statement 是唯一硬截断的构图，其余构图
+    （list/stat/quote…）按行折行、不丢字；把这条规则留在唯一知道它的渲染器旁边，
+    门禁就不会在换构图时误报。
+
+    与 _scene_type() 同一套映射：stat 没有 stats 时会回落到 _draw_statement，那条
+    路径同样会截断；这里按「类型声明的上限」给值，不给 stat 兜底——宁可少报，也不在
+    stat 上按 statement 的 24 字误判（误报会逼人去放宽门禁）。
+    """
+    t = str(scene.get("scene_type") or "").strip()
+    if not t:
+        kind = str(scene.get("kind") or "body")
+        t = {"hook": "hero", "outro": "outro", "quote": "quote",
+             "emphasis": "statement", "calm": "statement"}.get(kind, "list")
+    return STATEMENT_MAX_CHARS if t == "statement" else None
+
 def _draw_statement(scene, t, dur, tg, script, frame, plan, th):
     lang = _lang(plan, th)
     s_bg = _push_scale(th, t, dur)
@@ -1598,7 +1624,7 @@ def _draw_statement(scene, t, dur, tg, script, frame, plan, th):
     gap = _gap(th, lang)
     ph = _phase(scene)
 
-    big = str(scene.get("big") or scene.get("text") or "")[:24]
+    big = str(scene.get("big") or scene.get("text") or "")[:STATEMENT_MAX_CHARS]
     size = int(th["scale"]["display"][0] * 1.10)
     max_w = 1400.0 if var != 1 else 1180.0
     lines = _wrap(big, size, max_w, "bold", th)

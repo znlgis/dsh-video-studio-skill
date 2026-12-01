@@ -2,7 +2,7 @@
 
 > 本文件由 `npm run compat:report`（`tools/compat_report.mjs`）**生成**，不是手写。
 > 生成时间：2026-11-30 12:54:59 UTC（UTC+08:00）
-> 生成器版本：@dsh-gis/dsh-video-studio-skill 3.5.0
+> 生成器版本：@dsh-gis/dsh-video-studio-skill 3.6.0
 > 宿主版本提示：null（diagnose().hostVersionHint；只认 DSH_VERSION 与 DSH_INSTALL_DIR/package.json，探不到就是 null）
 
 判据与证据分离：package.json 的 engines.dsh 是 npm 侧判据，dsh.compatibility 是证据侧；两者不合并。

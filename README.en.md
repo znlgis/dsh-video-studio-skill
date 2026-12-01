@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.5.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.6.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -205,7 +205,7 @@ python tools/ci_check.py -v     # 18 repo-level checks; needs no ffmpeg, fonts o
 
 It does **not** replace `skills/video-studio/scripts/selfcheck.py`, which needs ffmpeg + Chinese
 fonts, actually exercises the encoders, and checks whether the skill can still produce a film
-(**125** assertions).
+(**129** assertions).
 
 ## Changelog & license
 

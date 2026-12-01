@@ -72,6 +72,10 @@ LOCAL_MODULES = {"filmkit", "sfxkit", "scorekit", "webengine", "qa_frames", "ren
                  "stylekit", "voicekit", "scenes", "scenes_demo",
                  # 门禁账本 / 交付报告 / 签核、阶段新鲜度守卫、film.json 契约校验器
                  "gates", "stagewatch", "filmcheck",
+                 # Tier 0 静态预检（复用 filmcheck 的契约判定）、交付前材料冻结
+                 "precheck", "seal",
+                 # 低 token 编排器（selfcheck #129 直接调它的透传白名单）
+                 "make",
                  # 渲染前资源闸门、全片 VMAF/SSIM 门禁、ASR 回读门禁
                  "preflight", "qavmaf", "qaasr",
                  # 场景语法（内容 -> 构图选型）。纯标准库，可被 scenes.py 反向 import
@@ -891,6 +895,20 @@ def t_film_contract():
     assert not report.get("skipped"), (
         "filmcheck 判定夹具不是 film.json（skipped=true）：夹具变成了别的产物形态，"
         "第 12 项等于空转。夹具必须含 title + lines（契约见 schemas/film.schema.json）")
+    # ---- 新增：内容级硬判据必须有回归（否则规则被删了测试也不会红） ----
+    # 2026-12-01 的真实事故：29 段 statement 的 text 超 24 字被绘制器 [:24] 截尾，
+    # 成片缺字而 filmcheck 0 error、G13 报「0 处压盖」——规则不存在时契约全绿。
+    # 这里钉住三件事：容量常量同源读取、三类判据的 code 还在、precheck 复用同一份契约。
+    fsrc = checker.read_text(encoding="utf-8")
+    for need in ("def _statement_cap(", "STATEMENT_MAX_CHARS",
+                 "statement_too_long", "scene_payload_missing", "dup_big_sub"):
+        assert need in fsrc, (
+            "filmcheck.py 缺 %r：内容级硬判据被删了（本次事故的 29 段截断会重新静默通过）" % need)
+    assert "import filmcheck as FC" in (scripts / "precheck.py").read_text(encoding="utf-8"), \
+        "precheck.py 必须复用 filmcheck 的契约判定（不许出现第二套规则实现）"
+    psrc = (scripts / "precheck.py").read_text(encoding="utf-8")
+    for need in ("dark_wipe", "type_run", "design_absent"):
+        assert need in psrc, "precheck.py 缺 %r（Tier 0 静态预检少一项就是少拦一类缺陷）" % need
     return ("夹具 film.json 通过契约校验（schema %d 字节，skipped=false）"
             % len(schema.read_text(encoding="utf-8")))
 

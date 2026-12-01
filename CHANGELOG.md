@@ -1,3 +1,81 @@
+## 3.6.0 — Tier 0 静态预检 / 内容级硬判据 / 流程陷阱收口
+
+> 这一版来自一次 4 小时 10 分做出 8 分 48 秒成片的真实会话复盘。片子合格，但**返工占了大半时间**：
+> 5 次全量 QA、7 次全片重渲、3 轮独立评审、2 遍五道签核。原因是四类「内容级」缺陷全部**出片后才发现**，
+> 而每次发现都意味着「改文案 → 重渲 → 重跑 QA（8–10 分钟）」。
+>
+> 本版把「发现成本」从分钟级压到秒级，并且**没有放宽任何一条门禁阈值**：
+> G9 闪烁阈值、G13 相交判据、G11/G12 通过线全部原样；新增的是「结构上可解释的降级依据」
+> 与「写剧本阶段就能拦下的硬判据」。selfcheck 125 → 129 条，仓库体检 18 项全绿，金帧像素不变。
+
+### 新增 · scripts/precheck.py：Tier 0 静态预检（0 帧）
+
+- `precheck.py film.json --design work/design.json`：秒级、不依赖 ffmpeg/PIL/numpy，一条命令跑完出片前能查的全部。
+- **复用 filmcheck 的契约判定**（`import filmcheck as FC`，不写第二套规则），再叠三项设计/脚本风险：
+  深色主题 + `wipe` 转场（擦边帧会被 G9 判单帧闪烁，实测 4 处误报）、`dip` 时长 < 0.2 s、
+  同 `type` 连续 > 3 段（版式同质化，只有独立评审看得出）。
+- 没有 `design.json` 时输出 `design_absent` 明说「转场/字幕/暗底三项没查」——`skipped ≠ 通过` 在 T0 也成立。
+- 新增 `references/precheck.md`；SKILL.md 加「自检纪律（Tier 0–3）」小节（4 行，常驻 4096 / 4200 token）。
+
+### 新增 · filmcheck 三条内容级判据（此前这些缺陷契约全绿）
+
+- **`statement_too_long`（error）**：`type=statement` 的显示文本超过容量就报错。事故：29 段 statement 的 `text`
+  超过 24 字，`_draw_statement` 的 `[:24]` 静默截尾，成片末尾缺字；G13 只查「框相交/越界」，
+  **查不到框内被裁**，于是契约 0 error、门禁 0 处压盖。
+- **`scene_payload_missing`（error）**：显式声明 `stat/chart/compare/process/quote` 却缺
+  `stats/series/sides/steps/quote`——绘制器静默退回大字构图。
+- **`dup_big_sub`（warn）**：`big` 与 `sub` 相同，绘制器会跳过中部大字、只在底部字幕带画一次；
+  不是错成片，但要解释「为什么大字没出现」。
+- 容量**单一真源**：`assets/scenes.py` 的 `STATEMENT_MAX_CHARS = 24` + 纯函数 `display_cap(scene)`；
+  filmcheck 用正则从源码读（不 import：那边依赖 PIL），读不到退回 24 并 warn 明说容量是猜的。
+
+### 新增 · qatext 框内裁切检测（G13 补盲区）
+
+- `scan()` 对可判容量的场景检查「想画多少字 vs 实际画多少字」，超限记 **error** → G13 fail。
+- 旧版 `scenes.py` 没有 `display_cap` 时记 `skipped` 并写明「没查」，不冒充 0 处压盖。
+
+### 改进 · G9 转场边界降级（不放宽阈值）
+
+- `qa_frames.report(transition_windows=...)`：落在转场窗口内、且 `not expected`、`not at_shot_cut`、
+  `agree ≥ 0.60` 的闪烁候选降级为 warning，条数记进 `flicker_transition`，文案点名
+  「转场边界（t=…，场景起点…s，dur=…s），非单帧闪烁」。
+- `render.py` 的 `st_qa` 从设计计划读 `transition.dur` 生成窗口；用 `inspect.signature` 探测旧版 `qa_frames`，不认就不传。
+- `FLICKER_THRESH / FLICKER_AGREE_MIN / FLICKER_RETURN_RATIO` 一字未改（6.0 / 0.60 / 1.6）。
+
+### 改进 · designkit：深色主题不再采到 `wipe`
+
+- `DARK_BG_LUMA = 0.18`：候选阶段把 `wipe` 从深色主题的转场池剔除（生成处排除，不是校验处报错）；
+  存量「暗底 + wipe」只 `warn` 不 error——老工程不能被打死。
+
+### 改进 · 流程陷阱收口
+
+- **`make.py` 参数透传**：`auto` / `verify` 新增 `--render-arg`（可重复）、`--jobs`、`--qa-quick`；
+  白名单在 argparse **之前**手工摘取（否则 `--render-arg --bogus` 会被报成「expected one argument」，
+  白名单提示永远到不了用户眼前）；`--script/--work/--out/--stage/--layout/--batch/--preview` 明确拒绝。
+- **`propose.py` 不再静默毁掉手改设计**：`--confirm --force-design` 且现有指纹与候选不同时，先备份
+  `work/design.overridden-<时间戳>.json` 并打印路径（本版之前实测把 dip 0.6 打回 wipe 0.2，白跑一轮重渲）；
+  `--adopt` 成功后打印 `scriptHash=… designHash=…` 供核对。
+- **新增 `seal.py`**：交付前把 `film.mp4 / QC-REPORT.md / work/review/ / film.json / FACTS.md / design.json / gates.json`
+  冻结进 `--dest` 并写 `MANIFEST.json`（sha256 + size + mtime + contentHash + runId），`--verify` 复验。
+  事故：评审期间 `QC-REPORT.md` 被重写，评审者读到不同版本，一整轮结论作废。
+
+### 自检与体检
+
+- selfcheck **125 → 129 条**：126 三条内容级硬判据（含合法剧本不误报的反证）、127 precheck 三态、
+  128 容量单一真源、129 make 透传白名单（Windows 路径不被 shlex 吞）与 seal 冻结复验/篡改检测。
+  全量：**PASS 129 / FAIL 0 / SKIP 0**。
+- `ci_check` 第 12 项新增反向断言：filmcheck 必须保留 `_statement_cap` 与三个判据 code，precheck 必须复用 filmcheck
+  且保留 `dark_wipe` / `type_run` / `design_absent`——规则被删了测试会红。仓库体检 **PASS 18 / FAIL 0**，ruff 全绿。
+- `golden_frames.py --check` 三帧像素一致（`scenes_sha1` 变了但画面逐像素不变）。
+
+### 兼容性
+
+- 旧 `film.json` 不会因新判据变红：`statement_too_long` 只查**显式** `type=statement`，`scene_payload_missing` 只查显式声明，
+  `dup_big_sub` 只是 warn。仓库夹具仍是 0 error（2 条 `dup_big_sub` warn，属有意演示）。
+- `qa_frames.report` 新参数有默认值；`render.py` 对旧版 `qa_frames` 自动退化为不传窗口。
+- 深色主题**新采样**不再出 `wipe`，同 seed 的部分设计转场会变（仍 ≥4 种）；存量 design.json 不受影响。
+
+
 ## 3.5.0 — 能力档位路由 / 缓存感知上下文 / G16 成本门禁
 
 > 这一版把「适配 DeepSeek V4.1 Flash」落成三件可验证的事，而不是把模型名换成 flash：

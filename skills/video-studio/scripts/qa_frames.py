@@ -1071,6 +1071,31 @@ def _static_segments(drift, fps, blacks=None) -> list[tuple[float, float]]:
     return out
 
 
+def _in_transition_window(t, windows):
+    """t 落在哪个转场窗口里 -> (t0, t1)；不在任何窗口返回 None。
+
+    纯函数、容错到底：windows 可能是 None/空/脏数据（调用方从设计里算出来的，
+    设计文件可以被手改）。脏项跳过而不是抛异常——这条路在 report() 的主干上，
+    一条坏窗口不该让整份帧级深检 fail。
+    """
+    if not windows:
+        return None
+    try:
+        tv = float(t)
+    except (TypeError, ValueError):
+        return None
+    for w in windows:
+        try:
+            t0, t1 = float(w[0]), float(w[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if t1 < t0:
+            t0, t1 = t1, t0
+        if t0 - 1e-9 <= tv <= t1 + 1e-9:
+            return (t0, t1)
+    return None
+
+
 def _static_warnings(drift, fps, blacks=None) -> list[str]:
     """画面长时间"完全没有运动"（卡帧 / 忘了加动画）-> 中文警告文本。
 
@@ -1101,7 +1126,8 @@ def _write_json(rep, out_json):
 
 
 def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
-           out_json=None, out_png=None, require_sync=None, luma_max=None) -> dict:
+           out_json=None, out_png=None, require_sync=None, luma_max=None,
+           transition_windows=None) -> dict:
     """对成片做帧级深检，返回 CONTRACT §4.5 结构的 dict（并可选写 JSON / PNG）。
 
     一次流式解码同时得到：亮度曲线、单帧闪烁、画面空窗、静止段；音频轨另解一次得到响度曲线。
@@ -1111,6 +1137,14 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
     shots_json：镜头切点列表（秒）。素材线是硬切剪辑，切点前后两帧结构不同，
       二阶差分必然产生孤立尖峰。传了它，切点 ±SHOT_WIN 内的候选降级为 warning
       并单独记录条数（报告字段 flicker_shot_cut），既不误报也不隐藏。
+
+    transition_windows：转场窗口 [(t0, t1), ...]（秒）。设计里的 dip/wipe 是**场景切换**
+      的过渡，成片上表现为跨若干帧的整体亮度推拉，帧级差分同样给出孤立尖峰——但它是
+      结构不是缺陷。落在窗口内、且符号一致度达标（agree >= FLICKER_AGREE_MIN）的候选
+      降级为 warning，条数写进报告字段 flicker_transition。窗口由调用方按 transition.dur
+      算（render.py 知道场景起点），本模块不猜时间轴。
+      注意：这条只**加分档依据**，不动 FLICKER_THRESH / FLICKER_AGREE_MIN /
+      FLICKER_RETURN_RATIO —— 放宽阈值会让真实单帧闪烁一起漏掉。
 
     require_sync：把"音画同步门禁没能执行"从 warning 升级为 error。
       默认 None = 读环境变量 QA_REQUIRE_SYNC（1/true/yes/on 时开启），便于不改进 render.py
@@ -1163,10 +1197,16 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
     for fl in flicker:
         fl["at_shot_cut"] = (not fl.get("expected")) and any(
             abs(fl["t"] - st) <= SHOT_WIN for st in _shots)
+    # 转场窗口同口径：这里只标“落在哪个窗口”，降级判定留给下面的分档循环，
+    # 报告里 fl 仍带着原始数值，人工复核能看到它其实在窗口边缘。
+    for fl in flicker:
+        fl["at_transition"] = (not fl.get("expected")) and (
+            _in_transition_window(fl["t"], transition_windows) is not None)
 
     errors = []
     textured = []
     cut_downgraded = []
+    trans_downgraded = []
     for fl in flicker:
         if fl.get("expected"):
             continue
@@ -1187,7 +1227,22 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
             textured.append(msg + ("，符号一致度 %.2f < %.2f → 判为纹理/动画扰动"
                                    % (float(fl["agree"]), FLICKER_AGREE_MIN)))
             continue
+        # 转场边界：整块像素同向变化（agree 高）但它是设计好的过渡，不是单帧闪。
+        # 放在 agree 门槛之后：符号有增有减的候选早已按“纹理”降级，这里只接“看起来
+        # 像闪、但时间点正好落在转场窗口里”的那些；agree 取不到（None）时宁可报 error。
+        _win = _in_transition_window(fl["t"], transition_windows)
+        if _win is not None:
+            trans_downgraded.append(msg + ("，转场边界（t=%.3fs，场景起点 %.2fs，"
+                                           "dur=%.2fs），非单帧闪烁"
+                                           % (fl["t"], _win[0], _win[1] - _win[0])))
+            continue
         errors.append("单帧闪烁 " + msg)
+    if trans_downgraded:
+        warnings.append("已按转场边界降级 %d 条孤立尖峰（设计里的 dip/wipe 过渡，"
+                        "非单帧闪烁）：%s"
+                        % (len(trans_downgraded),
+                           "；".join(trans_downgraded[:3])
+                           + ("…" if len(trans_downgraded) > 3 else "")))
     if cut_downgraded:
         warnings.append("已按镜头切点降级 %d 条孤立尖峰（--shots 声明的剪辑结构，非缺陷）：%s"
                         % (len(cut_downgraded), "；".join(cut_downgraded[:3])
@@ -1254,6 +1309,8 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
     warnings.extend(_static_warnings(drift, fps, blacks=blacks))
 
     rep = {"flicker": flicker, "flicker_shot_cut": cut_downgraded,
+           # 条数（不是列表）：报告读者只需要知道"转场降级了几条"，逐条明细在 warnings。
+           "flicker_transition": len(trans_downgraded),
            "black_windows": blacks, "luma": luma, "loudness": loud,
            "sync": sync, "errors": errors, "warnings": warnings,
            # sync_info：同步门禁到底查了多少（render.py:1172 一直在读 deep["sync_info"]["judged"]，

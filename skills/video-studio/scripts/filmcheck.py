@@ -67,6 +67,26 @@ SCENE_TYPES = ("hero", "statement", "list", "stat", "compare", "process",
 # 与 assets/scenes.py 的 _DRAWERS 键对齐，改一边必须改另一边。
 # （grammar.SCENE_TYPES 是同一组 10 个值，但那份顺序用于"平手取位"；这里只做成员校验，
 #  本元组的顺序只影响报错信息里的枚举列举，不影响判定。三处不要再各写一份新名单。）
+# statement 构图的大字容量：**单一真源在 assets/scenes.py**（_draw_statement 用 [:N] 硬截断）。
+# 这里从源码读那个常量，不在两边各写一份 —— 事故（2026-12-01）：29 段 statement 的 text
+# 超过 24 字被静默截尾，成片末尾缺字，而契约与门禁全绿。读不到（拷出来只带 filmcheck 时）
+# 退回 24 并在报告里记一条 warn，明说容量是猜的，别冒充查过。
+STATEMENT_MAX_CHARS = 24
+
+
+def _statement_cap():
+    """从 assets/scenes.py 源码读 STATEMENT_MAX_CHARS（不 import：那边依赖 PIL）。"""
+    src_path = HERE.parent / "assets" / "scenes.py"
+    try:
+        body = src_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return STATEMENT_MAX_CHARS, False
+    m = re.search(r"^STATEMENT_MAX_CHARS\s*=\s*(\d+)", body, re.M)
+    if not m:
+        return STATEMENT_MAX_CHARS, False
+    return int(m.group(1)), True
+
+
 PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast",
            "medium", "slow", "slower", "veryslow")
 MUSIC_MODES = ("score", "bed", "file", "off")
@@ -751,6 +771,45 @@ def check_cross(script, script_path, rep, ctx):
                     rep.warn("lines[%d].sides.%s.items" % (i, side),
                              "sides.%s 有 %d 条，但左右对比构图每侧只画前 3 条"
                              % (side, len(its)), "scene_capacity")
+
+    # ---- 构图容量 / 同句两现 / 原料缺失：渲染器会静默截断或静默退化 ----
+    # 这三类都是“跑得通、契约全绿、成片是错的”，而 qatext 只查框相交/越界，查不到“框内被裁”。
+    # 事故（2026-12-01 真实会话）：29 段 statement 的 text 超 24 字被 [:24] 截尾，观众看到断句；
+    # 另有 27 段 big 与 sub 同句，画面中部大字与底部字幕重复。前者的根因是绘制器容量，
+    # 后者的根因是两条字幕来源共用一个字段 —— 都要在写剧本时拦住，而不是出片后靠评审发现。
+    _cap, _cap_known = _statement_cap()
+    if not _cap_known:
+        rep.warn("$", "读不到 assets/scenes.py 的 STATEMENT_MAX_CHARS：statement 容量按档案值 %d 判，"
+                       "可能存在漂移" % STATEMENT_MAX_CHARS, "statement_cap_unknown")
+    for i, ln in enumerate(lines):
+        tname = str(ln.get("type") or "").strip()
+        # 只有显式声明才判：没写 type 的段由 grammar.py 现场打分，这里再猜一遍等于第二套真源。
+        if tname == "statement":
+            disp = str(ln.get("big") or ln.get("text") or "")
+            if len(disp) > _cap:
+                rep.err("lines[%d]" % i,
+                        "type=statement 的大字上限 %d 字（scenes.py 的 _draw_statement 会硬截断，"
+                        "成片末尾会缺字），当前 %d 字：%r。补一个 ≤%d 字的 big，"
+                        "或改用 list/chart 等能自动折行的构图"
+                        % (_cap, len(disp), disp[:20], _cap), "statement_too_long")
+        # big 与 sub 完全相同：绘制器会跳过中部大字、只在底部字幕带画一次（不是缺陷，
+        # 但作者以为有大字）。用 warn：它不产生错成片，只解释“为什么大字没出现”。
+        b_, s_ = ln.get("big"), ln.get("sub")
+        if isinstance(b_, str) and isinstance(s_, str) and b_.strip() and b_.strip() == s_.strip():
+            rep.warn("lines[%d]" % i,
+                     "big 与 sub 完全相同（%r）：绘制器会跳过中部大字、只在底部字幕带画一次。"
+                     "要两块都显示就给 big 换一句" % b_.strip()[:20], "dup_big_sub")
+        # 显式声明了需要原料的构图却缺原料：绘制器静默退回大字/封面，构图不是作者要的。
+        _need = {"stat": "stats", "chart": "series", "compare": "sides",
+                 "process": "steps", "quote": "quote"}
+        if tname in _need:
+            _fld = _need[tname]
+            _v = ln.get(_fld)
+            _has = (len(_v) if isinstance(_v, list) else bool(_v)) if _v is not None else 0
+            if not _has:
+                rep.err("lines[%d]" % i,
+                        "type=%s 需要 %s 字段，但这行没有（或为空）。绘制器会静默退回大字构图，"
+                        "你不会得到 %s 构图" % (tname, _fld, tname), "scene_payload_missing")
 
     # ---- video 块：只支持 16:9 横屏 + 下采样输出 ----
     # **不要在这里重写一遍规则**：允许列表 / 宽高比 / 上采样拒绝的权威实现在

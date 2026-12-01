@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.5.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.6.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -122,10 +122,29 @@ python <SKILL_DIR>/scripts/make.py report
 卡住时先跑 `python <SKILL_DIR>/scripts/make.py next`（只读）：它按产物判断现在到哪一步、只该跑哪条命令。
 `next` / `fix` / `report` 都不写盘；`auto` 失败只贴日志尾巴（全量在 `work/logs/`）。
 
+**出片前先跑 Tier 0 静态预检**（0 帧、秒级，拦「statement 超容量被截 / 构图原料缺失 / 深色 wipe / 同 type 连坐」）：
+
+```bash
+python <SKILL_DIR>/scripts/precheck.py film.json --design work/design.json
+```
+
+**要调 render.py 的参数时**（`--jobs` / `--render-arg`，参数先过白名单，拼错直接报错）：
+
+```bash
+python <SKILL_DIR>/scripts/make.py auto --candidate A --jobs 4 --render-arg=--resume
+```
+
+**交付前冻结评审材料**（评审期间 QC 报告被重写会让结论作废）：
+
+```bash
+python <SKILL_DIR>/scripts/seal.py --work work --out out --dest work/sealed
+python <SKILL_DIR>/scripts/seal.py --work work --out out --dest work/sealed --verify
+```
+
 <details><summary>等价的分步命令（要细调某个阶段时用）</summary>
 
 ```bash
-# 环境自检（可选，125 条断言，不联网）
+# 环境自检（可选，129 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
 # 问诊 8 题（一次问完）+ 出方案 + 确认
 python <SKILL_DIR>/scripts/intake.py --work work --questions --json --topic "AI 大模型的三年"
@@ -199,6 +218,7 @@ skills/video-studio/
                              footage · hybrid-overlay · audio · audio-variation · sfx-design
                              web-engine · frame-qa · quality-gates · delivery-gates · word-timeline · change-impact
                              portrait-and-motion · machine-facts · pitfalls · script-index
+                             precheck（Tier 0 静态预检：出片前拦截断/重复/暗底 wipe）
                              aesthetic-rules（判例式审美准则）· final-review（独立终检回执）
                              beat-sync（节拍网格 / beat 锚点 / 动效预设 / 参考片逆向）
                              shot-cards（10 张镜头配方卡）· export-handoff（剪辑清单 / 剪映草稿 / 素材授权）
@@ -220,7 +240,9 @@ skills/video-studio/
   scripts/make.py            一条命令推进整条产线（next/new/auto/verify/fix/report；低 token 编排器，转发给 intake/propose/render）
   scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
   scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
-  scripts/selfcheck.py       回归自检（125 条针对真实缺陷的断言）
+  scripts/selfcheck.py       回归自检（129 条针对真实缺陷的断言）
+  scripts/precheck.py        Tier 0 静态预检（0 帧）：复用 filmcheck 契约 + 转场/版式/大字风险项（深色 wipe、同 type 连坐）
+  scripts/seal.py            交付前冻结评审材料（film/QC/review/剧本/设计/gates -> MANIFEST.json，--verify 复验）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
   scripts/reviewpacket.py    独立终检评审包拼装（检查清单七组 / packet.json / PACKET.md，不抽帧不写盘）
 scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 输出格式 / 15 分钟时限）
@@ -405,7 +427,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**125 条**断言）。
+查的是"技能本身还能不能出片"（**129 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 

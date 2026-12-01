@@ -5140,6 +5140,181 @@ def t_llm_prefix_stability():
         p1["tokens"], len(contracts), bud["resident"]["total"], len(bud["references"]))
 
 
+def t_filmcheck_scene_rules():
+    """126 剧本内容级硬规则：statement 截断 / 原料缺失 / big==sub 提示。
+
+    事故（2026-12-01 真实会话）：29 段 statement 的 text 超过 24 字，被 scenes.py 的
+    _draw_statement 用 [:24] 静默截尾，成片末尾缺字；而 filmcheck 0 error、G13 报
+    「549 个文字框 0 处压盖」——因为 G13 只查框相交/越界，不查框内被裁。这类缺陷最后
+    是靠独立评审发现的，代价是「改文案 → 全量重渲 → 全量 QA」两轮。
+
+    本用例钉三件事：
+      ① statement 超容量必须 error（不是 warn：它会真的让成片缺字）；
+      ② 声明 stat/chart/compare/process/quote 却缺原料必须 error（绘制器会静默退化）；
+      ③ big==sub 只 warn（绘制器会跳过中部大字，不是错成片，但要解释）。
+    """
+    from pathlib import Path
+    import filmcheck as FC
+    cap, known = FC._statement_cap()
+    assert known, "读不到 assets/scenes.py 的 STATEMENT_MAX_CHARS（容量必须有单一真源）"
+    long_text = "这是一句超过二十四个字的长旁白用来验证截断规则真的会报错"
+    assert len(long_text) > cap
+    script = {
+        "title": "规则用例", "lines": [
+            {"id": "l01", "text": long_text, "type": "statement"},
+            {"id": "l02", "text": "短句", "type": "stat"},
+            {"id": "l03", "text": "短句", "type": "compare", "sides": {"left": {"head": "A"}, "right": {"head": "B"}}},
+            {"id": "l04", "text": "短句", "big": "同句", "sub": "同句"},
+        ]}
+    rep = FC.Report()
+    FC._check(script, FC.SCRIPT_SPEC, "$", rep, {"timeline": None})
+    FC.check_cross(script, Path("film.json"), rep, {"timeline": None})
+    codes = [e["code"] for e in rep.errors]
+    assert "statement_too_long" in codes, "statement 超 %d 字必须 error，实际 codes=%r" % (cap, codes)
+    assert "scene_payload_missing" in codes, "声明 stat 却无 stats[] 必须 error（绘制器会静默退化）"
+    assert "dup_big_sub" in [w["code"] for w in rep.warnings], "big==sub 必须有一条 warn 解释"
+    # 反证：合法剧本不许误报（把长句改短、补上 stats）
+    ok = {"title": "合法", "lines": [
+        {"id": "l01", "text": "短句", "type": "statement", "big": "短"},
+        {"id": "l02", "text": "短句", "type": "stat", "stats": [{"value": 1, "label": "x"}]}]}
+    rep2 = FC.Report()
+    FC._check(ok, FC.SCRIPT_SPEC, "$", rep2, {"timeline": None})
+    FC.check_cross(ok, Path("film.json"), rep2, {"timeline": None})
+    assert not rep2.errors, "合法剧本被误报：%r" % [e["code"] for e in rep2.errors]
+    return "容量 %d 字同源读取 / 3 类判据命中且合法剧本不误报" % cap
+
+def t_precheck_tier0():
+    """127 precheck.py（Tier 0 静态预检）能拦、能放、缺 design 时如实说没查。
+
+    为什么要 T0：本次 4 类内容级缺陷全部是出片后才发现，每次修复 = 全量重渲 + 全量 QA
+    （8–10 分钟）。T0 不渲染，秒级给出同一批结论，把「发现成本」从分钟级压到秒级。
+    本用例同时钉住「没查 ≠ 通过」：没有 design.json 时必须有一条 warn 明说转场三项没查。
+    """
+    import contextlib
+    import io
+    import precheck as PC
+    work = tempfile.mkdtemp(prefix="vs-precheck-")
+    film = os.path.join(work, "film.json")
+    # ① 深色主题 + wipe：必须 warn（本次 4 处 G9 误报的根因）
+    script = {"title": "t", "engine": "pil", "lines": [
+        {"id": "l01", "kind": "hook", "text": "开场一句话", "type": "statement", "big": "开场"},
+        {"id": "l02", "kind": "body", "text": "正文一句话"}]}
+    with open(film, "w", encoding="utf-8") as fh:
+        json.dump(script, fh, ensure_ascii=False)
+    dark = {"visual": {"palette": {"bg": [9, 10, 9]},
+                       "transition": {"kind": "wipe", "dur": 0.2},
+                       "subtitle": {"size": 56}}}
+    des = os.path.join(work, "design.json")
+    with open(des, "w", encoding="utf-8") as fh:
+        json.dump(dark, fh, ensure_ascii=False)
+    rc = PC.main([film, "--design", des, "--json"])
+    assert rc == 0, "只有 warn 时 precheck 不该退非 0（退出码 %d）" % rc
+    # ② 同 type 连坐超过阈值：warn
+    run = {"title": "t", "lines": [{"id": "l%02d" % i, "kind": "body", "text": "句", "type": "statement",
+                                    "big": "短"} for i in range(1, 6)]}
+    with open(film, "w", encoding="utf-8") as fh:
+        json.dump(run, fh, ensure_ascii=False)
+    assert PC.main([film, "--design", des, "--json"]) == 0
+    # ③ statement 超容量：必须退 1（filmcheck 的 error 透传上来）
+    bad = {"title": "t", "lines": [{"id": "l01", "kind": "body", "type": "statement",
+                                    "text": "这是一句明显超过二十四个字的长旁白，用来验证预检会把它拦下"}]}
+    with open(film, "w", encoding="utf-8") as fh:
+        json.dump(bad, fh, ensure_ascii=False)
+    assert PC.main([film, "--design", des, "--json"]) == 1, "statement 超容量必须退 1"
+    # ④ 没有 design：必须明说"转场三项没查"，不能静默当作已查
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        PC.main([film, "--json"])
+    payload = json.loads(buf.getvalue())
+    assert any(w["code"] == "design_absent" for w in payload["warnings"]), \
+        "没有 design.json 时必须记 design_absent（没查 != 通过）"
+    return "深色 wipe 提示 / 超容量退 1 / 无 design 如实记未查"
+
+def t_statement_cap_single_source():
+    """128 statement 容量只有一份真源（scenes.py），filmcheck 与 precheck 都从它读。
+
+    为什么钉死：容量以前是 _draw_statement 里的字面量 [:24]，filmcheck 不知道也不查，
+    于是 29 段被截断的剧本契约全绿。现在真正的常量在 scenes.py，filmcheck 源码读取
+    （不 import：那边要 PIL），任何一方改常量另一方会自动跟上——本用例就是那条绳子。
+    """
+    from pathlib import Path
+    import filmcheck as FC
+    scen = (Path(__file__).resolve().parent.parent / "assets" / "scenes.py").read_text(encoding="utf-8")
+    assert "STATEMENT_MAX_CHARS = " in scen, "assets/scenes.py 必须定义 STATEMENT_MAX_CHARS"
+    assert "def display_cap(" in scen, "assets/scenes.py 必须暴露 display_cap(scene)（qatext 用）"
+    cap, known = FC._statement_cap()
+    assert known, "filmcheck._statement_cap() 读不到 scenes.py 的常量（单一真源断了）"
+    import re as _re
+    m = _re.search(r"^STATEMENT_MAX_CHARS\s*=\s*(\d+)", scen, _re.M)
+    assert m and int(m.group(1)) == cap, "filmcheck 读到的容量与 scenes.py 不一致"
+    return "容量 %d 同源（scenes.py ↔ filmcheck ↔ precheck）" % cap
+
+def t_make_passthrough_and_seal():
+    """129 make.py 透传白名单 + seal.py 冻结复验（跨平台正确性）。
+
+    事故（2026-12-01 会话）：想给 render.py 加 --jobs 4 却只能退回直调 render.py——make 不转发参数。
+    本版加了透传，但"转发"这件事有两个静默坑，用例把它们钉死：
+      ① Windows 上反斜杠是路径分隔符，posix 模式的 shlex.split 会把路径里的反斜杠当转义符吞掉，
+         于是 --llm-routing 这类带路径的透传会**静默传到别的地方**（实测）；
+      ② 白名单外的参数必须在 make 层就报错并列允许列表，不能丢给 render 的 argparse 用法串。
+    seal 侧钉住"冻结后真的能复验、改一个字节就必须报差异"——否则评审包冻结就是个摆设。
+    """
+    import make as MK
+    import seal as SL
+    # ① 带路径的透传不许被吞。跨平台断言只认**正斜杠**路径（两边 shlex 语义一致）；
+    #    反斜杠是平台相关的：POSIX 上它本来就是转义符（标准 shell 语义），
+    #    Windows 上它是路径分隔符、必须原样保留 —— 后者是本版修的那个真 bug，按平台断言。
+    got = MK._expand_render_args(["--llm-routing C:/proj/route.json"])
+    assert got == ["--llm-routing", "C:/proj/route.json"], "正斜杠路径被切坏了：%r" % (got,)
+    if os.name == "nt":
+        win = MK._expand_render_args([r'--llm-routing C:\proj\route.json'])
+        assert win == ['--llm-routing', r'C:\proj\route.json'], \
+            "Windows 上反斜杠路径被 shlex 吞了（会静默把参数传到别处）：%r" % (win,)
+    # ② 合法组合照常展开
+    assert MK._expand_render_args(["--stills 3.2,5.1 --vmaf sample"]) == [
+        "--stills", "3.2,5.1", "--vmaf", "sample"]
+    # ③ 白名单外 / 编排参数必须拒
+    for bad in ("--bogus", "--script other.json", "--stage qa"):
+        try:
+            MK._expand_render_args([bad])
+        except SystemExit as e:
+            assert "render.py" in str(e) or "make 自己决定" in str(e), "拒绝信息不像人话：%s" % e
+        else:
+            raise AssertionError("非法透传 %r 没有被拒（会静默传到 render）" % bad)
+    # ④ seal：封装 -> 逐字节复验通过 -> 改一个字节必须报差异
+    root = tempfile.mkdtemp(prefix="vs-seal-")
+    out = os.path.join(root, "out")
+    work = os.path.join(root, "work")
+    os.makedirs(out)
+    os.makedirs(work)
+    with open(os.path.join(out, "film.mp4"), "wb") as fh:
+        fh.write(b"MP4" * 100)
+    with open(os.path.join(out, "QC-REPORT.md"), "w", encoding="utf-8") as fh:
+        fh.write("# qc\n")
+    os.makedirs(os.path.join(work, "review"))
+    with open(os.path.join(work, "review", "PACKET.md"), "w", encoding="utf-8") as fh:
+        fh.write("packet\n")
+    # film.json 从 cwd 拷（seal 的口径），design/gates 在 work/ 下
+    with open(os.path.join(root, "film.json"), "w", encoding="utf-8") as fh:
+        fh.write("{}")
+    for name in ("design.json", "gates.json"):
+        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+    dest = os.path.join(root, "sealed")
+    cwd = os.getcwd()
+    os.chdir(root)
+    try:
+        assert SL.main(["--work", "work", "--out", "out", "--dest", "sealed"]) == 0, "seal 封装失败"
+        assert SL.main(["--work", "work", "--out", "out", "--dest", "sealed", "--verify"]) == 0, \
+            "刚封装完就必须能复验通过"
+        with open(os.path.join(dest, "QC-REPORT.md"), "a", encoding="utf-8") as fh:
+            fh.write("tampered\n")
+        assert SL.main(["--work", "work", "--out", "out", "--dest", "sealed", "--verify"]) == 1, \
+            "被改过的快照必须报差异（否则冻结形同虚设）"
+    finally:
+        os.chdir(cwd)
+    return "透传白名单 + 路径不吞 + seal 复验/篡改检测"
+
 CASES = [
 
     ("1  TTS 缓存校验文本", t_cache_key),
@@ -5267,6 +5442,10 @@ CASES = [
     ("123 G16 进 QC 报告必须给修复建议", t_cost_report_fixes),
     ("124 稳定前缀逐字节一致 + 阶段契约齐全", t_llm_prefix_stability),
     ("125 make.py 编排判定（next 指对路 / 失败摘要不吞错）", t_make_state_machine),
+    ("126 剧本内容级硬规则（statement 截断 / 原料缺失 / big==sub）", t_filmcheck_scene_rules),
+    ("127 precheck.py Tier 0 静态预检（拦错 / 放行 / 没查如实说）", t_precheck_tier0),
+    ("128 statement 容量单一真源（scenes ↔ filmcheck ↔ precheck）", t_statement_cap_single_source),
+    ("129 make.py 透传白名单（路径不被吞）与 seal.py 冻结复验", t_make_passthrough_and_seal),
 ]
 
 

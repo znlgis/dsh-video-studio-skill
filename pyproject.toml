@@ -39,5 +39,5 @@ ignore = [
 # testpaths 指向不存在的 tests/，pytest 只能报 warning 然后收集 0 个用例）。
 # 本仓库的立场是"配置存在却不执行，比没有配置更糟"——它让人以为已经查过了。
 # 于是删掉：静态检查由 ruff 真跑（CI lint step + 本地 python -m ruff check .），
-# 回归由 scripts/selfcheck.py（125 条）与 tools/ci_check.py（18 项）真跑，
+# 回归由 scripts/selfcheck.py（129 条）与 tools/ci_check.py（18 项）真跑，
 # 两者都在 .github/workflows/ci.yml 里有明确 job。要重新引入类型检查，先做到"有 job 执行它"。

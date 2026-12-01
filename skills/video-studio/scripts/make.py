@@ -37,11 +37,113 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# --render-arg 的白名单：只放 render.py 的 argparse 真正认识的选项名。
+# 改 render.py 参数要同步这里——make 是"转发器"，它得能当场说清"render 不认识这个参数、
+# 它认识的有哪些"，而不是把拼错的参数丢过去让用户对着一段 argparse usage 猜错在哪。
+RENDER_ARG_ALLOW = frozenset((
+    "--scenes", "--strict-scenes", "--engine", "--jobs", "--plate", "--no-subs",
+    "--resume", "--frame-chunks", "--reset-segments", "--force-tts", "--force-music",
+    "--stills", "--gate", "--verdict", "--note", "--by", "--strict-gates",
+    "--strict-stale", "--allow-stale", "--no-gate", "--require-proposal",
+    "--llm-routing", "--llm-cache-min", "--llm-output-budget", "--no-cost",
+    "--qa-quick", "--no-asr", "--vmaf", "--no-preflight", "--deterministic", "--run-id",
+))
+
+# render.py 认识、但 make 不许透传的选项。
+# 前五个是**编排事实**（剧本/工作目录/成片路径/阶段/画布），由 make 从 film.json 与自身
+# 参数推出来，透传会打乱"一条命令跑完整条链"的语义；后两个会整体改变命令行为
+# （--batch 走批量清单、--preview 只出预览片），会让 make 算好的 --out/--work 失效。
+RENDER_ARG_BLOCKED = frozenset((
+    "--script", "--work", "--out", "--stage", "--layout", "--batch", "--preview",
+))
+
+
+def _render_arg_hint():
+    """拼错参数时贴出来的"能填什么"：按字母序，别让人滚屏找。"""
+    return ("  可透传的 render.py 参数（白名单，改 render.py 参数要同步 make.py 顶部）：\n    "
+            + " ".join(sorted(RENDER_ARG_ALLOW))
+            + "\n  只能直接传给 render.py 的（make 自己算，不透传）：\n    "
+            + " ".join(sorted(RENDER_ARG_BLOCKED)))
+
+
+def _split_render_args(argv):
+    """把 --render-arg 从 argv 里摘出来，展开成 render.py 的参数 token 列表。
+
+    为什么必须在 argparse **之前**手工摘：`--render-arg --bogus` 里 --bogus 以 "-" 开头，
+    argparse 会把它当成"下一个选项"而不是 --render-arg 的值，报"expected one argument"——
+    用户看到的是命令行语法错误，永远看不到我们准备的白名单。先扫一遍再校验，
+    才能兑现"拼错直接报错并列出允许列表"这条承诺。
+    """
+    rest, raw = [], []
+    i = 0
+    while i < len(argv):
+        cur = argv[i]
+        if cur == "--render-arg":
+            if i + 1 >= len(argv):
+                raise SystemExit("[render-arg] --render-arg 后面缺值（例如 --render-arg=--resume）\n"
+                                 + _render_arg_hint())
+            raw.append(argv[i + 1])
+            i += 2
+            continue
+        if cur.startswith("--render-arg="):
+            raw.append(cur.split("=", 1)[1])
+            i += 1
+            continue
+        rest.append(cur)
+        i += 1
+    return rest, _expand_render_args(raw)
+
+
+def _expand_render_args(values):
+    """校验并展开 --render-arg 的值：一个值可以写多个参数（"--vmaf sample --no-asr"）。
+
+    按 shell 引号规则切（shlex）而不是按空格切：stills 这类值里可能带空格/逗号，
+    简单 split 会把一个参数拆坏。负数（--llm-cache-min -1）以 "-" 开头但不是选项名，
+    必须当值放过，否则每一步带负数的透传都会被误判成"不认识这个参数"。
+    """
+    out = []
+    for raw in values:
+        _raw = str(raw)
+        if os.name == "nt":
+            # Windows 上反斜杠是**路径分隔符**，不是转义符；posix 模式的 shlex 会把
+            # C:\x\r.json 吞成 C:xr.json（实测），于是 --llm-routing/--stills 这类
+            # 带路径的透传会静默传到别的地方去。先把反斜杠加倍，让 posix 切分"还回"一个。
+            _raw = _raw.replace("\\", "\\\\")
+        try:
+            tokens = shlex.split(_raw)
+        except ValueError as e:
+            raise SystemExit("[render-arg] 引号不配对，切不开 %r：%s" % (raw, e)) from e
+        if not tokens:
+            raise SystemExit("[render-arg] --render-arg 的值是空的\n" + _render_arg_hint())
+        pending = None
+        for tk in tokens:
+            if tk.startswith("-") and not re.match(r"^-\d", tk):
+                flag = tk.split("=", 1)[0]
+                if flag in RENDER_ARG_BLOCKED:
+                    raise SystemExit(
+                        "[render-arg] %s 由 make 自己决定，不能透传（要单独用就直调 render.py）\n%s"
+                        % (flag, _render_arg_hint()))
+                if flag not in RENDER_ARG_ALLOW:
+                    raise SystemExit("[render-arg] render.py 不认识参数 %r\n%s"
+                                     % (flag, _render_arg_hint()))
+                pending = flag
+            elif pending is None:
+                raise SystemExit("[render-arg] %r 前面没有选项名（值必须跟在参数后面）\n%s"
+                                 % (tk, _render_arg_hint()))
+            out.append(tk)
+    return out
+
+
+def _render_extra(a):
+    """--render-arg 展开后的参数（缺省空）。单独抽出来，两个子命令用同一份。"""
+    return list(getattr(a, "render_args", None) or [])
 
 
 def _setup_stdio():
@@ -563,6 +665,9 @@ def _ensure_proposal(a, brief):
 
 
 def cmd_auto(a):
+    if a.full and getattr(a, "qa_quick", False):
+        raise SystemExit("[auto] --full 与 --qa-quick 冲突：一个要交付档完整 QA，一个要跳过"
+                         " VMAF/ASR，只能选一个（默认就是快速档，不需要 --qa-quick）")
     film, work, out = _paths(a)
     info = _state(film, work, out)
     if info["step"] == "script":
@@ -614,6 +719,13 @@ def cmd_auto(a):
     quick = not a.full
     if quick:
         args += ["--qa-quick", "--vmaf", "off"]
+    # 并行度：单进程渲一万帧是每改一句话都要等的那笔开销，把它接出来（render.py 本来就有）。
+    if int(getattr(a, "jobs", 0) or 0) > 0:
+        args += ["--jobs", str(int(a.jobs))]
+    # 透传放在**最后**：argparse 后出现的值覆盖前面的，所以用户手写的 --render-arg
+    # 能盖掉上面的默认档（例如 --render-arg=--vmaf=sample 做半量 VMAF 试跑）。
+    # 编排参数（--script/--work/--out/--stage/--layout）不在白名单里，盖不掉。
+    args += _render_extra(a)
     t0 = time.time()
     rc, tail, text = _run("render.py", args, "render-all", tail=40, work=work)
     if rc != 0:
@@ -656,6 +768,9 @@ def cmd_auto(a):
 
 
 def cmd_verify(a):
+    if a.full_qa and getattr(a, "qa_quick", False):
+        raise SystemExit("[verify] --full-qa 与 --qa-quick 冲突：一个要补跑 VMAF/ASR，一个要跳过，"
+                         "只能选一个")
     film, work, out = _paths(a)
     if not _has(out):
         print("没有 %s：先出片（make.py auto）" % out)
@@ -682,6 +797,12 @@ def cmd_verify(a):
     if a.full_qa:
         # 交付档：把默认快速档跳过的 G11 VMAF / G12 ASR 补跑回来（重跑 qa 会覆盖账本条目）
         args += ["--vmaf", "full"]
+    if getattr(a, "qa_quick", False):
+        args.append("--qa-quick")
+    if int(getattr(a, "jobs", 0) or 0) > 0:
+        args += ["--jobs", str(int(a.jobs))]
+    # 透传最后追加（同上：用户显式给的覆盖默认档）。
+    args += _render_extra(a)
     rc, tail, text = _run("render.py", args, "qa", tail=30, work=work)
     counts, fails, skips = _gate_summary(text, work, out)
     if counts:
@@ -746,6 +867,9 @@ def cmd_report(a):
 
 def main(argv=None):
     _setup_stdio()
+    # --render-arg 要在 argparse 之前摘（理由见 _split_render_args 的注释），
+    # 校验也在那里做：拼错的白名单参数不会走到任何子命令。
+    raw, render_args = _split_render_args(list(sys.argv[1:] if argv is None else argv))
     ap = argparse.ArgumentParser(
         description="一条命令推进整条产线（低 token 编排器；转发给 intake/propose/render，不改它们的行为）",
         formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -755,6 +879,17 @@ def main(argv=None):
     common.add_argument("--work", default="work", help="中间产物目录（默认 work）")
     common.add_argument("--out", default="", help="成片路径（默认 out/film.mp4）")
     common.add_argument("--json", action="store_true", help="机读输出（next）")
+
+    def _passthrough(parser):
+        """auto / verify 共用的透传三件套（两处各抄一份必然漂移，抽成一处）。"""
+        parser.add_argument("--render-arg", dest="render_arg", action="append", default=[],
+                            metavar="ARG",
+                            help="透传给 render.py 的参数（可多次，一个值可写多个参数），"
+                                 "先过 make.py 顶部的白名单；拼错直接报错并列允许列表")
+        parser.add_argument("--jobs", type=int, default=0,
+                            help="渲染并行度（0=自动，传 render.py --jobs）")
+        parser.add_argument("--qa-quick", action="store_true", dest="qa_quick",
+                            help="快速档：G11 VMAF / G12 ASR 记 skipped（交付前别用）")
 
     p_next = sub.add_parser("next", parents=[common], help="只读：现在到哪一步 + 只该跑的那条命令")
     p_next.set_defaults(func=cmd_next)
@@ -775,19 +910,26 @@ def main(argv=None):
                         help="出片时跑完整 QA（VMAF+ASR），交付档用；默认快速档")
     p_auto.add_argument("--json-questions", action="store_true", dest="json_questions",
                         help="问诊缺答案时打印题目 JSON")
+    _passthrough(p_auto)
     p_auto.set_defaults(func=cmd_auto)
     p_ver = sub.add_parser("verify", parents=[common], help="只跑质检，回 5 行结论")
     p_ver.add_argument("--strict", action="store_true", help="skipped 也算失败（--strict-gates）")
     p_ver.add_argument("--full-qa", action="store_true", dest="full_qa",
                        help="补跑完整 QA（VMAF 全量 + ASR）；交付前用")
     p_ver.add_argument("--review", action="store_true", help="生成独立终检评审包")
+    _passthrough(p_ver)
     p_ver.set_defaults(func=cmd_verify)
     p_fix = sub.add_parser("fix", parents=[common], help="只读：最小重跑命令")
     p_fix.set_defaults(func=cmd_fix)
     p_rep = sub.add_parser("report", parents=[common], help="只读：交付摘要")
     p_rep.set_defaults(func=cmd_report)
 
-    a = ap.parse_args(argv)
+    a = ap.parse_args(raw)
+    # argparse 看不到 --render-arg（已被摘掉），把校验过的 token 挂回去。
+    a.render_args = render_args
+    if render_args and getattr(a, "cmd", "") not in ("auto", "verify"):
+        raise SystemExit("[render-arg] 只有 auto / verify 能透传 render.py 参数（当前子命令：%s）"
+                         % (getattr(a, "cmd", "") or "无"))
     if not getattr(a, "cmd", None):
         ap.print_help()
         return 2
