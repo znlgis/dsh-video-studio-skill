@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.7.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.8.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -28,7 +28,7 @@ ffmpeg 编码 → 采样级混音 → **四层质检**（容器 / 信号 / 时�
 | "我查过了"无法复现 | `out/QC-REPORT.md` + `work/gates.json`：三档 gate matrix，"没执行"独立成 `skipped` |
 | "我签过了"变成空头支票 | 签核绑内容指纹：改剧本 / `scenes.py` / 引擎，旧签核自动失效 |
 | 改一句台词不知道要重跑什么 | `work/manifest.json` 记每阶段输入/输出指纹，`--stage explain` 直接给最小重跑命令 |
-| `holds` 写成拼写错误却静默失效 | `filmcheck.py` 执行 film.json 契约（接进 `ci_check` 第 12 项）；`schemas/film.schema.json` 供人和编辑器读字段（不做校验，只有两个测试读它核对枚举） |
+| `holds` 写成拼写错误却静默失效 | `filmcheck.py` 执行 film.json 契约（接进 `ci_check` 第 12 项）：未知键默认只 **WARN** 提示、退出码仍 0，交付档加 `--strict` 才拦；`schemas/film.schema.json` 供人和编辑器读字段（不做校验，只有两个测试读它核对枚举） |
 | 机器替你选风格、你从头到尾没参与 | **提案优先**：`propose.py` 先出 N 个候选（各带静帧联系表 + 设计距离），人 `--confirm` 后才冻结 `design.json` |
 | 每个视频都差不多 | 设计 DSL 现场采样（每次新 nonce）+ 候选两两 ≥2 维不同 + 底色色相分叉 + **片间去重台账** |
 | 外观只能从几套模板里挑 | 没有内置风格表：配色是连续色相空间、母题/转场/缓动/版式/字幕全字段开放，且候选要过 `theme_lint` 对比度体检（剪影可区分是仓库离线门禁 `S13`，CI 与 selfcheck 第 55 条守着判据） |
@@ -167,7 +167,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage acce
 即 `<SKILL_DIR>` 往上两级——`tools/`、`schemas/` 在 `<REPO>` 下。
 
 **分阶段**（`--stage` 每个只做自己的事，落盘后可单独重跑）：
-`style | tts | layout | beats | score | cues | sfx | audio | frames | mux | qa | stills | review | editlist | jianying | accept | explain | all`。
+`style | tts | layout | beats | score | cues | sfx | audio | frames | mux | qa | stills | review | editlist | jianying | accept | explain | all`（以上为合法值，非执行顺序；多值归一序见 SKILL.md）。
 
 > `--stage all` 的顺序是 `style → tts → layout → score → beats → cues → sfx → audio → frames →
 > mux → qa → editlist`；`review` / `jianying` 刻意不在 all 里（独立终检是交付前的独立动作，
@@ -214,7 +214,7 @@ cordis.patch.yml             组合包 patch（insert: video-studio）
 icon.svg / locale/*.json     插件页展示元数据
 skills/video-studio/
   SKILL.md                   主线：零拷贝上手 / 提案 / 设计 DSL / 八阶段 / 引擎 / 画质 / 声音 / 提示点 / 质检 / 升级
-  references/                （25 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
+  references/                （26 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
                              footage · hybrid-overlay · audio · audio-variation · sfx-design
                              web-engine · frame-qa · quality-gates · delivery-gates · word-timeline · change-impact
                              portrait-and-motion · machine-facts · pitfalls · script-index
@@ -336,8 +336,8 @@ python <SKILL_DIR>/scripts/llmroute.py --projection         # 改造前后输入
 ```
 
 **常驻成本有门禁**：`SKILL.md`（正文 + frontmatter）是每轮都在付的固定成本，`ci_check` 第 11 项
-把它压在预算内（当前实测约 3.8k token / 预算 4200）。涨超了优先把细节下沉到 `references/`，
-或改成脚本默认值（`make.py next` 直接告诉你下一步）——而不是继续往常驻文本里加东西。
+把它压在预算内（实测约 4.1k token / 预算 4200，余量约 1.2%；每轮都在付，所以改动前后都要看）。涨超了优先把细节下沉到 `references/`，
+或改成脚本默认值（`make.py next` 直接告诉你下一步）——而不是继续往常驻文本里加东西；加常驻内容前先跑 `ci_check` 第 11 项看余额。
 
 **缓存感知**：`assets/llm-prefix.md` 是逐字节一致的稳定前缀（约 990 token）；每阶段只追加
 自己的紧凑契约（`assets/llm-stage-contracts.json`，各 70–120 token），**上一阶段的原文不进下一阶段**。

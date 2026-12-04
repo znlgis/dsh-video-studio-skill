@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.6.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.8.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -39,7 +39,7 @@ whole production pipeline comes along with the skill into every session.
 | "I checked it" cannot be reproduced | `out/QC-REPORT.md` + `work/gates.json`: a three-state gate matrix where "not run" is its own `skipped` |
 | "I signed off" turns out to be an empty promise | Sign-off is bound to a content fingerprint: editing the script / `scenes.py` / engine invalidates old sign-offs automatically |
 | One line changed, no idea what to re-run | `work/manifest.json` records per-stage input/output fingerprints; `--stage explain` prints the minimal re-run command |
-| A misspelled `holds` silently does nothing | `filmcheck.py` enforces the film.json contract (wired into `ci_check` check 12); `schemas/film.schema.json` documents fields for humans and editors |
+| A misspelled `holds` silently does nothing | `filmcheck.py` enforces the film.json contract (wired into `ci_check` check 12; unknown keys are only **WARN** with exit 0 by default, and fail only with `--strict` at delivery); `schemas/film.schema.json` documents fields for humans and editors |
 | The machine picks the style and you never took part | **Proposal first**: `propose.py` shows N candidates (each with a still contact sheet + design distance); only `--confirm` freezes `design.json` |
 | Every video looks the same | The design DSL samples live (fresh nonce each time) + candidates differ in >=2 dimensions + base-hue divergence + a **cross-film dedupe ledger** |
 | Appearance limited to a few templates | No built-in style table: continuous hue space, and motif / transition / easing / layout / subtitle are all open fields; candidates must pass a `theme_lint` contrast check |
@@ -124,7 +124,7 @@ Stuck? Run `make.py next` (read-only): it prints the current step and the only c
 
 **Per-stage** (`--stage` does only its own job and can be re-run alone):
 `style | tts | layout | beats | cues | score | sfx | audio | frames | mux | qa | stills | review |
-editlist | jianying | accept | explain | all`.
+editlist | jianying | accept | explain | all` (accepted values, not execution order).
 
 The `--stage all` order is `style -> tts -> layout -> score -> beats -> cues -> sfx -> audio ->`
 `frames -> mux -> qa -> editlist`. `review` and `jianying` are deliberately **not** in `all`
@@ -153,7 +153,7 @@ Long films: `--stage frames --jobs 4` (parallel chunks by absolute frame number)
 index.js                      Plugin entry: mounts skills/ as a bundled skill root
 cordis.patch.yml              Composition patch (insert: video-studio)
 icon.svg / locale/*.json      Plugin page metadata (en / zh)
-skills/video-studio/          SKILL.md + references/ (25 docs) + scripts/ + assets/
+skills/video-studio/          SKILL.md + references/ (26 docs) + scripts/ + assets/
 schemas/*.json                design / proposal / film / footage contracts
 tools/                        Repo-level checks: ci_check, estimate, golden_frames, refscan, asset_license
 docs/compatibility.md         Compatibility evidence report (generated)
@@ -205,7 +205,7 @@ python tools/ci_check.py -v     # 18 repo-level checks; needs no ffmpeg, fonts o
 
 It does **not** replace `skills/video-studio/scripts/selfcheck.py`, which needs ffmpeg + Chinese
 fonts, actually exercises the encoders, and checks whether the skill can still produce a film
-(**129** assertions).
+(**138** assertions).
 
 ## Changelog & license
 
