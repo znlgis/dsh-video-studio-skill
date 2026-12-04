@@ -2509,8 +2509,27 @@ class FrameSink:
         if extra_args:
             cmd += list(extra_args)
         self.cmd = cmd
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        # stderr 落临时文件，不用 PIPE：-v error 在长片/参数被拒时同样能刷出超过
+        # Windows 64 KB 管道缓冲的报错，而编码期间我们从不读 stderr —— 管道写满后
+        # ffmpeg 阻塞、我们这边 stdin.write 也阻塞，双方互等（webengine._write_chunk
+        # 已踩过同一个坑）。临时文件没有缓冲上限，close()/write() 出错时读回来进报错。
+        self._errf = tempfile.TemporaryFile()
+        try:
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=self._errf)
+        except BaseException:
+            self._errf.close()
+            raise
+
+    def _stderr_text(self):
+        """读回 stderr 临时文件的内容（编码期间不消费也不会堵管道）。"""
+        if getattr(self, "_errf", None) is None:
+            return ""
+        try:
+            self._errf.seek(0)
+            return self._errf.read().decode("utf-8", "replace")
+        except Exception:                                   # noqa: BLE001
+            return ""
 
     def write(self, frame):
         if frame is None:
@@ -2528,17 +2547,16 @@ class FrameSink:
             # 编码进程先死了（非法 preset / 缺 libx264 / 参数被拒）。直接抛 BrokenPipe 会
             # 把 ffmpeg 的真正死因（stderr）顶掉，调用方只看到一行 "Broken pipe"，排查
             # 得从头猜。这里先排空 stderr 拿退出码，再把 ffmpeg 的报错原样转出来。
-            err = b""
             rc = None
             try:
-                err = self.proc.stderr.read() if self.proc.stderr is not None else b""
                 rc = self.proc.wait()
             except Exception:                               # noqa: BLE001
                 pass
+            # stderr 在临时文件里：先 wait 再读，才能拿到 ffmpeg 退出前刷出的最后几行。
+            err = self._stderr_text()
             raise RuntimeError(
                 "ffmpeg 编码进程中途退出（帧 %d，exitcode=%s）：%s"
-                % (self.frames, rc,
-                   err.decode("utf-8", "replace")[:800] or "（没有 stderr）")) from None
+                % (self.frames, rc, err[:800] or "（没有 stderr）")) from None
         self.frames += 1
 
     def close(self):
@@ -2548,13 +2566,17 @@ class FrameSink:
             # 编码进程已经死了：真正的死因在 stderr 里，下面统一报，别让 BrokenPipe
             # 把 ffmpeg 的错误信息顶掉（只有裸 close 时异常看不到任何诊断）。
             pass
-        # 先排空 stderr 再 wait：-v error 的报错行也可能多到写满 64KB 管道，
-        # 而 wait() 期间没人读它 -> ffmpeg 卡在写 stderr、双方一起死等。
-        err = self.proc.stderr.read() if self.proc.stderr is not None else b""
+        # stderr 落的是临时文件（不是 PIPE），不存在"没人读 -> ffmpeg 写阻塞"；
+        # 这里 wait 完再读回来，非 0 退出时把 ffmpeg 的报错原样带出去。
         rc = self.proc.wait()
+        err = self._stderr_text()
+        try:
+            if getattr(self, "_errf", None) is not None:
+                self._errf.close()
+        finally:
+            self._errf = None
         if rc != 0:
-            raise RuntimeError("ffmpeg 编码失败（exitcode=%d）: %s"
-                               % (rc, err.decode("utf-8", "replace")[:800]))
+            raise RuntimeError("ffmpeg 编码失败（exitcode=%d）: %s" % (rc, err[:800]))
         return self.out
 
 
