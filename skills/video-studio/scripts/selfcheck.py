@@ -137,6 +137,14 @@ def run(name, fn):
             RESULTS.append(("SKIP", name, "-"))
             print("  SKIP %s" % name)
         else:
+            # 为什么空 detail 不能记 PASS（与 ci_check.check 同口径）：一个只写了 assert、
+            # 没有 return 证据的用例，只要断言全过就会被记成 PASS；而"断言被删光"的空壳
+            # 用例同样会走到这里——报告里没有一行可复核的证据，等于那一项没查。
+            # 这里按 FAIL 处理（不选 SKIP：SKIP 的语义是"本机缺工具、这次没执行"，
+            # 而空 detail 是代码问题，必须修）。历史用例若因此暴露，逐个补一句证据文案。
+            if not str(detail or "").strip():
+                raise AssertionError(
+                    "本用例没有返回证据（空 detail）：按「没查」处理，请补一句 return 文案")
             RESULTS.append(("PASS", name, detail or ""))
             print("  PASS %s%s" % (name, ("  -> " + str(detail)) if (VERBOSE and detail) else ""))
     except AssertionError as e:
@@ -1793,8 +1801,24 @@ def t_silhouette_gate():
     except json.JSONDecodeError as e:
         return "skip（silhouette_qa JSON 解析失败：%s）" % e
     pairs = d.get("pairs") or []
+    # 为什么空 pairs 必须 FAIL 而不是落到"0 对全部可区分"：下面 failed / skipped 都从 pairs
+    # 推导，pairs=[] 时两者都空，于是直接掉到最后一行并记 PASS——而"0 对"不是"都区分得开"，
+    # 是**没有检查对象**（实测注入 {"pairs": []} 得到"0 对全部可区分"）。工具没渲出帧、
+    # --json 结构变了、输出被截断，都会让这条断言空转。
+    # 这里选 FAIL 而不是 skip：用例开头已经对"缺工具 / 无 JSON / JSON 解析失败"给了 skip，
+    # 能走到这里说明 silhouette_qa 真跑完了；跑完却没有 pair 结论，是它的输出不可信。
+    if not pairs:
+        raise AssertionError("silhouette_qa 的 pairs 为空：没有可区分的对照对象，"
+                             "「0 对全部可区分」不是通过（空扫描即假绿）")
     # 三档语义与工具对齐：status 只有 pass / fail / skip 三种。
     # 只认 returncode 会把"工具没渲出帧"（skip）也记成 PASS —— 那正是本仓库反复踩的坑。
+    # 缺 status / 未知 verdict 同样按"没结论"处理，不能因为既不 fail 也不 skip 就默认放过。
+    no_verdict = [x for x in pairs if str(x.get("status")) not in ("pass", "fail", "skip")]
+    if no_verdict:
+        raise AssertionError("silhouette_qa 有 %d/%d 对没有合法的 status（%r）："
+                             "未知结论不能算可区分" % (
+                                 len(no_verdict), len(pairs),
+                                 [x.get("status") for x in no_verdict[:3]]))
     failed = [x for x in pairs if str(x.get("status")) == "fail"]
     skipped = [x for x in pairs if str(x.get("status")) == "skip"]
     if p.returncode != 0 or failed:
@@ -3608,6 +3632,8 @@ def t_hybrid_default_form3():
     concat_lines = [ln for ln in out.splitlines()
                     if ln.strip().startswith("python") and "concat" in ln]
     assert not concat_lines, "默认形态的下一步命令不该是按段拼接：%r" % (concat_lines,)
+    # 必须显式 return 证据：selfcheck.run() 与 ci_check.check 同口径，空 detail 按「没查」记 FAIL。
+    return "hybrid 默认 = footage -> overlay -> compose；形态 1 显式才提 propose；finalize 打出形态 3"
 
 
 def t_source_budget_and_f8():
@@ -3655,6 +3681,9 @@ def t_source_budget_and_f8():
     fp_src = pathlib.Path(HERE, "footage.py").read_text(encoding="utf-8")
     assert "--allow-sparse-sources" in fp_src, "footage.py 缺 --allow-sparse-sources 逃生口"
     assert "source_budget" in fp_src, "footage.py 没在 EDL 阶段用素材预算"
+    # 同 91：补显式证据（空 detail 会被 run() 记 FAIL）。数字取上面已断言过的预算口径。
+    return ("预算 385s=20/13、329s=17/11、短片下限 3；F8 单源 37 镜 fail、20 源 pass、"
+            "显式豁免 skipped，且已注册进 GATES")
 
 def t_palette_tone_conflict():
     """93 配色锚点与气质互斥：必须在采样前点名，而不是重采样 50 次后报"气质不满足"。"""
@@ -4298,8 +4327,19 @@ def t_beat_motion_refscan():
             assert m["ease"] in DK.EASES, "ease 不在枚举里：%r" % (m["ease"],)
             assert 0.0 <= m["enter"][0] < m["enter"][1] <= 1.0, "enter 必须递增且在 0-1"
             assert m["breathe_hz"] > 0, "breathe_hz 必须为正"
-    # 同一 (energy,tone) 必须同结果；不同 energy 应有差别（口径要跟得上节奏）
-    assert DK.motion_for("calm", "light") == DK.motion_for("calm", "light")
+    # 同一 (energy,tone) 必须同结果；不同 energy 应有差别（口径要跟得上节奏）。
+    # 为什么不能照原样写成 motion_for("calm","light") == motion_for("calm","light")：
+    # 那是同一个表达式算两遍，任何实现都恒真（连"每次返回随机字典"都能过），
+    # 而它自称守的是"同参数同结果"。现在两次独立调用之间插一次**别的参数**调用，
+    # 既验证结果不受调用顺序/全局状态影响，也不会被"内部缓存了一整份返回值"这种写法蒙混。
+    _m_first = DK.motion_for("calm", "light")
+    DK.motion_for("driving", "dark")            # 中间插一次别的参数，打乱可能的调用顺序依赖
+    _m_again = DK.motion_for("calm", "light")
+    assert _m_again == _m_first, ("同参数两次调用结果不同：%r != %r" % (_m_first, _m_again))
+    # 再逐字段核一遍：整字典相等可能被改写成"两个都缺字段"的相等，字段级断言才是确定性口径。
+    for _k in ("ease", "enter", "push", "breathe_hz"):
+        assert _m_again[_k] == _m_first[_k], (
+            "动效预设字段 %s 不确定：%r != %r" % (_k, _m_first[_k], _m_again[_k]))
     assert (DK.motion_for("calm", "bright")["breathe_hz"]
             != DK.motion_for("driving", "bright")["breathe_hz"]), "快慢片的呼吸频率应不同"
     # 采样出的 design 必须仍然过校验（预设换了，schema 不能因此不接受）
@@ -4437,8 +4477,12 @@ def t_cards_handoff():
     assert ok2 is False and msg, "没有 plate 时应降级并给原因"
     # --- 回归：--stage all 的顺序必须真按依赖排（bug：editlist 曾排在 cues 之前）---
     rp_src = open(os.path.join(HERE, "render.py"), encoding="utf-8").read()
-    all_order = re.search(r"_ALL_ORDER = \(([^)]+)\)", rp_src)
-    assert all_order, "render.py 里找不到 _ALL_ORDER"
+    # 顺序表可能叫 _ALL_ORDER，也可能是模块级 ALL_ORDER（多值归一化与 --stage all 共用
+    # 同一份，2026-12 提到模块级后 main 里只剩 _ALL_ORDER = ALL_ORDER 这行别名）。
+    # 这里只认**字面量元组**：别名那行匹配不到顺序，所以两个名字都要试。
+    all_order = (re.search(r"_ALL_ORDER = \(([^)]+)\)", rp_src)
+                 or re.search(r"^ALL_ORDER = \(([^)]+)\)", rp_src, re.M))
+    assert all_order, "render.py 里找不到 _ALL_ORDER / ALL_ORDER 的顺序表"
     order = [x.strip().strip(chr(34) + chr(39)) for x in all_order.group(1).split(",")]
     assert "beats" in order and order.index("beats") < order.index("cues"), \
         "beats 必须排在 cues 前（beat: 锚点要靠网格解析）：%r" % (order,)
@@ -4656,7 +4700,43 @@ def t_make_state_machine():
             os.chdir(cwd)
     assert len(fails) == 2 and "G15" in fails[0], "失败项没保留：%r" % (fails,)
     assert skips and "G16" in skips[0], "skipped 项没保留（skipped 不等于通过）：%r" % (skips,)
-    return "无剧本指 script / 有剧本指 intake / 门禁摘要保留 fail+skipped"
+    # ---- 两条"主路径静默错"的回归（v3.8.0）--------------------------------
+    # ① brief 里写明的时长必须落到 duration 答案上。以前 --defaults 一律补 at_least_3m，
+    #    用户写"30 秒科普"却拿到 180 秒下限，成片 21s -> G15 fail，属于"用户说了、系统没听"。
+    assert mod._brief_duration("AI 大模型的三年，30 秒科普") == "不少于 30 秒", \
+        "brief 里的时长没被识别：%r" % (mod._brief_duration("AI 大模型的三年，30 秒科普"),)
+    assert mod._brief_duration("不少于 3 分钟的城市纪录片") == "不少于 3 分钟", \
+        "下限语义丢了：%r" % (mod._brief_duration("不少于 3 分钟的城市纪录片"),)
+    assert mod._brief_duration("随便讲讲") == "", "认不出时长时必须返回空串（交给 --defaults）"
+    # ② 定稿后显式 --set 必须生效。以前 cmd_auto 只在 st != finalized 时才调 _ensure_intake，
+    #    于是"按 propose 的报错改答案"这条修复路径彻底无效：intake.json 里仍是旧值。
+    src = open(p, encoding="utf-8").read()
+    assert "if st != \"finalized\" or (a.sets or []):" in src, \
+        "定稿后 --set 仍被跳过（改答案会静默无效）"
+    # ③ 问诊定稿后必须**重新**判定产线：本次 auto 才把 mode=footage 写进 intake.json 时，
+    #    问诊前那次读到的还是空串，不重查就会把素材片骗进零素材线。
+    assert src.count("if _forward_side_line(") == 2, \
+        "auto 只在问诊前判了产线，定稿后没重判（素材/hybrid 会被骗进 propose→render）"
+    cwd2 = os.getcwd()
+    with tempfile.TemporaryDirectory() as d2:
+        try:
+            os.chdir(d2)
+            os.makedirs("work", exist_ok=True)
+            with open(os.path.join("work", "intake.json"), "w", encoding="utf-8") as fh:
+                json.dump({"schema": 2, "answers": {"topic": "城市街景", "mode": "footage"},
+                           "mode": {"chosen": "footage", "resolved": "footage"},
+                           "status": "complete"}, fh)
+            with open(os.path.join("work", "intake.brief.txt"), "w", encoding="utf-8") as fh:
+                fh.write("城市街景")
+            class _A:                                   # _forward_side_line 只读 a.json
+                json = True
+            assert mod._forward_side_line(_A(), "work", "film.json", "out/film.mp4") is True, \
+                "intake 定稿为 footage 时必须转发到素材线"
+            assert mod._forward_side_line(_A(), "nope", "film.json", "out/film.mp4") is False, \
+                "没有问诊时必须返回 False（继续零素材线）"
+        finally:
+            os.chdir(cwd2)
+    return "无剧本指 script / 有剧本指 intake / 门禁摘要保留 fail+skipped / 定稿后 --set 与产线重判"
 
 
 def t_ffmpeg_priority_order():
@@ -5362,7 +5442,22 @@ def t_guard_output_vs_source():
             raised = "覆盖源文件" in str(e)
         assert raised, "out == 源 必须被拒"
         # 2) 相对路径/大小写差异解析到同一文件也必须被拒
-        rel = os.path.relpath(src, os.getcwd()) if not os.path.isabs(src) else src
+        #    相对路径这一档真跑一遍：guard_output 要按 realpath 判同一文件，
+        #    只比字符串的实现会在 "src.mp4" 与 "./src.mp4" 之间放行（= 覆盖源文件）。
+        #    必须 chdir 进临时目录再取相对路径：临时目录在系统盘（C:），而仓库在 D:，
+        #    跨盘 relpath 会直接 ValueError（Windows 上 os.path.relpath 的已知限制）。
+        raised = False
+        cwd_here = os.getcwd()
+        try:
+            os.chdir(d)
+            rel = "src.mp4"
+            try:
+                K.guard_output(rel, src)
+            except RuntimeError:
+                raised = True
+        finally:
+            os.chdir(cwd_here)
+        assert raised, "相对路径指向同一文件也必须被拒"
         raised = False
         try:
             K.guard_output(os.path.join(d, ".", "src.mp4"), src)

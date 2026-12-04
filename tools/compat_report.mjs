@@ -135,7 +135,11 @@ function render(data) {
   lines.push("# 兼容性报告（DSH）");
   lines.push("");
   lines.push("> 本文件由 `npm run compat:report`（`tools/compat_report.mjs`）**生成**，不是手写。");
-  lines.push("> 生成时间：" + data.generatedAt + "（" + data.timezone + "）");
+  // 为什么不再拼「（<timezone>）」：generatedAt 已经自带时区标签（"… UTC"），
+  // 外层再套一个 timezone 就成了「2026-12-04 12:07:30 UTC（UTC+08:00）」——
+  // 同一行写着两个互相矛盾的时区，读者无法判断到底是 UTC 还是本地时间。
+  // 时区标签只由 generatedAt 一处给出（见 main() 里的 stamp()）。
+  lines.push("> 生成时间：" + data.generatedAt);
   lines.push("> 生成器版本：" + data.pkgName + " " + data.pkgVersion);
   lines.push("> 宿主版本提示：" + String(data.hostVersionHint) + "（diagnose().hostVersionHint；只认 DSH_VERSION 与 DSH_INSTALL_DIR/package.json，探不到就是 null）");
   lines.push("");
@@ -234,10 +238,24 @@ async function main() {
   const sign = offsetMinutes >= 0 ? "+" : "-";
   const abs = Math.abs(offsetMinutes);
   const pad = (value) => String(value).padStart(2, "0");
-  const timezone = "UTC" + sign + pad(Math.floor(abs / 60)) + ":" + pad(abs % 60);
+  // 时间戳的时区标签只保留一个，且必须是**真实偏移**：
+  // ① 旧实现 generatedAt 用 toISOString() 强制写出 " UTC"，而报告另一处又拼 timezone
+  //    （"UTC+08:00"），生成物里就会出现「12:07:30 UTC（UTC+08:00）」这种自相矛盾的行；
+  // ② 更不能只留 " UTC" 而时间是本地钟：中国机器上 20:07 会被标成 UTC，直接错 8 小时。
+  // 这里统一成本地时间 + 明确偏移（"2026-12-04 20:07:30 UTC+08:00"）：读者一眼能换算，
+  // 偏移为 0 时退化成 "UTC"（不写 "UTC+00:00" 这种绕口写法）。
+  const timezone = offsetMinutes === 0
+    ? "UTC"
+    : "UTC" + sign + pad(Math.floor(abs / 60)) + ":" + pad(abs % 60);
+  const stamp = (value) => {
+    const date = [value.getFullYear(), value.getMonth() + 1, value.getDate()]
+      .map((n) => String(n).padStart(2, "0")).join("-");
+    const clock = [value.getHours(), value.getMinutes(), value.getSeconds()]
+      .map((n) => String(n).padStart(2, "0")).join(":");
+    return date + " " + clock + " " + timezone;
+  };
   const markdown = render({
-    generatedAt: now.toISOString().replace("T", " ").replace(/[.]\d+Z$/, " UTC"),
-    timezone,
+    generatedAt: stamp(now),
     pkgName: pkg.name ?? "?",
     pkgVersion: pkg.version ?? "?",
     hostVersionHint: diag ? diag.hostVersionHint : null,

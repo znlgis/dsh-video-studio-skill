@@ -559,12 +559,28 @@ def t_doc_refs():
     # README.en.md 也扫：英文页里的路径/链接同样会腐烂，而它最容易被人忽略
     md_files = ([SKILL / "SKILL.md", ROOT / "README.md", ROOT / "README.en.md"]
                 + sorted(REFS.glob("*.md")))
+    # 为什么先守扫描基数：本项三条断言都只说"写出来的路径要存在"——一篇文档都读不到时
+    # missing/link_bad/ph_bad 全是空列表，于是照样打印"0 篇文档的路径引用…全部存在"并 PASS
+    # （实测在空临时目录里就是这样）。文档被改名/挪走、references/ 被删时，这项门禁就静默空转，
+    # 所以"扫不到"必须当 FAIL，而不是当"没问题"。三篇主文档是硬要求。
+    ref_files = sorted(REFS.glob("*.md"))
+    absent_docs = [p.name for p in (SKILL / "SKILL.md", ROOT / "README.md", ROOT / "README.en.md")
+                   if not p.is_file()]
+    assert not absent_docs, (
+        "文档路径检查读不到 %s：主文档缺失时本项等于没查（空扫描不算通过）"
+        % "、".join(absent_docs))
+    assert ref_files, ("references/ 下没有任何 .md（%s）：参考文档整目录缺失时，"
+                       "路径检查与「SKILL.md 点名」检查都没有对象" % REFS)
+    present_docs = [m for m in md_files if m.is_file()]
+    path_hits = 0                    # 扫到的 scripts/|assets/|references/ 路径条数（空扫描守卫）
+    link_hits = 0                    # 扫到的正文相对链接 / <img src> 条数（同一口径）
     missing = []
     for md in md_files:
         if not md.is_file():
             continue
         txt = md.read_text(encoding="utf-8")
         for m in re.finditer(r"(?:scripts|assets|references)/[A-Za-z0-9_.\-/]+", txt):
+            path_hits += 1
             rel = m.group(0).rstrip(".,;:）)")
             # 文档里的相对路径有多种写法（<SKILL_DIR>/scripts/x.py、references/y.md），两种都试
             cands = [SKILL / rel, SKILL / "references" / rel, ROOT / rel]
@@ -584,6 +600,7 @@ def t_doc_refs():
             rel = target.split("#", 1)[0]
             if not rel:
                 continue
+            link_hits += 1
             cands = [md.parent / rel, ROOT / rel, SKILL / rel]
             if not any(c.exists() for c in cands):
                 link_bad.append("%s 里链接 %s（不存在）" % (md.name, target))
@@ -630,11 +647,18 @@ def t_doc_refs():
             orphan_refs.append("references/%s" % f.name)
     assert not orphan_refs, ("这些 references 文件存在但 SKILL.md 一次都没提到（目录表漏登记）：%s"
                              % "、".join(orphan_refs[:8]))
+    # 扫描基数为 0 时，上面每一条断言都是在"没有对象"的情况下通过的：路径引用一处没扫到、
+    # 正文链接一处没扫到，本项就没有真正检查任何东西（返回值里的 0 反而像证据）。
+    assert path_hits > 0, ("路径引用检查扫到 0 处 scripts|assets|references/ 路径："
+                           "文档里没有任何可核对的路径，本项等于没查")
+    assert link_hits > 0, ("正文相对链接检查扫到 0 处：文档里没有可核对的链接/图片，"
+                           "本项等于没查（链接写法的正则被改坏？）")
     assert not ph_bad, "；".join(sorted(set(ph_bad))[:8])
     assert not link_bad, "；".join(sorted(set(link_bad))[:8])
     assert not missing, "；".join(sorted(set(missing))[:8])
-    return ("%d 篇文档的路径引用 + 正文相对链接全部存在；references/"
-            "%d 篇全部被 SKILL.md 点名" % (sum(1 for m in md_files if m.is_file()), len(list(REFS.glob("*.md")))))
+    return ("%d 篇文档的 %d 处路径引用 + %d 处正文相对链接全部存在；references/"
+            "%d 篇全部被 SKILL.md 点名"
+            % (len(present_docs), path_hits, link_hits, len(ref_files)))
 
 
 # ---------------------------------------------------------------- 7 体积
@@ -1031,6 +1055,12 @@ def t_cli_flags():
                     if ("\"%s\"" % flag) not in src_text and ("'%s'" % flag) not in src_text:
                         bad.append("%s:%d 给 %s.py 用了 %s（该脚本里没有这个开关）"
                                    % (doc.name, ln_no, name, flag))
+    # 为什么必须守基数：上面每个 flag 都要求"能在脚本里找到"，文档里一处命令行都没有时
+    # 循环一次都不进，checked 恒为 0，于是"0 处…都能对上"照样 PASS——文档被改名 / 被删 /
+    # 正则被改坏时，这项检查就在空转（与 t_syntax_js / t_size / t_ci_workflow 同型）。
+    # 报错文案与那三项保持同一句式：说清"查不到 = 没查"，而不是"查了没问题"。
+    assert checked > 0, ("命令行开关检查一处都没查到：文档里没有可解析的 python 命令，"
+                         "本项等于没查（路径写错 / 文档被删 / 正则改坏？）")
     assert not bad, "；".join(sorted(set(bad))[:6])
     return "%d 处文档命令行开关都能在对应脚本里找到（按行切段归属，0 误报口径）" % checked
 
@@ -1065,6 +1095,13 @@ def t_surface_complete():
         ((ROOT / "tools").glob("*.mjs"), "tools/%s"),
         ((ROOT / "schemas").glob("*.json"), "schemas/%s"),
     ]
+    # 同型的"扫不到就过"：四个 glob 各自为空时，for 一次都不进，bad 恒为空，本项会打印
+    # "覆盖 0 个脚本 / 0 个工具 / 0 份契约"却 PASS——目录被改名或整目录被删时，
+    # 这项门禁就静默失效了。每组至少 1 个文件，否则直接 FAIL（空扫描不算通过）。
+    empty_groups = [pat.split("/")[0] + "/" for files, pat in groups if not list(files)]
+    assert not empty_groups, (
+        "README 文件结构检查在 %s 下没扫到任何文件：受管目录缺失/被改名时本项等于没查"
+        % "、".join(empty_groups))
     for files, pat in groups:
         for f in sorted(files):
             if (pat % f.name) not in block:
@@ -1072,6 +1109,9 @@ def t_surface_complete():
     # references 在结构块里是「一行连排」写法（proposal · scene-grammar · …），
     # 不带 .md 后缀；先确认结构块提到了 references/ 这一节，再按文件名主干逐个核。
     refs = sorted(REFS.glob("*.md"))
+    # references/ 整目录为空时同样会"覆盖 0 篇"却 PASS：参考文档被删光后，
+    # "结构块有没有登记参考资料"就没有对象了。整节缺失已经在下面记 bad，这里补基数。
+    assert refs, "references/ 下没有任何 .md：文件结构检查没有可核对的参考文档（空扫描不算通过）"
     covered_refs = 0
     if "references/" in block:
         for f in refs:
