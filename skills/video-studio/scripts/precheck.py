@@ -155,6 +155,80 @@ def check_scene_rhythm(script, rows):
                   % (start + 1, run, t), "type_run")
 
 
+# ============================================================================
+# 台词时长粗筛（**只预判，不做真源**）
+#
+# 为什么要有：本项目铁律 4 是"时间轴由 TTS 实测时长反推，绝不按字数估算"。那条铁律
+# 约束的是**排轴**，不是"能不能在写稿阶段先发现明显超时"。事故复盘里最贵的一类返工是：
+# 写 40 句 -> 跑 TTS -> 发现总时长远超 brief 要求 -> 删句 -> 重跑 TTS -> 重排轴 -> 重渲。
+# 粗筛把这一轮从分钟级（TTS + 渲染）压到毫秒级（纯算术）。
+#
+# 口径：汉字 ~0.25s/字、数字每位 0.25s、英文按词 /2.6、标点停顿 0.4s。这是**估算**，
+# 与实测会有 ±20% 偏差；所以它只产出 warn（永不 fail），并且提示语必须写明
+# "实测时间轴仍是唯一真源"。
+# ============================================================================
+SPEECH_SEC_PER_CJK = 0.25
+SPEECH_SEC_PER_PUNCT = 0.4
+SPEECH_TOLERANCE = 1.25          # 估算超出目标 25% 才提示，避免抖动噪声
+
+
+def estimate_speech_seconds(text):
+    """一句话的口播时长粗估（秒）。纯算术、不联网、不看 TTS。"""
+    s = str(text or "")
+    cjk = 0
+    latin = 0.0
+    punct = 0
+    for ch in s:
+        if ch in "，。！？；：、,.!?;:":
+            punct += 1
+        elif ch.isdigit():
+            latin += 1
+        elif ord(ch) < 128:
+            latin += 1
+        elif ch.strip():
+            cjk += 1
+    return round(cjk * SPEECH_SEC_PER_CJK + latin / 2.6 + punct * SPEECH_SEC_PER_PUNCT, 2)
+
+
+def check_speech_budget(script, rows):
+    """整片口播时长粗筛：估算总时长 vs design 里声明的 target_sec。
+
+    没有 target_sec 时只报信息（不 warn）：不是所有人都声明了时长下限。
+    超出容差只 warn 不 fail —— 因为**估算不是真源**，实测才作数。
+    """
+    lines = (script or {}).get("lines") or []
+    est = 0.0
+    for ln in lines:
+        if isinstance(ln, dict):
+            est += estimate_speech_seconds(ln.get("text"))
+    if est <= 0:
+        return
+    target = None
+    style = (script or {}).get("_style")
+    if isinstance(style, dict):
+        target = style.get("target_sec")
+    if target is None:
+        msg = ("口播粗估 ≈%.1fs（%d 句；不含停留与转场）。没有声明时长下限，本条只作信息"
+               "——排轴仍以 TTS 实测为准" % (est, len(lines)))
+        rows.append(dict(level="warn", path="$", code="speech_budget_info", message=msg))
+        return
+    try:
+        target = float(target)
+    except (TypeError, ValueError):
+        return
+    if target <= 0:
+        return
+    if est > target * SPEECH_TOLERANCE:
+        msg = ("口播粗估 ≈%.1fs 超出目标 %.0fs 的 %.0f%%（容差 %.0f%%）：大概要删句或加段。"
+               "**这是估算**，实测时间轴才是真源"
+               % (est, target, (est / target - 1) * 100, (SPEECH_TOLERANCE - 1) * 100))
+        rows.append(dict(level="warn", path="$", code="speech_budget_over", message=msg))
+    elif est < target * 0.6:
+        msg = ("口播粗估 ≈%.1fs 只到目标 %.0fs 的 %.0f%%：大概率需要更多台词或更长的 hold。"
+               "**这是估算**，实测时间轴才是真源" % (est, target, est / target * 100))
+        rows.append(dict(level="warn", path="$", code="speech_budget_under", message=msg))
+
+
 def check_craft(script, design, rows):
     """跨文件：statement 的 big 是否真的比 text 短、字幕与大字是否撞句。"""
     lines = [ln for ln in (script.get("lines") or []) if isinstance(ln, dict)]
@@ -188,6 +262,10 @@ def main(argv=None):
     ap.add_argument("--design", default="", help="design.json 路径（缺省找 cwd/work/design.json）")
     ap.add_argument("--strict", action="store_true", help="warning 也算失败（退出码 1）")
     ap.add_argument("--json", action="store_true", dest="as_json", help="机读输出")
+    # 落盘一份给下游读：独立终检要拿 warning 清单逐条要答复（reviewscore.check_warn_answers），
+    # 而 stdout 会被 make.py 吞掉/转发。--out 与 --json 写的是**同一份** payload（单一口径）。
+    ap.add_argument("--out", dest="out_json", default="",
+                    help="把机读结果同时写到这个路径（如 work/precheck.json）")
     args = ap.parse_args(argv)
 
     path = Path(args.path).expanduser() if args.path else FC._default_path()
@@ -262,19 +340,28 @@ def main(argv=None):
 
     # ---- 3) 版式节奏与大字号（脚本层） ----
     check_scene_rhythm(script, rows)
+    check_speech_budget(script, rows)          # 口播时长粗筛（只 warn；实测才是真源）
     bigs = check_craft(script, design if isinstance(design, dict) else None, rows)
 
     errors = [r for r in rows if r["level"] == "error"]
     warns = [r for r in rows if r["level"] == "warn"]
     failed = bool(errors) or (bool(args.strict) and bool(warns))
 
+    payload = {
+        "ok": not failed, "file": str(path), "design": str(dpath) if dpath else "",
+        "design_state": design_state, "dark": bool(dark), "bigs": bigs,
+        "errors": errors, "warnings": warns,
+        "counts": {"errors": len(errors), "warnings": len(warns)},
+    }
+    if args.out_json:
+        try:
+            op = Path(args.out_json)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            op.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError as e:
+            print("[precheck] WARN: --out 写不进去（%s）：%s（本次结论不受影响）" % (args.out_json, e))
     if args.as_json:
-        sys.stdout.write(json.dumps({
-            "ok": not failed, "file": str(path), "design": str(dpath) if dpath else "",
-            "design_state": design_state, "dark": bool(dark), "bigs": bigs,
-            "errors": errors, "warnings": warns,
-            "counts": {"errors": len(errors), "warnings": len(warns)},
-        }, ensure_ascii=False, indent=2) + "\n")
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     else:
         print("[precheck] %s" % path)
         if design_state == "loaded":

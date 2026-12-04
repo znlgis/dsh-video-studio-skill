@@ -839,6 +839,7 @@ def st_layout(script, work, lines=None):
     json.dump(tl, open(os.path.join(work, "timeline.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=1)
     n_srt = K.write_srt(tl["scenes"], os.path.join(work, "sub.srt"))
+    _lint_srt(work, tl)
     # 同上：设计计划自带 theme，不能假定 theme_id 一定在内置表里（见 _theme_for 的注释）
     # 没有内置主题表：theme 必须由计划自带（design 路径一定有）
     theme = (plan.get("theme") if not plan["legacy"] else None)
@@ -2824,6 +2825,44 @@ def _qa_deep(film, work, tl, script, theme=None, transition_windows=None):
 
 
 # ---------------------------------------------------------------- 母版预览
+def _lint_srt(work, tl):
+    """字幕可读性 lint（sublint.py）：行宽 / 字每秒 / 时长 / 重叠。
+
+    为什么放在 sub 阶段而不是 qa：这是**零帧成本**的判据（只读 sub.srt），在渲染前就能
+    拦住"16 个字只有 0.9 秒"这类成片里根本来不及读的问题；等 QA 才发现时已经花了整片
+    渲染时间。结果同时落 work/sub-lint.json，供 QC 报告与独立评审引用。
+    """
+    path = os.path.join(work, "sub.srt")
+    if not os.path.exists(path):
+        return []
+    try:
+        import sublint as SL
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            cues = SL.parse_srt(fh.read())
+        # 竖屏一行放不下 16 字：按 timeline 的画布高宽判，与 layoutkit profile 同源。
+        portrait = int(tl.get("h") or 0) > int(tl.get("w") or 0)
+        rows = SL.lint_cues(cues, max_chars=(12 if portrait else 16))
+    except Exception as e:                                  # noqa: BLE001
+        print("   [WARN] 字幕可读性 lint 没跑成：%s" % e)
+        return []
+    out = os.path.join(work, "sub-lint.json")
+    try:
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump(dict(cues=len(cues), issues=rows), fh, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+    errs = [r for r in rows if r.get("level") == "error"]
+    warns = [r for r in rows if r.get("level") == "warn"]
+    if errs:
+        print("   [WARN] 字幕可读性 %d error / %d warn（改 sub 文本或时长；详见 %s）"
+              % (len(errs), len(warns), out))
+        for r in errs[:5]:
+            print("      #%s %s：%s" % (r.get("cue"), r.get("code"), r.get("message")))
+    elif warns:
+        print("   [note] 字幕可读性 %d warn -> %s" % (len(warns), out))
+    return rows
+
+
 def st_review(tl, work, script, out_mp4, report_path=""):
     """独立终检评审包：--stage review -> work/review/（PACKET.md / packet.json / 帧 / 联系表）。
 
@@ -2976,6 +3015,76 @@ def st_review(tl, work, script, out_mp4, report_path=""):
         print("   [WARN] REVIEWER-BRIEF.md 写不出来：%s" % e)
     print("   评审包:", md)
     print("   清单  :", pj)
+    # ---- 评审回执复算（reviewscore.py）----
+    # 独立评审最容易腐化的地方是"模型自己给的分数/结论直接当真"。这里只做一件事：
+    # 如果评审已经把回执写成 work/review/REVIEW.json，就按固定权重**复算**一遍，
+    # 并把它自填的 weighted_score / passed / blocking_issue_count 与复算值逐项比对。
+    # 不一致就报出来（REVIEW_*_MISMATCH），并在 gates 里说明"评审自证不一致"。
+    # 没有回执时明确打印 skipped——没评审 ≠ 评审通过。
+    score_json = os.path.join(outdir, "SCORE.json")
+    receipt = os.path.join(outdir, "REVIEW.json")
+    score_note = "未评审（没有 work/review/REVIEW.json）：复算本次 skipped"
+    score_payload = None
+    if os.path.exists(receipt):
+        try:
+            import reviewscore as RS
+            with open(receipt, encoding="utf-8") as fh:
+                payload = json.load(fh)
+            score_payload = RS.evaluate(payload)
+            with open(score_json, "w", encoding="utf-8") as fh:
+                json.dump(score_payload, fh, ensure_ascii=False, indent=1)
+            if score_payload.get("passed"):
+                score_note = "复算通过（%s 分，阻断 %d 条）-> %s" % (
+                    score_payload.get("weighted_score"), len(score_payload.get("blocking") or []),
+                    score_json)
+            else:
+                score_note = "复算**不通过**（%s 分，阻断 %s）-> %s" % (
+                    score_payload.get("weighted_score"),
+                    (score_payload.get("blocking") or ["无"])[:3], score_json)
+            print("   评审复算:", score_note)
+        except Exception as e:                              # noqa: BLE001
+            score_note = "评审回执读不了/复算失败：%s" % e
+            print("   [WARN]", score_note)
+    else:
+        print("   [note]", score_note)
+    # ---- warning 答复完整性（reviewscore.check_warn_answers）----
+    # precheck/filmcheck 的 warning 过去没有任何机制强制回应，"已知风险没人处理"于是静默带进
+    # 交付。这里要求：precheck --out 落盘的每条 warning，评审回执里都要有一条答复
+    # （ACCEPTED_WITH_REASON / REVISED + evidence）。没有答复就明说"未答复 N 条"，
+    # 而不是让 review 阶段看起来一切正常。
+    warn_note = ""
+    warn_payload = None
+    pcheck = os.path.join(os.path.dirname(os.path.abspath(str(work))), "precheck.json")
+    if not os.path.exists(pcheck):
+        pcheck = os.path.join(str(work), "..", "precheck.json")
+    answers = os.path.join(outdir, "ANSWERS.json")
+    if os.path.exists(pcheck) and os.path.exists(answers):
+        try:
+            import reviewscore as RS
+            with open(pcheck, encoding="utf-8") as fh:
+                warns_doc = json.load(fh)
+            with open(answers, encoding="utf-8") as fh:
+                ans_doc = json.load(fh)
+            warn_payload = RS.check_warn_answers(warns_doc, ans_doc)
+            if warn_payload.get("ok"):
+                warn_note = "warning 已逐条答复（%d 条）" % len(warns_doc.get("warnings") or [])
+            else:
+                warn_note = "warning **未答复** %d 条 / 无效 %d 条" % (
+                    len(warn_payload.get("unanswered") or []),
+                    len(warn_payload.get("invalid") or []))
+                for it in (warn_payload.get("unanswered") or [])[:5]:
+                    print("   [WARN] 未答复:", it)
+            print("   告警答复:", warn_note)
+        except Exception as e:                              # noqa: BLE001
+            warn_note = "告警答复校验失败：%s" % e
+            print("   [WARN]", warn_note)
+    elif os.path.exists(pcheck):
+        warn_note = ("precheck 有 warning 但缺 %s：本次**未答复**（没查 != 通过）"
+                     % os.path.relpath(answers, outdir))
+        print("   [note]", warn_note)
+    else:
+        warn_note = "没有 work/precheck.json：告警答复校验本次 skipped"
+        print("   [note]", warn_note)
     # 这里不能用 ✓/✗：Windows 控制台代码页是 GBK，print 会 UnicodeEncodeError 直接把
     # 整个 stage 打崩（帧和清单都写好了，退出码却是异常）。终端输出只用 ASCII 安全字符。
     print("   下一步: 派一个**干净上下文**的 subagent，只给它 %s 与上面的清单；"
@@ -2991,9 +3100,16 @@ def st_review(tl, work, script, out_mp4, report_path=""):
                     "%d/%d 张（缺 %d 张，评审会缺证据）" % (len(made), total_want,
                                                           total_want - len(made)))
         else:
+            extra = ""
+            if score_payload is not None:
+                extra = "；评审回执已复算：%s（%s 分）" % (
+                    "通过" if score_payload.get("passed") else "不通过",
+                    score_payload.get("weighted_score"))
+            if warn_note:
+                extra += "；" + warn_note
             lg.ok("R1", "独立终检评审包",
-                  "%d 段 x2 帧 + 清单 + 门禁摘要已产出（**要人/评审 agent 看过才算过**）"
-                  % len(marks))
+                  "%d 段 x2 帧 + 清单 + 门禁摘要已产出（**要人/评审 agent 看过才算过**）%s"
+                  % (len(marks), extra))
     return md
 
 
@@ -3661,6 +3777,54 @@ def _resolve_scenes(scenes_arg, script_path) -> str:
 
 
 # ---------------------------------------------------------------- main
+# 本次进程持有的渲染锁（work/.render-lock）；atexit 时按 token 释放。
+_RENDER_LOCK = {"path": "", "token": ""}
+
+
+def _release_render_lock():
+    """释放本进程持有的渲染锁（只删自己的，token 不符不动手）。"""
+    if not _RENDER_LOCK.get("token"):
+        return
+    try:
+        import lockfile as _LK
+        _LK.release(_RENDER_LOCK["path"], _RENDER_LOCK["token"])
+    except Exception:                                   # noqa: BLE001
+        pass
+    _RENDER_LOCK["path"] = ""
+    _RENDER_LOCK["token"] = ""
+
+
+def _acquire_render_lock(work, *, stale_s=30.0):
+    """对 work 取跨进程写锁；已被活着的进程持有时**直接拒绝本次运行**。
+
+    为什么拒绝而不是等待：两个 render 对同一个 work 并发跑时，分块与 manifest 会互相
+    覆盖，产物半新半旧而两边都返回 0——"等一会儿"只会让事故更晚暴露。这里要求用户
+    要么等对方跑完，要么换一个 --work（或删掉陈旧锁：进程已死会自动判陈旧）。
+
+    锁放在 <work>/.render-lock；只读阶段（--stage explain 之类）不经过 main 的这条路径。
+    """
+    import atexit
+    try:
+        import lockfile as _LK
+    except Exception:                                   # noqa: BLE001
+        print("   [WARN] 没有 lockfile.py：本次不做并发保护（两个窗口同时跑会互相踩）", flush=True)
+        return ""
+    path = os.path.join(str(work), ".render-lock")
+    token = _LK.acquire(path, stale_s=stale_s, instance="render")
+    if not token:
+        st = _LK.status(path, stale_s)
+        holder = st.get("holder") or {}
+        raise SystemExit("[并发冲突] %s 正被另一个 render 占用（pid=%s%s）。\n"
+                         "  等它跑完，或换一个 --work；确认它已死后重跑（锁超过 %.0fs 自动判陈旧）。"
+                         % (path, holder.get("pid"),
+                            ("，since=" + str(holder.get("since"))) if holder.get("since") else "",
+                            stale_s))
+    _RENDER_LOCK["path"] = path
+    _RENDER_LOCK["token"] = token
+    atexit.register(_release_render_lock)
+    return token
+
+
 def main():
     _setup_stdio()
     ap = argparse.ArgumentParser(description="video-studio 编排器")
@@ -3840,6 +4004,11 @@ def main():
         os.makedirs(a.work, exist_ok=True)
     except OSError as e:
         raise SystemExit("[工作目录不可用] %s：%s（--work 指到一个能写的目录）" % (a.work, e)) from e
+    # ---- 并发守卫：同一个 work 同时只允许一个 render 写 ----
+    # 两窗口对同一 work 跑 --stage frames 会互相覆盖/删分块，产物半新半旧，两边都返回 0。
+    # 这里用跨进程锁把它变成一句明确拒绝；释放放在 atexit（main 有多处 return 分支，
+    # 用 with/try-finally 包裹会让整个函数体缩进，改动面太大）。
+    _acquire_render_lock(a.work)
     script = load_script(a.script)
     engine = _engine(script, a.engine or None)
     if engine not in ("pil", "web"):

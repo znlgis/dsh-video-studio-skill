@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.6.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.7.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -144,7 +144,7 @@ python <SKILL_DIR>/scripts/seal.py --work work --out out --dest work/sealed --ve
 <details><summary>等价的分步命令（要细调某个阶段时用）</summary>
 
 ```bash
-# 环境自检（可选，129 条断言，不联网）
+# 环境自检（可选，138 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
 # 问诊 8 题（一次问完）+ 出方案 + 确认
 python <SKILL_DIR>/scripts/intake.py --work work --questions --json --topic "AI 大模型的三年"
@@ -240,7 +240,7 @@ skills/video-studio/
   scripts/make.py            一条命令推进整条产线（next/new/auto/verify/fix/report；低 token 编排器，转发给 intake/propose/render）
   scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
   scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
-  scripts/selfcheck.py       回归自检（129 条针对真实缺陷的断言）
+  scripts/selfcheck.py       回归自检（138 条针对真实缺陷的断言）
   scripts/precheck.py        Tier 0 静态预检（0 帧）：复用 filmcheck 契约 + 转场/版式/大字风险项（深色 wipe、同 type 连坐）
   scripts/seal.py            交付前冻结评审材料（film/QC/review/剧本/设计/gates -> MANIFEST.json，--verify 复验）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
@@ -267,6 +267,23 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/footagekit.py      素材线取材层（load_footage / probe / fetch / transcribe / locate / 画面治理滤镜）
   scripts/footageedit.py     素材线剪辑层（build_edl / check_edl / cut_shots / mix_tracks / write_ass / assemble）
   scripts/footageqa.py       素材线专属门禁 F1–F9（越界 / 烧录字幕残留 / 水印残留 / 音画等长 / 署名 / 旁白主导…）
+  scripts/platforms.py       平台交付规格矩阵（抖音/视频号/小红书/B站/快手：画幅·时长上限·安全区；声明与实测分离）
+  scripts/sublint.py         字幕可读性 lint（行宽 / 字每秒 / 时长 / 重叠）+ 拆句不丢字 + 按字数分配时长
+  scripts/reviewscore.py     独立评审复算（八维固定权重 / 阻断问题 / 自证一致性 / warning 答复完整性）
+  scripts/issueledger.py     问题级生命周期台账（上轮未闭环的问题本轮不许消失；修复需真实改版）
+  scripts/fsguard.py         输出/删除守卫（输出不许覆盖源；删除必须三条件都满足，走回收目录）
+  scripts/lockfile.py        跨进程文件锁 + 心跳（多窗口同跑一个 work 时防互相踩）
+  scripts/jianying_check.py  剪映草稿结构校验（duration 整数微秒 / material_id 必须存在 / 三份 body 一致）
+  scripts/qa_metrics.py      成片阈值扩容（黑/白帧占比 / 闪烁交替 / 冻结 / 跳变 / ASL / 锐度；三档 ok=True/False/None）
+  scripts/progress.py        渲染进度与取消（原子写 work/progress.json + CancelToken + 信号注册）
+  scripts/lookrange.py       定向抽帧规划（按 timeline 把 [a,b] 秒换算成段内采样点，越界报错）
+  scripts/exec_locate.py     可执行文件定位（PATH -> 额外目录 -> 登录 shell 兜底，带缓存与版本回显）
+  scripts/neglib.py          跨片近似重复检测（设计骨架 2-gram + Jaccard）+ 26 条负例库 -> R1 检查项
+  scripts/refindex.py        references 索引自检（缺标题/坏链/重号/孤儿/死数字；check + inventory）
+  scripts/ctxbudget.py       上下文预算分批（超限**不截断**，返回可恢复的范围指引）
+  scripts/capmatrix.py       能力矩阵（声明 vs 观测分离；inferred 声明必须标 UNVERIFIED_DECLARATION）
+  tools/drift_check.py       文档-代码漂移守卫（selfcheck 条数口径 + 文档引用的文件必须真实存在）
+  tools/clean_work.py        清理守卫 CLI（只删 work 下白名单子目录；默认 dry-run，--trash 走回收目录）
   requirements.txt           Python 依赖（必需 / 强烈建议 / 可选三档，带注释）
   assets/film.json           测试夹具（含 bpm / music / sfx.cues / 逐句 hold；不是给用户抄的模板）
   assets/scenes.py           技能内置渲染器（10 类构图 + draw_frame + cues() 钩子；--scenes 的默认回退）
@@ -427,7 +444,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**129 条**断言）。
+查的是"技能本身还能不能出片"（**138 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 

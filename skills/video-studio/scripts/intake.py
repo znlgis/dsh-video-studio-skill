@@ -561,8 +561,44 @@ def brief_text(data):
     return "，".join(p for p in parts if p)
 
 
+def platform_route(data):
+    """从已答内容里推断投放平台（platforms.py 的关键词表），**不新增第 9 题**。
+
+    为什么挂在路由而不是问诊单：问诊 8 题是硬约束（多一题就多一轮往返），而平台
+    通常已经从题材/补充要求里说出来了（"发抖音的""做条小红书的"）。猜不到就返回 None，
+    并在 --finalize 的输出里明说"没识别平台：按通用规格出片"，绝不静默套一个默认平台
+    （套错了等于用 B 站规格做抖音片，成片上下字幕被盖住还没人知道）。
+    """
+    answers = (data or {}).get("answers") or {}
+    text = " ".join(str(answers.get(k) or "") for k in ("topic", "note"))
+    try:
+        import platforms as P
+        return P.detect_platform(text)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def platform_brief(data):
+    """把平台规格翻成一句人话（含安全区与时长上限），给 --finalize 打印与交付前对照。"""
+    pid = (data or {}).get("platform") or platform_route(data)
+    if not pid:
+        return "投放平台：未识别（按通用规格出片；要按平台规格出片，在 note 里写「发抖音」这类字样）"
+    try:
+        import platforms as P
+        s = P.spec_for(pid)
+        sa = s["safe_area"]
+        return ("投放平台：%s（%dx%d / %s / 上限 %ss）安全区 上%.0f%% 下%.0f%% 左%.0f%% 右%.0f%% — %s"
+                % (s["name"], s["size"][0], s["size"][1], s["aspect"],
+                   s["max_duration_s"] or "无", sa["top_pct"], sa["bottom_pct"],
+                   sa["left_pct"], sa["right_pct"], s["note"]))
+    except Exception as e:                              # noqa: BLE001
+        return "投放平台：%s（规格读不出来：%s）" % (pid, e)
+
+
 def save(work, data):
     data["schema"] = SCHEMA
+    # 平台是**推断字段**（不是第 9 题）：写进 intake.json 供 downstream 读，猜不到就是 None。
+    data["platform"] = platform_route(data)
     _atomic_write(intake_path(work), json.dumps(data, ensure_ascii=False, indent=1))
     return intake_path(work)
 

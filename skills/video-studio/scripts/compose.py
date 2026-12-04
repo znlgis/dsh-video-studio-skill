@@ -464,7 +464,10 @@ def st_compose(footage, work, out, spec, args):
     sub_ass = spec.get("subtitle")
     ap = (work / sub_ass) if sub_ass else None
     if ap is not None and ap.exists():
-        chain.append("[%s]ass=filename='%s',format=yuv420p[vout]" % (cur, ap.name))
+        # 绝对路径也行：转义后进滤镜串（盘符冒号 / [ ] , ; 会被解析成选项边界，
+        # 只写 ap.name 时文件名带这些字符就崩）。转义实现只有一份：filmkit.escape_filter_path。
+        chain.append("[%s]ass=filename='%s',format=yuv420p[vout]"
+                     % (cur, K.escape_filter_path(ap.resolve())))
         vf_cwd = str(ap.parent)
     elif ap is not None:
         # 声明了 subtitle 却找不到文件 = 契约错误，必须 exit 2（与"缺图层 png"同口径）。

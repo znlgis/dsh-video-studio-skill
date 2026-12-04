@@ -622,12 +622,14 @@ def write_ass(timeline, footage, path):
     return {"path": str(path), "lines": len(ev)}
 
 def ass_filter(path):
-    """ASS 滤镜参数：用相对文件名（配合 cwd）。
+    """ASS 滤镜参数：转义后的**绝对路径**（不再依赖 cwd）。
 
-    Windows 上写绝对路径会撞盘符冒号：ass=filename='D:/a/b.ass' 直接解析失败
-    （报 No option name near '/a/b.ass'）。所以 assemble 会 cd 到 ass 目录再引用文件名。
+    以前用"cd 到 ass 目录 + 只写文件名"绕 Windows 盘符冒号，但这只在文件名不含
+    [ ] , ; ' 时成立——文件名带这些字符时滤镜串照样被拆坏（素材从网上下载时很常见）。
+    现在统一走 filmkit.escape_filter_path()：反斜杠归一 + 特殊字符前置反斜杠 + 单引号包裹，
+    绝对路径也能安全进滤镜串；assemble 仍保留 cwd（对同名相对资源无害）。
     """
-    return "ass=filename='%s'" % Path(path).name
+    return "ass=filename='%s'" % filmkit.escape_filter_path(Path(path).resolve())
 
 
 # ============================================================================
@@ -692,6 +694,16 @@ def assemble(footage, work, out_path, *, ass_path=None, crf=19, preset="medium")
                          % (vd, ad, abs(vd - ad)))
     out_path = Path(out_path).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    # 输出不许覆盖源：素材线同样是"同目录同名前缀"的高危区（silent.mp4 / mix.wav / film.mp4）。
+    filmkit.guard_output(str(out_path), str(silent), str(mix))
+    # 整段合成共享一个总时限：两遍 loudnorm + 时长探测 + 编码，每步单看都远小于单步上限。
+    with filmkit.Deadline(filmkit._RUN_TIMEOUT_S, "素材线成片合成（loudnorm + 探测 + 编码）"):
+        return _assemble_encode(footage, silent, mix, out_path, ass_path, vd,
+                                crf=crf, preset=preset)
+
+
+def _assemble_encode(footage, silent, mix, out_path, ass_path, vd, *, crf, preset):
+    """assemble 的编码主体（由 assemble 在 Deadline 内调用）。"""
     af = filmkit.loudnorm_two_pass(str(mix), target_i=-16.0, target_tp=-2.2) or ""
     cmd = [filmkit.FFMPEG, "-v", "error", "-y", "-i", str(silent), "-i", str(mix)]
     if ass_path:

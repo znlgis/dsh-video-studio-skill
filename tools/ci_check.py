@@ -89,7 +89,11 @@ LOCAL_MODULES = {"filmkit", "sfxkit", "scorekit", "webengine", "qa_frames", "ren
                  # 参数化配乐编排器（不提供曲风表，按参数现场编排）
                  "musicgen",
                  # 素材剪辑生产线（footage 模式）：取材层 / 剪辑层 / 专属门禁 / 入口
-                 "footagekit", "footageedit", "footageqa", "footage"}
+                 "footagekit", "footageedit", "footageqa", "footage",
+                  # 平台交付规格 / 字幕可读性 lint / 评审复算 / 问题级台账 / 输出守卫
+                  "platforms", "sublint", "reviewscore", "issueledger", "fsguard", "exec_locate",
+                  "lockfile", "jianying_check", "qa_metrics", "progress", "lookrange", "neglib",
+                  "refindex", "ctxbudget", "capmatrix"}
 MAX_FILE_BYTES = 400 * 1024
 # frontmatter description 的硬上限（理由见 t_manifest）：这行文字**每一轮**都进上下文，
 # 而它的读者只有“要不要触发技能”这一个判断。能力细节属于正文，不属于这一行。

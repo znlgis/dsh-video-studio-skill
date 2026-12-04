@@ -1,3 +1,74 @@
+## 3.7.0 — 跨项目移植：交付硬判据 / 字幕可读性 / 评审复算 / 并发守卫
+
+> 这一版来自一次「横向盘点」：把 D:\self\code\sp 下 5 个项目（dsh-ffmpeg / dsh-lovideo /
+> dsh-montagex / dsh-openfilm / metaontic-video）里被真实用户打出来的判据，挑出本仓缺的 30 项移植过来。
+> 原则没变：**只补缺口，不改已有阈值**；每一条都是「原本查不出来 / 原本会静默通过」的那种。
+> selfcheck 129 → 138 条，仓库体检仍是 18 项全绿，金帧像素不变。
+
+### 新增 · 交付正确性（防「假绿」）
+
+- **probe_checked / probe_error**：ffprobe 读不出来时 probe() 仍返回 {}（给显示用），但**门禁必须用
+  probe_checked()**，它在读不出来时抛错并带出真实原因。以前 qa_report 与拼接段探测都拿 {} 往下推，
+  坏文件退化成「没读到 = 没检查」。
+- **guard_output**：输出路径不许与任一源文件同一（samefile / (dev,ino) / normcase 三档）。本仓大量
+  「同目录同名前缀」产物，out 撞上输入时 ffmpeg 会先截断再读，成片变 0 字节而返回码仍是 0。
+- **Deadline**：多步 ffmpeg 流程共享**总**时限（_run 读 ambient 栈顶），mux（2 遍 loudnorm + 2 次探测 + 封装）
+  与素材线 assemble 都包进去了。以前每步 900s 各自计时，「每步都没超时、整条链路超时」抓不住。
+- **escape_filter_path**：滤镜路径转义（盘符冒号 / [ ] , ; / 单引号）。以前靠「cd 到字幕目录 + 只写文件名」
+  绕 Windows 盘符冒号，文件名带这些字符时照样被拆坏。
+- **_stderr_brief 统一**：mux 失败也走同一份「末三行」摘要，不再裸 [:800] 截断。
+
+### 新增 · 平台与字幕
+
+- **platforms.py**：抖音 / 视频号 / 小红书 / B 站 / 快手 / generic 的画幅、时长上限、安全区矩阵；
+  每条带 source（official_verified / observed / inferred）+ verified_at，**inferred 在 --list 里显式标 ⚠️**；
+  未知平台抛错不回落 generic。intake 从题材/补充要求里推断平台（**不加第 9 题**），猜不到就明说「按通用规格」。
+- **sublint.py**：字幕可读性四条阈值（单行 ≤16 字 / ≤17 字每秒 / ≥0.83s / ≤7s，竖屏 12 字）+ 拆句不丢字
+  + 按字数分配时长。qatext 只查「字压字」、G7 只数条数，「16 个字只有 0.9 秒」两处都查不到。
+  render 的 sub 阶段直接跑它并落 work/sub-lint.json（零帧成本）。
+
+### 新增 · 评审与问题生命周期
+
+- **reviewscore.py**：八维固定权重复算总分、阻断问题（CRITICAL/MAJOR 且未 VERIFIED）、**自证一致性**
+  （报告自填的 score/passed/blocking 与复算不符即 MISMATCH 且不放行）、warning 答复完整性。
+- **issueledger.py**：问题级生命周期台账（上轮 CRITICAL 本轮不许消失 / RESOLVED 必须真改版 / 严重度不可降级）。
+- **render --stage review 接入**：有 work/review/REVIEW.json 就复算并落 SCORE.json；有 precheck.json +
+  ANSWERS.json 就校验每条 warning 都有人答复（未答复 N 条会写进 R1 明细）。
+
+### 新增 · 流程健壮与可诊断
+
+- **lockfile.py**：跨进程文件锁（原子建锁 + 心跳 + 陈旧判定 + 只删自己的锁）；**render 已接入**：
+  同一 work 并发跑会被明确拒绝，不再互相覆盖分块。
+- **progress.py / lookrange.py / exec_locate.py**：进度与取消（原子写 + CancelToken + 信号）、
+  定向抽帧规划（区间 -> 段内采样点，越界报错）、可执行文件定位（PATH -> 额外目录 -> 登录 shell，带版本回显）。
+- **fsguard.py / tools/clean_work.py**：删除三条件守卫（在 roots 内 / 不是 roots 本身 / 无运行中标记）
+  + 走回收目录；清理工具默认 dry-run。
+- **jianying_check.py**：剪映草稿结构校验（duration 整数微秒 / material_id 必须存在 / target_timerange 整数
+  / 媒体路径存在 / 三份 body 一致），把「导出后打不开」提前成本地失败。
+- **precheck --out**：机读结果可落盘（下游评审要读 warning 清单）。
+
+### 新增 · 质检加硬（未接进主流程，可单独调用）
+
+- **qa_metrics.py**：黑/白帧占比、闪烁交替计数、冻结时长、跳变、ASL、锐度；三档 ok=True/False/**None**
+  （没数据 = 没查）。qa_frames 追加 extended_metrics() 适配层。
+- **neglib.py**：跨片近似重复检测（设计骨架 2-gram + Jaccard ≥0.9）+ 26 条负例库（可直接变成 R1 检查项）。
+
+### 新增 · 知识与上下文
+
+- **refindex.py**：references 索引自检（缺标题 / 坏链 / 重号 / 孤儿 / 死数字）。
+- **tools/drift_check.py**：文档-代码漂移守卫（文档里的 selfcheck 条数、引用的 scripts/tools/assets 路径必须真实存在；
+  反向教训来自 montagex：文档写着 scripts/video/seam-check.sh，全仓不存在）。
+- **ctxbudget.py**：评审材料按预算分批，**超限不截断**，返回可恢复的范围指引。
+- **capmatrix.py**：能力矩阵（声明 vs 观测分离；inferred 声明必须报 UNVERIFIED_DECLARATION；没探测恒 skipped）。
+- **precheck 口播时长粗筛**：汉字 0.25s/字 + 标点 + 拉丁/2.6，超目标 25% 给 warn。**铁律 4 不变**：
+  它只在写稿阶段做粗筛，排轴仍以 TTS 实测为唯一真源（提示语里写死这句话）。
+
+### 自检与体检
+
+- selfcheck **129 → 138 条**：130 probe_checked 三态、131 guard_output、132 滤镜路径转义、133 Deadline、
+  134 负路径必须失败、135 平台规格、136 字幕可读性、137 评审复算与问题台账、138 输出守卫/跨进程锁/剪映结构。
+  全量 **PASS 138 / FAIL 0 / SKIP 0**；仓库体检 **PASS 18 / FAIL 0**；ruff 全绿；drift_check 0 漂移。
+
 ## 3.6.0 — Tier 0 静态预检 / 内容级硬判据 / 流程陷阱收口
 
 > 这一版来自一次 4 小时 10 分做出 8 分 48 秒成片的真实会话复盘。片子合格，但**返工占了大半时间**：
