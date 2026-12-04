@@ -19,6 +19,9 @@ qa_frames.py 已经把"逐帧解码 + 找闪烁/空窗/同步偏差"做完了，
   · black_frame_ratio([]) 是 None，不是 0.0 —— 0.0 会被下游读成"没有黑帧，通过"；
   · evaluate() 里缺 yavg / fps 的项记 level="skip"，且只要有任何 skip，
     顶层 ok 就是 None 而不是 True —— "7 项里查了 6 项"不等于通过。
+  · 单指标函数因"数据不足"返回 None（flicker 要 ≥3 帧、jump_cut 要 ≥2 帧、ASL 间隔
+    全为 0）时同样记 skip：那是没判，不是不合格。以前写 "pass" if ok else "fail"，
+    2 帧片会假报"闪烁失败"；1 帧片在 n <= 0 处直接 TypeError（实测）。
 CLI 退出码同步三档：0 全过 / 1 有 fail / 2 没数据没查（2 不是 0，别当通过）。
 
 阈值来源
@@ -320,6 +323,19 @@ def sharpness_ok(sobel_energy, thresh=SHARPNESS_MIN):
 
 
 # ---------------------------------------------------------------- 汇总判定
+def _level_of(ok):
+    """三档判决 -> item.level：None 一律 skip（没数据既不是不合格，也不是通过）。
+
+    为什么单独一个函数：比较/分支前必须先判 None。以前 flicker 用
+    「"pass" if sc["ok"] else "fail"」，ok=None 落进 else 变成假 fail；jump_cut 把
+    None 直接拿去比较 n <= 0 则抛 TypeError（1 帧片）。这种"缺数据 -> 假失败/崩溃"
+    比漏判更伤：报告指着一个不存在的缺陷让人重渲。
+    """
+    if ok is None:
+        return "skip"
+    return "pass" if ok else "fail"
+
+
 def evaluate(report, fps=None):
     """把一份量好的 report 判成 pass / fail / skip 清单。
 
@@ -371,9 +387,15 @@ def evaluate(report, fps=None):
         add("flicker", "skip", None, None, "没数据（缺 fps，算不出时长上限），没查")
     else:
         sc = flicker_score(yavg, rate)
-        add("flicker", "pass" if sc["ok"] else "fail", sc["events"], sc["limit"],
-            "亮度符号交替 %d 次（上限 %d，时长 %.1fs）"
-            % (sc["events"], sc["limit"], sc["duration_s"] or 0.0))
+        level = _level_of(sc["ok"])
+        if level == "skip":
+            # 不到 3 帧：符号交替至少要两个差才可能翻转，判不了（以前记成 fail）。
+            add("flicker", "skip", None, sc["limit"],
+                "没数据（只有 %d 帧，闪烁至少要 3 帧才能判），没查" % len(yavg))
+        else:
+            add("flicker", level, sc["events"], sc["limit"],
+                "亮度符号交替 %d 次（上限 %d，时长 %.1fs）"
+                % (sc["events"], sc["limit"], sc["duration_s"] or 0.0))
 
     # ④ 冻结（diff 优先；没有就从 yavg 推）
     diff = _floats(rep.get("diff"))
@@ -386,9 +408,14 @@ def evaluate(report, fps=None):
         add("freeze", "skip", None, FREEZE_MAX_S, "没数据（缺 fps），没查")
     else:
         fs = freeze_seconds(diff, rate)
-        add("freeze", "pass" if fs <= FREEZE_MAX_S else "fail", round(fs, 3), FREEZE_MAX_S,
-            "最长连续冻结 %.2fs（上限 %.1fs，tol=%.1f 级灰度）"
-            % (fs, FREEZE_MAX_S, FREEZE_TOL))
+        level = _level_of(None if fs is None else fs <= FREEZE_MAX_S)
+        if level == "skip":
+            add("freeze", "skip", None, FREEZE_MAX_S,
+                "没数据（算不出连续冻结时长），没查")
+        else:
+            add("freeze", level, round(fs, 3), FREEZE_MAX_S,
+                "最长连续冻结 %.2fs（上限 %.1fs，tol=%.1f 级灰度）"
+                % (fs, FREEZE_MAX_S, FREEZE_TOL))
 
     # ⑤ 跳变（非切点）
     if not yavg:
@@ -397,18 +424,27 @@ def evaluate(report, fps=None):
         add("jump_cut", "skip", None, 0, "没数据（缺 fps），没查")
     else:
         n = jump_cut(yavg, cuts, rate)
-        add("jump_cut", "pass" if n <= 0 else "fail", n, 0,
-            "非切点异常跳变 %d 处（上限 0，阈值 max(2×中位差, %.0f) 级灰度）"
-            % (n, JUMP_FLOOR))
+        if n is None:
+            # 1 帧片：相邻差至少要 2 帧才有一个对，判不了（以前这里 TypeError）。
+            add("jump_cut", "skip", None, 0,
+                "没数据（只有 %d 帧，跳变至少要 2 帧才能判），没查" % len(yavg))
+        else:
+            add("jump_cut", _level_of(n <= 0), n, 0,
+                "非切点异常跳变 %d 处（上限 0，阈值 max(2×中位差, %.0f) 级灰度）"
+                % (n, JUMP_FLOOR))
 
     # ⑥ ASL 区间
     if len(cuts) >= 2:
         asl = asl_seconds(cuts)
-        ok = asl_ok(asl, ASL_LO_DEFAULT, ASL_HI_DEFAULT)
-        add("asl", "pass" if ok else "fail", round(asl, 3) if asl is not None else None,
-            [ASL_LO_DEFAULT, ASL_HI_DEFAULT],
-            "平均镜头长度 %.2fs（区间 %.1f~%.1fs）"
-            % (asl or 0.0, ASL_LO_DEFAULT, ASL_HI_DEFAULT))
+        level = _level_of(asl_ok(asl, ASL_LO_DEFAULT, ASL_HI_DEFAULT))
+        if level == "skip":
+            # 切点之间有 0 间隔（重复切点）：算不出 ASL，记没查而不是判失败。
+            add("asl", "skip", None, [ASL_LO_DEFAULT, ASL_HI_DEFAULT],
+                "没数据（切点间隔全为 0，算不出 ASL），没查")
+        else:
+            add("asl", level, round(asl, 3), [ASL_LO_DEFAULT, ASL_HI_DEFAULT],
+                "平均镜头长度 %.2fs（区间 %.1f~%.1fs）"
+                % (asl, ASL_LO_DEFAULT, ASL_HI_DEFAULT))
     else:
         add("asl", "skip", None, [ASL_LO_DEFAULT, ASL_HI_DEFAULT],
             "没数据（切点 %d 个，少于 2 个算不出 ASL），没查" % len(cuts))
@@ -655,6 +691,23 @@ def _selftest():
     case("锐度不足判 fail", t_sharpness_low)
     case("锐度达标判 pass / None 不算 False", t_sharpness_ok)
     case("正常片 7 项全 pass 且 code 齐全", t_normal_film_all_pass)
+    # ---- 数据不足：None 必须 skip，不许假 fail / 不许崩 ----
+    def t_two_frames_no_false_fail():
+        # V4 实测：2 帧时 flicker_score 返回 ok=None，过去被写成 fail（假失败）。
+        res = evaluate({"yavg": [50.0, 55.0], "fps": 30})
+        assert _item(res, "flicker")["level"] == "skip", _item(res, "flicker")
+        assert _item(res, "jump_cut")["level"] == "pass", _item(res, "jump_cut")
+        assert res["ok"] is None, res          # 有 skip 就不是通过
+
+    def t_one_frame_no_crash():
+        # V4 实测：1 帧时 jump_cut 返回 None，过去 n <= 0 直接 TypeError。
+        res = evaluate({"yavg": [50.0], "fps": 30})
+        assert _item(res, "jump_cut")["level"] == "skip", _item(res, "jump_cut")
+        assert _item(res, "flicker")["level"] == "skip", _item(res, "flicker")
+        assert res["ok"] is None, res
+
+    case("2 帧：闪烁记 skip 而不是假 fail", t_two_frames_no_false_fail)
+    case("1 帧：跳变记 skip 且不崩 TypeError", t_one_frame_no_crash)
     case("空 report 不崩且明确报没查", t_empty_report_is_none)
     case("空序列返回 None（不是 0.0）", t_empty_series_is_none)
     case("缺 fps 时相关项 skip、ok=None", t_missing_fps_is_skip)

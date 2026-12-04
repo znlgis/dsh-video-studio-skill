@@ -50,17 +50,22 @@ def _iter_segments(doc):
                 yield seg
 
 
-def _material_ids(doc):
-    ids = set()
+def _material_groups(doc):
+    """遍历 materials：dict（videos / audios 分组）与 list（无分组）两种形态都支持。"""
     mats = doc.get("materials") or {}
     if isinstance(mats, dict):
-        for group in mats.values():
-            for m in (group or []):
-                if isinstance(m, dict) and m.get("id"):
-                    ids.add(str(m["id"]))
+        for name, group in mats.items():
+            if isinstance(group, list):
+                yield str(name), [m for m in group if isinstance(m, dict)]
     elif isinstance(mats, list):
-        for m in mats:
-            if isinstance(m, dict) and m.get("id"):
+        yield "list", [m for m in mats if isinstance(m, dict)]
+
+
+def _material_ids(doc):
+    ids = set()
+    for _group, items in _material_groups(doc):
+        for m in items:
+            if m.get("id"):
                 ids.add(str(m["id"]))
     return ids
 
@@ -110,21 +115,37 @@ def check_draft(doc, *, base_dir="", check_media_paths=True):
                       % (dur, latest_end, abs(dur - latest_end)))
     if check_media_paths:
         base = str(base_dir or "")
+        # 真实剪映草稿的媒体路径在 materials[*].path：segment 只有 material_id 指向素材，
+        # 没有 _media_path 这种字段。过去只读 seg._media_path，而全仓没有任何生成器写它，
+        # 于是这条判据在**生产数据上恒不触发**——素材盘里的文件被删了，校验器照样说结构合法。
+        # 两个来源都收：materials 是权威（真实草稿），seg._media_path 兼容旧/合成草稿。
+        found = []
         for i, seg in enumerate(_iter_segments(doc)):
             path = seg.get("_media_path") or seg.get("media_path") or ""
-            if not path:
-                continue
-            if str(path).startswith("$"):
+            if path:
+                found.append(("第 %d 个 segment 的媒体路径" % i, path))
+        for group, items in _material_groups(doc):
+            for k, m in enumerate(items):
+                path = m.get("path") or ""
+                if path:
+                    found.append(("materials.%s[%d] 的媒体路径" % (group, k), path))
+        seen = set()
+        for label, path in found:
+            path = str(path)
+            if path in seen:
+                continue                    # 同一文件被多个素材引用：只报一次，别刷屏
+            seen.add(path)
+            if path.startswith("$"):
                 continue                    # 占位符：安装后由剪映侧替换
-            if not os.path.isabs(str(path)):
-                errors.append("第 %d 个 segment 的媒体路径既不是占位符也不是绝对路径：%r" % (i, path))
+            if not os.path.isabs(path):
+                errors.append("%s既不是占位符也不是绝对路径：%r" % (label, path))
                 continue
-            probe_path = str(path)
+            probe_path = path
             if base and not os.path.exists(probe_path):
                 alt = os.path.join(base, os.path.basename(probe_path))
                 probe_path = alt if os.path.exists(alt) else probe_path
             if not os.path.exists(probe_path):
-                errors.append("第 %d 个 segment 的媒体文件不存在：%s" % (i, path))
+                errors.append("%s指向的媒体文件不存在：%s" % (label, path))
     return dict(ok=not errors, errors=errors, warns=warns)
 
 
@@ -220,6 +241,15 @@ def _selftest():
             r = check_draft(doc, base_dir=d)
             assert any("媒体文件不存在" in e for e in r["errors"]), r["errors"]
 
+    def t_materials_path_missing():
+        with tempfile.TemporaryDirectory() as d:
+            # 真实剪映草稿的媒体路径只在 materials[*].path（segment 只有 material_id），
+            # 这条判据必须在那里触发——只查 seg._media_path 时它恒不触发。
+            doc = good()
+            doc["materials"]["videos"][0]["path"] = os.path.join(d, "nope.mp4")
+            r = check_draft(doc, base_dir=d)
+            assert any("媒体文件不存在" in e for e in r["errors"]), r["errors"]
+
     def t_bodies_inconsistent():
         with tempfile.TemporaryDirectory() as d:
             a = good()
@@ -243,6 +273,7 @@ def _selftest():
         ("字符串时间轴被抓", t_str_timerange),
         ("duration 与轨道不一致被抓", t_duration_mismatch),
         ("媒体文件缺失被抓", t_missing_media),
+        ("materials 路径缺失被抓", t_materials_path_missing),
         ("三份 body 不一致被抓", t_bodies_inconsistent),
         ("body 不足时明说没比", t_bodies_insufficient),
     ]:

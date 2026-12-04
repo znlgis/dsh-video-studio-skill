@@ -230,7 +230,18 @@ def check_speech_budget(script, rows):
 
 
 def check_craft(script, design, rows):
-    """跨文件：statement 的 big 是否真的比 text 短、字幕与大字是否撞句。"""
+    """大字层：big 是否超容量上限、整份剧本是否一个 big 都没有。返回 big 段数。
+
+    查什么（旧 docstring 说查"big 比 text 短 / 字幕撞句"，实现里其实没有，这里如实写）：
+      · big 的长度是否超过 scenes.py 的 STATEMENT_MAX_CHARS 上限。filmcheck 只对
+        statement 报 error，这里**所有类型**都提示（hero 的大字也会挤成多行/触发截断）；
+      · 整份剧本是否完全没有 big（>6 段时提示：全交给自动推导构图，画面容易同质化）。
+    不查什么：**「字幕与大字撞句」不在本函数**。它有唯一真源——filmcheck 的
+    dup_big_sub（跨字段文本比对，见 filmcheck.py）。precheck 只转调 filmcheck 的契约
+    判定，不在这里实现第二套规则；也不为它引进 PIL/numpy 重栈——本模块的前提是
+    0 帧、秒级（见文件头），一帧都不渲染。
+    design 参数只为调用签名兼容（main 里按 script/design/rows 传），当前不参与判定。
+    """
     lines = [ln for ln in (script.get("lines") or []) if isinstance(ln, dict)]
     cap, known = FC._statement_cap()
     if not known:

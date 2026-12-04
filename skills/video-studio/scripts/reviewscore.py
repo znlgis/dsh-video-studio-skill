@@ -25,12 +25,15 @@ src/businesses/film-production/reviews/review.rules.ts 把这类规则做成了�
 
 另外负责 warning 的收口：precheck/filmcheck 的每条 warning 都必须被答复
 （ACCEPTED_WITH_REASON 或 REVISED），"warning 没人回应"不再能滑过去。
+收口不只看 warnings 数组：清单自身也是一次判定。precheck/filmcheck 已经判失败
+（ok=false 或 errors 非空）时，答复核对直接 FAIL；清单 0 条 warning 时没有可答复
+对象，结论记 SKIP（没查 ≠ 通过），绝不宣布 PASS。
 
 三档语义（与仓库其他门禁一致）
 ------------------------------
 PASS 只在"真的算了、无 error、无 mismatch、且判定为通过"时成立；全维度都为 null
-不是 pass（REVIEW_NO_SCORED_DIMENSIONS）；输入不是合法 JSON 是退出码 2（"读不了"
-不等于"没通过"）。
+不是 pass（REVIEW_NO_SCORED_DIMENSIONS）；清单 0 条 warning 是 SKIP 不是 PASS
+（没执行不等于通过）；输入不是合法 JSON 是退出码 2（"读不了"不等于"没通过"）。
 
 用法
 ----
@@ -39,7 +42,7 @@ PASS 只在"真的算了、无 error、无 mismatch、且判定为通过"时成�
     python reviewscore.py --warns work/precheck.json --answers work/warn-answers.json
     python reviewscore.py --selftest
 
-退出码：0 通过 / 1 不通过 / 2 输入不合法。
+退出码：0 通过 / 1 不通过 / 2 输入不合法或没查（SKIP：没执行不等于通过）。
 """
 from __future__ import annotations
 
@@ -381,15 +384,71 @@ def _coerce_answer_rows(obj):
     raise ValueError('答复清单应是数组：[{"code","path","status","evidence"}, ...]')
 
 
+def _verdict_ok(verdict):
+    """三档结论 -> 兼容旧调用方的 "ok" 字段。SKIP 的 ok 是 None，不是 False。
+
+    为什么保留这个映射：False 是"判了、不合格"，None 是"没判"。两档混用会让
+    "这条没查"在回执里长得跟"不合格"一样（qa_metrics 的同一口径）。
+    """
+    return {"pass": True, "fail": False, "skip": None}[verdict]
+
+
+def _warn_meta(warns):
+    """从 warning 清单里读出"清单自身"的状态：ok / errors。
+
+    为什么必须读：清单不是一份中立的 warning 目录，它自己是 precheck/filmcheck 的一次
+    判定（--json 带 ok/errors）。只数 warnings 数组会留下洗白路径：上游判了失败、但正巧
+    0 条 warning，下游就宣布 PASS（实测就是这条）。
+    返回 {"ok": True|False|None, "errors": [字符串...], "checks": 0/1}。
+    """
+    if not isinstance(warns, dict):
+        # 裸数组：只有 warning 行，没有"清单自身状态"可读（老口径，按未知处理）。
+        return {"ok": None, "errors": [], "checks": 0}
+    raw_ok = warns.get("ok")
+    ok = raw_ok if isinstance(raw_ok, bool) else None
+    errors = []
+    raw_errors = warns.get("errors")
+    if isinstance(raw_errors, list):
+        for row in raw_errors:
+            if isinstance(row, dict):
+                errors.append("%s@%s: %s" % (row.get("code") or "error",
+                                             row.get("path") or "$",
+                                             row.get("message") or ""))
+            else:
+                # 字符串形态的 error 也要留一条（"有错"这个事实不能因为格式不标准就丢）。
+                errors.append(str(row))
+    elif raw_errors:
+        errors.append(str(raw_errors))
+    return {"ok": ok, "errors": errors, "checks": 1}
+
+
 def check_warn_answers(warns, answers):
     """核对每条 warning 是否都被答复：ok 只在"一条不漏且答复合规"时成立。
 
     warns 每行必须有 code+path（precheck/filmcheck 的 warning 行天然满足）；
     answers 的 status 只收 ACCEPTED_WITH_REASON / REVISED。ACCEPTED_WITH_REASON 必须写
     evidence（接受的理由），否则"接受"只是一句知道了——和没答复没区别。
+
+    判定必须纳入清单自身的 ok/errors（见 _warn_meta）：上游清单已经判失败时，答复再齐
+    也不能 PASS。返回三档 ok：True=通过 / False=不通过 / None=没查（清单 0 条 warning，
+    没有可答复对象；SKIP 不是 PASS）。调用方请按 verdict（pass/fail/skip）分支，别用
+    `if ok:` 两分法（None 会掉进 else 被当成失败）。
     """
+    meta = _warn_meta(warns)
     warn_rows = _coerce_warn_rows(warns)
     answer_rows = _coerce_answer_rows(answers)
+    source = []
+    # 上游清单自己的结论先入账：它是这一层收口的输入前提，不是背景信息。
+    if meta["ok"] is False:
+        source.append(_finding(
+            "WARN_SOURCE_NOT_OK",
+            "warning 清单自己判了失败（ok=false）：上游都没过，逐条答复不能把它洗成"
+            "通过；先把清单的 error 改掉再重跑"))
+    if meta["errors"]:
+        source.append(_finding(
+            "WARN_SOURCE_ERRORS",
+            "warning 清单带了 %d 条 error（%s）：error 不靠答复收口，必须改到清单 0 error"
+            % (len(meta["errors"]), "；".join(meta["errors"][:3]))))
     invalid = []
     unanswered = []
     keys = []
@@ -451,14 +510,36 @@ def check_warn_answers(warns, answers):
                 "warning %s@%s 没有任何答复：warning 不是建议，没人回应就不能算处理完"
                 % (code, path)))
 
+    # 三档合成：fail 优先（任何一条不合格就是不合格）；没有 fail 且没有可查对象时才是
+    # skip（0 条 warning = 这次没执行核对，不是通过）。
+    if source or unanswered or invalid:
+        verdict = "fail"
+    elif not keys:
+        verdict = "skip"
+    else:
+        verdict = "pass"
+    skip_reason = ""
+    if verdict == "skip":
+        skip_reason = ("warning 清单里 0 条 warning（清单自身 ok=%s）：没有可答复的对象，"
+                       "本次答复核对**没执行**——没查不等于通过，别把它当 PASS"
+                       % ("-" if meta["ok"] is None else str(meta["ok"]).lower()))
     return {
-        "ok": bool(not unanswered and not invalid),
+        "ok": _verdict_ok(verdict),
+        "verdict": verdict,
+        "skip_reason": skip_reason,
+        "source_ok": meta["ok"],
+        "source_errors": meta["errors"],
+        "source": [row["code"] for row in source],
+        "source_details": source,
         "unanswered": [row["code"] for row in unanswered],
         "invalid": [row["code"] for row in invalid],
         "unanswered_details": unanswered,
         "invalid_details": invalid,
         "checked_warnings": len(keys),
         "checked_answers": len(answer_rows),
+        "counts": {"warnings": len(keys), "answers": len(answer_rows),
+                   "unanswered": len(unanswered), "invalid": len(invalid),
+                   "source": len(source)},
     }
 
 
@@ -483,8 +564,10 @@ def _read_json(path, what):
 def from_files(review_json, warns_json=None, answers_json=None):
     """便捷装配：读文件 -> evaluate / check_warn_answers -> 合并成一个总判定。
 
-    返回 {ok, checks_run, review, warn_answers}；ok = 实际执行的每一部分都真的通过
-    （review 要 passed，warning 答复要一条不漏）。文件读不了抛 ValueError（退出码 2）。
+    返回 {ok, verdict, checks_run, review, warn_answers}；ok 三档：True = 每一部分都
+    真的通过（review 要 passed，warning 收口要 pass）；False = 有部分不通过；
+    None = 有部分"没查"（如 warning 清单 0 条 -> skip），没查不等于通过。
+    文件读不了抛 ValueError（退出码 2）。
     """
     if warns_json and not answers_json:
         raise ValueError("给了 --warns 却没给 --answers：warning 必须逐条答复，"
@@ -494,7 +577,9 @@ def from_files(review_json, warns_json=None, answers_json=None):
     if not review_json and not warns_json:
         raise ValueError("至少给一个动作：--review <json>，或 --warns <json> --answers <json>")
 
-    bundle = {"ok": True, "checks_run": [], "review": None, "warn_answers": None}
+    bundle = {"ok": True, "verdict": "pass", "checks_run": [],
+              "review": None, "warn_answers": None}
+    verdicts = []
     if review_json:
         payload = _read_json(review_json, "评审回执")
         # 允许文件是别的工具包出来的壳：{"review": {...}}，只在没有 dimensions 时拆壳。
@@ -504,14 +589,22 @@ def from_files(review_json, warns_json=None, answers_json=None):
         result = evaluate(payload)
         bundle["review"] = result
         bundle["checks_run"].append("review")
-        bundle["ok"] = bool(bundle["ok"] and result["passed"])
+        verdicts.append("pass" if result["passed"] else "fail")
     if warns_json:
         warns = _read_json(warns_json, "warning 清单")
         answers = _read_json(answers_json, "warning 答复")
         report = check_warn_answers(warns, answers)
         bundle["warn_answers"] = report
         bundle["checks_run"].append("warn_answers")
-        bundle["ok"] = bool(bundle["ok"] and report["ok"])
+        verdicts.append(report["verdict"])
+    # 总判定合成：任一部分 fail 就是 fail；否则任一部分 skip 就是 skip（没查 != 通过）。
+    if "fail" in verdicts:
+        bundle["verdict"] = "fail"
+    elif "skip" in verdicts:
+        bundle["verdict"] = "skip"
+    else:
+        bundle["verdict"] = "pass"
+    bundle["ok"] = _verdict_ok(bundle["verdict"])
     return bundle
 
 
@@ -604,13 +697,21 @@ def format_report(result):
 
 
 def format_warn_answers(report):
-    """check_warn_answers() 结果 -> 人读清单。"""
+    """check_warn_answers() 结果 -> 人读清单（三档：PASS / FAIL / SKIP 没查）。"""
     out = ["[reviewscore] warning 答复核对：%d 条 warning / %d 条答复"
            % (report.get("checked_warnings", 0), report.get("checked_answers", 0))]
-    if report.get("ok"):
-        out.append("  结论：PASS（每条 warning 都有合规答复）")
+    verdict = report.get("verdict")
+    if verdict == "pass":
+        out.append("  结论：PASS（清单自身合格，每条 warning 都有合规答复）")
+    elif verdict == "skip":
+        out.append("  结论：SKIP（没查）——%s"
+                   % (report.get("skip_reason") or "没有可答复对象"))
     else:
-        out.append("  结论：FAIL（未答复或答复不合规都算没收口）")
+        out.append("  结论：FAIL（清单自身失败 / 未答复 / 答复不合规都算没收口）")
+    if report.get("source_details"):
+        out.append("  上游清单自身不合格（%d）：" % len(report["source_details"]))
+        for row in report["source_details"]:
+            out.append("    - [%s] %s" % (row.get("code"), row.get("message")))
     if report.get("unanswered"):
         out.append("  未答复（%d）：" % len(report["unanswered"]))
         for row in report["unanswered_details"]:
@@ -630,8 +731,10 @@ def format_bundle(bundle):
     if bundle.get("warn_answers") is not None:
         out.append(format_warn_answers(bundle["warn_answers"]))
     ran = "、".join(bundle.get("checks_run") or [])
-    out.append("[reviewscore] 总判定：%s（执行了：%s）"
-               % ("PASS" if bundle.get("ok") else "FAIL", ran))
+    verdict = bundle.get("verdict") or ("pass" if bundle.get("ok") is True else "fail")
+    label = {"pass": "PASS", "fail": "FAIL",
+             "skip": "SKIP（没查，不等于通过）"}.get(verdict, "FAIL")
+    out.append("[reviewscore] 总判定：%s（执行了：%s）" % (label, ran))
     return "\n".join(out)
 
 
@@ -827,8 +930,11 @@ def _selftest():
         payload = build()
         with open(review_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False)
+        # 清单自身必须 ok=true、且没有 error，才谈"逐条答复"；ok=false 的清单在这里
+        # 会走 WARN_SOURCE_NOT_OK 直接判失败（V1 回归用另一条用例单独钉）。
         with open(warns_path, "w", encoding="utf-8") as handle:
-            json.dump({"ok": False, "warnings": warns}, handle, ensure_ascii=False)
+            json.dump({"ok": True, "errors": [], "warnings": warns}, handle,
+                      ensure_ascii=False)
         with open(answers_path, "w", encoding="utf-8") as handle:
             json.dump([{"code": "dark_wipe", "path": "design.visual.transition",
                         "status": "REVISED",
@@ -852,6 +958,19 @@ def _selftest():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    # 18) 清单自己判失败 + 0 条 warning：不得 PASS（V1 实测的洗白路径）
+    report = check_warn_answers({"ok": False, "errors": ["x"], "warnings": []}, [])
+    check("清单 ok=false 时 0 warning 也不得 PASS",
+          report["verdict"] == "fail" and report["ok"] is False
+          and "WARN_SOURCE_NOT_OK" in report["source"],
+          "verdict=%r source=%r" % (report["verdict"], report["source"]))
+
+    # 19) 清单 0 条 warning：没有可答复对象 -> SKIP，不是 PASS
+    report = check_warn_answers({"ok": True, "errors": [], "warnings": []}, [])
+    check("清单 0 条 warning 记 SKIP（没查 != 通过）",
+          report["verdict"] == "skip" and report["ok"] is None,
+          "verdict=%r ok=%r" % (report["verdict"], report["ok"]))
+
     print("  ---")
     failed = total[1]
     print("PASS %d / FAIL %d（共 %d 条）" % (total[0] - failed, failed, total[0]))
@@ -864,7 +983,7 @@ def main(argv=None):
         prog="reviewscore.py",
         description="独立评审复算：维度加权总分 / 阻断问题 / 自证一致性 / warning 答复完整性"
                     "（纯标准库）",
-        epilog="退出码：0 通过 / 1 不通过 / 2 输入不合法",
+        epilog="退出码：0 通过 / 1 不通过 / 2 输入不合法或没查（SKIP）",
     )
     parser.add_argument("--review", metavar="JSON",
                         help="评审回执（dimensions / issues / claimed）")
@@ -888,7 +1007,12 @@ def main(argv=None):
         print(json.dumps(bundle, ensure_ascii=False, indent=1))
     else:
         print(format_bundle(bundle))
-    return 0 if bundle["ok"] else 1
+    # 三档退出码：0 通过 / 1 不通过 / 2 没查（与 qa_metrics 同口径；2 不是 0，别当通过）。
+    if bundle["ok"] is True:
+        return 0
+    if bundle["ok"] is False:
+        return 1
+    return 2
 
 
 if __name__ == "__main__":
