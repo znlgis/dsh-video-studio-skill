@@ -31,10 +31,15 @@
  *
  * ## 配置面：apply(ctx, config)
  *
- * 可选第二参 config = { mode, optionalModules, strictGates }（见 README「插件配置」）：
+ * 可选第二参 config = { mode, optionalModules, strictGates, routing }（见 README「插件配置」）：
  *   - mode: "auto" | "footage" | "draw"，缺省 auto = 按问诊第 2 题落地（行为与不传配置一致）；
  *   - optionalModules: string[]，声明 sfxkit / scorekit / webengine / qa_frames 在本会话可用；
- *   - strictGates: boolean，交付前是否把 skipped 当失败（--strict-gates / --require-proposal）。
+ *   - strictGates: boolean，交付前是否把 skipped 当失败（--strict-gates / --require-proposal）；
+ *   - routing: { schema, tiers, stages, costGate }，能力档位路由覆盖（schema 目前只认 1；
+ *     tiers 必须 fast / balanced / quality 三档齐全且每档至少一个 impl；stages 是
+ *     "阶段 id -> { tier }" 的覆盖表；costGate 覆盖 G16 阈值）。路由表里只写 provider /
+ *     实现的**引用名**——凭证走 DSH 凭证管理，出现 api_key / password / token 类键或
+ *     http(s) 字面 endpoint 一律抛错（与 providers/flash.js、llmroute.py 同口径）。
  * 配置以**追加块**的形式拼进 get() 返回的技能正文（不落盘、不改 SKILL.md 源文件），
  * 卸载插件即整体消失。没传 config 时返回的内容与未配置版本逐字节相同（向后兼容有测试守着）；
  * 配置非法（未知 mode / 未知 module / 类型不对 / 未知键）直接抛错，不静默忽略。
@@ -82,6 +87,25 @@ const OPTIONAL_MODULES = {
 };
 /** 打包里"应该存在"的技能名（缺了要在 diagnose 的 missing 里点名）。 */
 const EXPECTED_SKILLS = ["video-studio"];
+/** costGate 数值的合法写法：十进制数字（与 scripts/llmroute.py 的 float("0.8") 对齐）。 */
+const DECIMAL_NUMBER_RE = /^-?\d+(\.\d+)?$/;
+
+/**
+ * 严格解析 costGate 的数值。
+ *
+ * 为什么不用 Number(val)：Number(null) === 0、Number("") === 0、Number(true) === 1，
+ * 这些值都能"转换成功"，于是 `cacheHitMin: null` 会被静默当成 0（正文打印 "≥ 0%"）；
+ * 而 scripts/llmroute.py 走 float()，对 None / bool 直接 TypeError 报"必须是数字"。
+ * 同一个配置在 JS 与 Python 两侧的判定必须一致：只收 number 或十进制数字字符串。
+ *
+ * @param val - 配置里的原始值。
+ * @returns {number|undefined} 合法数值；非法时 undefined（由调用方抛错并附字段名）。
+ */
+function parseCostGateNumber(val) {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && DECIMAL_NUMBER_RE.test(val)) return Number(val);
+  return undefined;
+}
 
 /** Cordis 插件名（与 cordis.patch.yml 的 row id 一致）。 */
 export const name = "video-studio";
@@ -130,7 +154,9 @@ export function apply(ctx, config) {
  * 这些错误发生在加载期，比"配置了 footage 却按 auto 出了一片代码画的图文"便宜得多。
  *
  * @param raw - apply 的第二参。
- * @returns {{mode: string, optionalModules: string[], strictGates: boolean}|undefined} 归一化配置。
+ * @returns {{mode: string, optionalModules: string[], strictGates: boolean, routing?: object}|undefined}
+ *   归一化配置（routing 原样带回：这里只做加载期的结构性/凭证最小校验，完整校验在
+ *   providers/flash.js 的 validateRouting，两层都要有）。
  */
 function normalizeConfig(raw) {
   if (raw === undefined || raw === null) return undefined;
@@ -219,8 +245,11 @@ function normalizeConfig(raw) {
           }
           continue;
         }
-        const num = Number(val);
-        if (!Number.isFinite(num)) {
+        // 口径必须与 scripts/llmroute.py 的 float() 一致：Number(null) = 0、Number("") = 0、
+        // Number(true) = 1 都能"转换成功"，于是 `cacheHitMin: null` 会被静默当成 0；
+        // 而 Python 侧 float(None) 直接报错。只收 number 或十进制数字字符串，其余抛错。
+        const num = parseCostGateNumber(val);
+        if (num === undefined) {
           throw new Error("video-studio: config.routing.costGate." + key + " 必须是数字（收到 "
             + JSON.stringify(val) + "）");
         }
@@ -363,8 +392,12 @@ function createBundledProvider(ctx, config) {
       try {
         entries = await readdir(bundledSkillDir, { withFileTypes: true });
       } catch (error) {
+        // 返回 {candidates, complete:false} 而不是裸数组：宿主对 Array.isArray(output) 直接判
+        // complete:true，只有 complete 才会写缓存——一次 IO 抖动（权限/临时 EMFILE）就会把
+        // "本次一个技能都没有"缓存成会话内的最终答案，之后不再重试，技能永久消失。
+        // 官方 provider 在根读取失败时同样返回 {candidates, complete:false}。
         warn(ctx, "读不到技能根 " + bundledSkillDir + "：" + errorText(error) + "（本次不提供技能）");
-        return candidates;
+        return { candidates, complete: false };
       }
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
@@ -402,7 +435,9 @@ function createBundledProvider(ctx, config) {
           resourceBase: { kind: "directory", path: dir },
         });
       }
-      return candidates;
+      // 成功路径也返回同一形状：宿主契约允许数组或 {candidates, complete}，但混用两种形状时
+      // "本次读全了"与"本次读挂了"在外层无法区分，缓存决策会随路径不同而变。
+      return { candidates, complete: true };
     },
     async get(candidate, options) {
       options?.signal?.throwIfAborted();
@@ -420,13 +455,19 @@ function createBundledProvider(ctx, config) {
       }
       const parsed = parseSkillFile(raw);
       if (parsed === undefined) {
-        throw new Error("video-studio: " + file + " 的 frontmatter 已失效"
+        // 与文件头「frontmatter 非法只告警、绝不抛错」和官方 get() 契约一致：返回 undefined
+        // （上层按一次"找不到"处理）而不是 throw。抛错会让一次编辑中的中间态把整个技能
+        // 从会话里打掉，且错误发生在模型读技能时，用户看到的只是"技能加载失败"。
+        warn(ctx, "技能 " + file + " 的 frontmatter 已失效，本次不返回该技能"
           + "（需要合法 name（小写 kebab-case）与 description；invocation 策略的取值也要合法）");
+        return undefined;
       }
       if (parsed.name !== candidate.name) {
-        throw new Error(
-          "video-studio: " + file + ' 现在声明 name="' + parsed.name + '"，但发现时是 "' + candidate.name + '"',
-        );
+        // 同上：发现时是按 name 索引的，现在 name 变了属于"这个技能已经不存在"，返回 undefined；
+        // 这里只告警不抛错，宁可在目录里少一个，也不让会话里的技能列表整体失败。
+        warn(ctx, "技能 " + file + ' 现在声明 name="' + parsed.name + '"，但发现时是 "'
+          + candidate.name + '"，本次不返回该技能');
+        return undefined;
       }
       // 配置块只拼在**返回给模型的内容**上：SKILL.md 源文件永远保持原样，
       // 也没往磁盘写任何东西（卸载插件后不留被改写的文档）。
@@ -495,13 +536,50 @@ function unescapeDoubleQuoted(text) {
 }
 
 /**
+ * 去掉 YAML 标量行尾的注释（# 到行尾），但只认**引号外**的 #。
+ *
+ * 为什么需要：YAML 里 `description: "hello: world" # note` 是合法的（yaml.safe_load 能读），
+ * 但旧实现把 " # note" 当成标量的一部分，于是 text.endsWith('"') 判负，整条 frontmatter
+ * 被判非法、技能被静默跳过。真正属于内容的 # 必须保留：`"a#b"`（引号内）与 `a#b`（# 前面
+ * 没有空白，YAML 的注释必须由一个空白引导）都不是注释。
+ *
+ * 注意：单引号里的 '' 是转义的单引号，不切换引号状态；反斜杠在单引号里没有转义语义。
+ *
+ * @param text - 已 trim 的标量文本（含键值分隔符之后的全部）。
+ * @returns {string} 去掉行尾注释后的文本（再 trim）。
+ */
+function stripInlineComment(text) {
+  let quote = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote === '"') {
+      if (ch === "\\") { i += 1; continue; }
+      if (ch === '"') quote = "";
+      continue;
+    }
+    if (quote === "'") {
+      // 单引号里 '' 是两个字符表示一个单引号：跳过第二个，避免把闭合判成开始。
+      if (ch === "'" && text[i + 1] === "'") { i += 1; continue; }
+      if (ch === "'") quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    // YAML 注释必须由一个空白（或行首）引导：a#b 里 # 属于标量内容。
+    if (ch === "#" && (i === 0 || text[i - 1] === " " || text[i - 1] === "\t")) {
+      return text.slice(0, i).trim();
+    }
+  }
+  return text.trim();
+}
+
+/**
  * 解析一个 YAML 标量：裸标量 / 单引号 / 双引号。
  *
  * @param value - "key:" 之后的部分（行尾空白已在调用方去掉）。
  * @returns 字符串值；块标量（| >）与流式集合（[ {）返回 undefined（本解析器不支持）。
  */
 function parseScalar(value) {
-  const text = value.trim();
+  const text = stripInlineComment(value.trim());
   if (text === "") return "";
   const head = text[0];
   if (head === "|" || head === ">" || head === "[" || head === "{") return undefined;
@@ -784,13 +862,16 @@ export async function diagnose() {
   for (const expected of EXPECTED_SKILLS) {
     if (!dirs.includes(expected)) result.missing.push(expected);
   }
+  // 目录/文件的 IO 错误在收集函数**内部**逐条写进 hashMismatch，而不是靠外层 catch：
+  // 抛错只能带回"第一条"，其余目录的坏状态全丢，而且诊断契约要求 diagnose() 不抛错。
+  // 返回类型不变（仍是数组）；这里保留 try 只兜"收集逻辑本身写崩了"这类非 IO 异常。
   try {
-    result.danglingRefs = await collectDanglingRefs(dirs);
+    result.danglingRefs = await collectDanglingRefs(dirs, result.hashMismatch);
   } catch (error) {
     result.hashMismatch.push("<io-error>: references " + errorText(error));
   }
   try {
-    result.orphanRefs = await collectOrphanRefs(dirs);
+    result.orphanRefs = await collectOrphanRefs(dirs, result.hashMismatch);
   } catch (error) {
     result.hashMismatch.push("<io-error>: references " + errorText(error));
   }
@@ -845,6 +926,22 @@ function packageRelativePath(file) {
 }
 
 /**
+ * 把一次 IO 异常记成 hashMismatch 里的一行（去重）。
+ *
+ * 为什么收在一个函数里：悬空引用与孤儿引用两个收集器各有两处 catch，四处各拼一遍
+ * 字符串时格式会漂移；统一走这里，"<io-error>: <包内相对路径> <错误>" 只有一个来源。
+ * 去重是必要的：同一个 SKILL.md 被两个收集器各读一次，读失败时两处会报同一条。
+ *
+ * @param ioErrors - 目标诊断数组（diagnose 的 result.hashMismatch）。
+ * @param file - 读失败的文件或目录（绝对路径）。
+ * @param error - 捕获到的错误。
+ */
+function recordIoError(ioErrors, file, error) {
+  const line = "<io-error>: " + packageRelativePath(file) + " " + errorText(error);
+  if (!ioErrors.includes(line)) ioErrors.push(line);
+}
+
+/**
  * 扫描每个技能的 SKILL.md 与 references/*.md，找出指向不存在的 references 文件的引用。
  *
  * 这是本包最需要的一条自检：正文历史上有 36 处 references 引用，删/改名任意一个文件
@@ -852,9 +949,10 @@ function packageRelativePath(file) {
  * 只在包内解析，不跟随外链、不解析网络路径。
  *
  * @param dirs - skills/ 下的技能目录名。
+ * @param {string[]} ioErrors - 收集到的 IO 诊断项写进这里（由 diagnose 并入 hashMismatch）。
  * @returns {Promise<Array<{from: string, ref: string}>>} 悬空引用（去重、按 from+ref 排序）。
  */
-async function collectDanglingRefs(dirs) {
+async function collectDanglingRefs(dirs, ioErrors) {
   const found = new Map();
   for (const dir of dirs) {
     const skillDir = join(bundledSkillDir, dir);
@@ -862,8 +960,12 @@ async function collectDanglingRefs(dirs) {
     let refEntries = [];
     try {
       refEntries = await readdir(join(skillDir, "references"));
-    } catch {
-      refEntries = []; // 没有 references/ 目录本身是合法结构
+    } catch (error) {
+      // 只有 ENOENT（该技能没有 references/ 目录）是合法结构，静默跳过；
+      // EACCES/EMFILE 之类读不到时若也当"没有 references/"，悬空引用会静默漏检，
+      // 所以其余错误记为 IO 诊断项，让 healthy 变 false 而不是假装健康。
+      if (error?.code !== "ENOENT") recordIoError(ioErrors, join(skillDir, "references"), error);
+      refEntries = [];
     }
     for (const entry of refEntries) {
       if (entry.endsWith(".md")) mdFiles.push(join(skillDir, "references", entry));
@@ -872,7 +974,11 @@ async function collectDanglingRefs(dirs) {
       let text;
       try {
         text = await readFile(file, "utf8");
-      } catch {
+      } catch (error) {
+        // SKILL.md 缺失已由 diagnose 主循环记成 degraded（skill-md-missing），这里不重复；
+        // 但读失败（权限、坏编码）必须记 IO 项——catch 成空 continue 会把"没读到"
+        // 伪装成"没有悬空引用"，这正是"诊断报健康、实际没查"的来源。
+        if (error?.code !== "ENOENT") recordIoError(ioErrors, file, error);
         continue;
       }
       const from = packageRelativePath(file);
@@ -901,32 +1007,44 @@ async function collectDanglingRefs(dirs) {
  * 只在 SKILL.md 里找文件名主干（带不带 .md 都算），不把 references 之间互引当正文引用。
  *
  * @param dirs - skills/ 下的技能目录名。
+ * @param {string[]} ioErrors - 同 collectDanglingRefs：IO 异常写这里，不靠抛错。
  * @returns {Promise<string[]>} 未被正文引用的 references 路径（相对技能目录，排序）。
  */
-async function collectOrphanRefs(dirs) {
+async function collectOrphanRefs(dirs, ioErrors) {
   const orphans = [];
   for (const dir of dirs) {
     const skillDir = join(bundledSkillDir, dir);
     let text = "";
     try {
       text = await readFile(join(skillDir, "SKILL.md"), "utf8");
-    } catch {
+    } catch (error) {
+      // 与正向扫描同口径：缺失（ENOENT）已由主循环记 degraded，这里跳过；
+      // 其余读失败记 IO 项——否则"反向扫描没跑"会被当成"没有孤儿引用"。
+      if (error?.code !== "ENOENT") recordIoError(ioErrors, join(skillDir, "SKILL.md"), error);
       continue;
     }
     let refEntries = [];
     try {
       refEntries = await readdir(join(skillDir, "references"));
-    } catch {
+    } catch (error) {
+      // 没有 references/ 目录是合法结构（ENOENT）；其它错误（权限、IO）记 IO 项，
+      // 静默 continue 等于把"没扫到"当成"没有孤儿引用"。
+      if (error?.code !== "ENOENT") recordIoError(ioErrors, join(skillDir, "references"), error);
       continue;
     }
     for (const entry of refEntries) {
       if (!entry.endsWith(".md")) continue;
       const stem = entry.slice(0, -3);
-      // 词边界匹配，不能用裸子串：SKILL.md 里写"我们用 audio 做旁白"时，
-      // text.includes("audio") 会命中，于是 references/audio.md 被漏报成"正文已提到"。
-      const re = new RegExp("(^|[^A-Za-z0-9_-])" + stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-        + "([^A-Za-z0-9_.-]|$)");
-      if (!text.includes("references/" + entry) && !text.includes("references/" + stem) && !re.test(text)) {
+      // 只认"引用形态"的命中，不认正文里的独立英文词：旧实现用词边界正则（audio 能对上
+      // 正文的 "audio"），于是 references/audio.md 这类文件名与正文常用词重名时，
+      // 孤儿永远报不出来——反向自检形同虚设。两种合法引用写法：
+      //   1) 带路径：references/audio.md 或 references/audio（目录表里的省略扩展名写法）；
+      //   2) 带扩展名且左边界干净：audio.md（正文里单独点名某个 reference 文件）。
+      // 裸词 audio 不算——它在正文里的含义与"读过这份 reference"无关。
+      const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const pathRe = new RegExp("references\\/" + escaped + "(?:\\.md)?(?![A-Za-z0-9_.-])");
+      const fileRe = new RegExp("(^|[^A-Za-z0-9_.-])" + escaped + "\\.md(?![A-Za-z0-9_.-])");
+      if (!pathRe.test(text) && !fileRe.test(text)) {
         orphans.push("references/" + entry);
       }
     }

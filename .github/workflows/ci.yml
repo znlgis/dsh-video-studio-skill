@@ -8,7 +8,7 @@
 #                     素材预算与 hybrid 形态路由、G13 注册、包面清单完整）。
 #                     不需要 ffmpeg、字体、网络，任何平台都能跑，所以 Ubuntu + Windows 各跑一遍
 #                     （matrix 展开 = 2 个 runner）。
-#   skill          —— skills/video-studio/scripts/selfcheck.py：129 条针对真实缺陷的回归断言
+#   skill          —— skills/video-studio/scripts/selfcheck.py：138 条针对真实缺陷的回归断言
 #                     （数为准的是 CASES 列表，不是文档里的任何数字）。
 #                     需要 ffmpeg（含 libx264/aac/loudnorm）+ 中文字体；Python 依赖按
 #                     skills/video-studio/requirements.txt 装（numpy/Pillow/edge-tts/cv2）。
@@ -53,6 +53,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # 任何一步挂死（npm pack / 子进程等）都不该拖满 360 分钟：repo 不含浏览器、不含出片，
+    # 正常 2–4 分钟；15 分钟是"真挂了"与"网络慢"的分界线。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -95,6 +98,9 @@ jobs:
   skill:
     name: skill selfcheck (Linux)
     runs-on: ubuntu-latest
+    # 这个 job 要跑出片全链路（footage F1–F9）+ 十来个模块 selftest，含真 ffmpeg；
+    # 30–40 分钟的 360 分钟默认值会让"某一步挂死"看起来像"CI 一直排队"。
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -118,10 +124,17 @@ jobs:
           # 而 vmaf 由 scripts.d/45-vmaf.sh 编译进所有变体（ffbuild_enabled 恒返回 0）。
           URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
           if curl -fsSL --retry 3 --connect-timeout 20 "$URL" -o /tmp/ff.tar.xz; then
-            mkdir -p /tmp/ffbin && tar -xJf /tmp/ff.tar.xz -C /tmp/ffbin --strip-components=1 \
+            # 「已安装」必须只在解包 + 拷贝都成功时才算数：echo 留在 && 链里。
+            # 以前 echo 在链外，tar/cp 失败（下载到半截包 / 磁盘满）也会打印"已安装"，
+            # 而 PATH 上其实仍是 apt 那份不带 libvmaf 的 ffmpeg——成功信息与下面能力探测互相矛盾。
+            if mkdir -p /tmp/ffbin \
+              && tar -xJf /tmp/ff.tar.xz -C /tmp/ffbin --strip-components=1 \
               && cp /tmp/ffbin/bin/ffmpeg /tmp/ffbin/bin/ffprobe /usr/local/bin/ \
-              && rm -rf /tmp/ff.tar.xz /tmp/ffbin
-            echo "静态 ffmpeg 已安装：$(command -v ffmpeg)"
+              && rm -rf /tmp/ff.tar.xz /tmp/ffbin; then
+              echo "静态 ffmpeg 已安装：$(command -v ffmpeg)"
+            else
+              echo "::warning::静态 ffmpeg 解包/安装失败（PATH 上仍是 apt 版）；本 job 的 VMAF 检查会记 SKIP（不是 pass）"
+            fi
           else
             echo "::warning::带 libvmaf 的静态 ffmpeg 下载失败；本 job 的 VMAF 检查会记 SKIP（不是 pass）"
           fi
@@ -139,7 +152,7 @@ jobs:
       # scipy 决定 sfxkit 走 IIR 还是 FFT 兜底（两条路径都要有覆盖，见下一步）。
       # 按 requirements.txt 装（而不是手抄一份）：这份文件里的**上界**只有真装上才验证得到。
       # 其中 edge-tts 是必需依赖，也是 selfcheck 第 47 条（依赖漂移体检）的判定对象——
-      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"129 条全绿"。
+      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"138 条全绿"。
       # 上游改了 Communicate(boundary=...) 时会静默退化成整句字幕，正是这条断言要抓的。
       - name: install python deps
         run: |
@@ -252,6 +265,8 @@ jobs:
   web:
     name: webengine selftest (Linux)
     runs-on: ubuntu-latest
+    # 要下 chromium + 起无头浏览器；浏览器起不来时最容易"卡住"而不是报错。
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -265,7 +280,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           python -m pip install --upgrade pip
-          pip install numpy Pillow playwright
+          # 与 skill job 同口径按 requirements.txt 装：手抄 "numpy Pillow" 会丢掉区间上界，
+          # 装出来的 numpy/Pillow 可能与用户按 requirements 装的那套不同版本——
+          # 那本文件 143–150 行自己的口径就是"按 requirements.txt 装，上界只有真装上才验证得到"。
+          pip install -r skills/video-studio/requirements.txt
+          # playwright 是 requirements.txt 里的**可选**项（注释状态，默认不装）；这个 job 必须装，
+          # 区间抄 requirements 的那一行，避免 CI 装到与文档承诺不同的版本。
+          pip install "playwright>=1.40,<2"
           python -m playwright install --with-deps chromium
       - name: check ffmpeg
         run: ffmpeg -version | head -2
@@ -291,6 +312,8 @@ jobs:
     # 打印"跳过（缺 jsonschema，无法校验契约）"，不会写成 PASS；契约的真跑在 ubuntu/windows
     # 的 repo job（3.12）。第 12 项（film 契约）不需要三方依赖，照旧真跑。
     runs-on: ubuntu-22.04
+    # 纯解析 + 语法检查，不装三方依赖；15 分钟足以暴露"卡在 setup-python"这类环境问题。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -313,6 +336,8 @@ jobs:
     name: skill selfcheck (Windows, advisory)
     runs-on: windows-latest
     continue-on-error: true
+    # Windows 上 choco 装 ffmpeg 本身就可能卡住；advisory job 挂死同样会占着 runner 三小时。
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

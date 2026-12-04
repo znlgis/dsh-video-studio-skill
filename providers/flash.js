@@ -96,6 +96,26 @@ function walk(obj) {
   return out;
 }
 
+/** costGate 数值的合法写法：十进制数字（与 scripts/llmroute.py 的 float("0.8") 对齐）。 */
+const COST_NUMBER_RE = /^-?\d+(\.\d+)?$/;
+
+/**
+ * 严格解析 costGate 的数值。
+ *
+ * 为什么不用 Number(val)：Number(null) === 0、Number("") === 0、Number(true) === 1，
+ * 都能"转换成功"，于是 `cacheHitMin: null` 会被静默当成 0（summarize 打印 "≥ 0%"）；
+ * 而 scripts/llmroute.py 走 float()，对 None / bool 直接 TypeError 报"必须是数字"。
+ * 两份校验器对同一个配置必须给出同一个结论：只收 number 或十进制数字字符串。
+ *
+ * @param val - 配置里的原始值。
+ * @returns {number|undefined} 合法数值；非法时 undefined（调用方抛错时带上字段名）。
+ */
+function costGateNumber(val) {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && COST_NUMBER_RE.test(val)) return Number(val);
+  return undefined;
+}
+
 /**
  * 校验路由配置；非法直接抛错（加载期报错，比跑到一半才发现便宜）。
  *
@@ -165,8 +185,11 @@ export function validateRouting(raw) {
         if (typeof val !== "boolean") throw new Error("flash: costGate.staleIsFail 必须是布尔值");
         continue;
       }
-      const num = Number(val);
-      if (!Number.isFinite(num)) {
+      // 同 index.js 的 parseCostGateNumber：只认 number / 十进制数字字符串。
+      // Number(null)=0、Number(true)=1 这类"能转"的值必须在这里被拒——Python 侧
+      // float(None) 直接报错，两边口径不一致时同一份配置会在两处得到不同结论。
+      const num = costGateNumber(val);
+      if (num === undefined) {
         throw new Error("flash: costGate." + key + " 必须是数字（收到 " + JSON.stringify(val) + "）");
       }
       if (num < 0 || (key === "cacheHitMin" && num > 1)) {

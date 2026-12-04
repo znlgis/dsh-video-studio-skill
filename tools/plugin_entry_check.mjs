@@ -14,14 +14,16 @@
  *
  * 除了入口本身，这个脚本还守着两条**运行期契约**（都是"静默失效"的高发区）：
  *   - apply(ctx, config)：配置面（P1-1）必须真的把 mode / optionalModules / strictGates
- *     注入技能正文，且非法配置（未知 mode / 未知 module / 类型不对 / 未知键）必须抛错；
+ *     与 config.routing 注入技能正文，且非法配置（未知 mode / 未知 module / 类型不对 / 未知键）必须抛错；
  *   - diagnose()：一行诊断（P0-4）在真包上必须 healthy=true——正文里只要有一个悬空的
  *     references 引用，这里就会红，而不是等用户点进 404 的说明书。
  *
  * 用法：node tools/plugin_entry_check.mjs [--verbose]
  * 退出码：0 = 通过；1 = 失败（消息里写明哪一步不成立）。
  */
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** 包根（本文件在 tools/ 下）。 */
@@ -65,6 +67,22 @@ function makeContext() {
 }
 
 /**
+ * 造一个独立夹具包：把仓库 index.js + 最小 package.json 复制到系统临时目录。
+ *
+ * 为什么用副本而不是直接 load 仓库产物：要造"技能根不存在""references/ 文件名与正文常用词重名"
+ * 这类坏包；副本在 tmpdir，删起来干净，也**不碰工作树**（诊断/入口自检都要求不写盘）。
+ *
+ * @returns {Promise<string>} 夹具包根。
+ */
+async function makeFixture() {
+  const root = await mkdtemp(join(tmpdir(), "vs-entry-"));
+  await writeFile(join(root, "index.js"), await readFile(ROOT + "index.js", "utf8"), "utf8");
+  await writeFile(join(root, "package.json"),
+    JSON.stringify({ name: "fixture", version: "9.9.9", type: "module" }, null, 2), "utf8");
+  return root;
+}
+
+/**
  * 插件入口冒烟：apply 必须真的注册 provider，且 provider 能列出/加载技能。
  *
  * @returns {Promise<number>} 进程退出码。
@@ -89,8 +107,15 @@ async function main() {
   check(provider && typeof provider.list === "function", "provider 必须实现 list(options)");
   check(provider && typeof provider.get === "function", "provider 必须实现 get(candidate, options)");
 
-  const candidates = await provider.list({});
-  check(Array.isArray(candidates) && candidates.length >= 1, "list() 必须返回至少 1 个候选（skills/ 下的技能目录）");
+  const listed = await provider.list({});
+  // 宿主对 Array.isArray(output) 直接判 complete:true，只有 complete 才写缓存；所以 list() 的
+  // **返回形状**本身就是契约的一部分（裸数组在"读失败"时会缓存成永久无技能）。成功路径也一样要钉。
+  check(
+    listed && !Array.isArray(listed) && Array.isArray(listed.candidates) && listed.complete === true,
+    "list() 成功时必须返回 {candidates: 数组, complete: true}（实际：" + JSON.stringify(listed).slice(0, 200) + "）",
+  );
+  const candidates = listed.candidates;
+  check(candidates.length >= 1, "list() 必须返回至少 1 个候选（skills/ 下的技能目录）");
   // 断言"包含 video-studio"，而不是"恰好 1 个"：入口是枚举 skills/ 的通用 provider，
   // 将来加第二个技能/包里多一个合法目录时插件正常，这条冒烟不该红（失败信息会误导成入口坏了）。
   const candidate = (candidates || []).find((c) => c && c.name === SKILL_NAME);
@@ -127,12 +152,21 @@ async function main() {
   await mod.apply(configCtx.ctx, { mode: "footage", optionalModules: ["sfxkit", "qa_frames"], strictGates: true });
   check(configCtx.registered.length === 1, "带 config 时 apply 仍必须注册 1 个 provider");
   const configProvider = configCtx.registered[0]({ signal: new AbortController().signal, invalidate: () => {} });
-  const configCandidate = (await configProvider.list({})).find((c) => c && c.name === SKILL_NAME);
+  const configCandidate = (await configProvider.list({})).candidates.find((c) => c && c.name === SKILL_NAME);
   check(Boolean(configCandidate), "带 config 时 list() 仍要包含 " + SKILL_NAME);
   const configDefinition = await configProvider.get(configCandidate, {});
   check(
-    configDefinition.content.startsWith(expectedBody),
-    "带 config 时正文必须以 SKILL.md 原文开头（配置只允许追加，不许改写正文）",
+    configDefinition.content.startsWith(expectedBody + "\n\n"),
+    "带 config 时正文必须是 SKILL.md 原文 + 空行 + 追加块（配置只允许追加，不许改写正文）",
+  );
+  // needle 只在**追加段**里查：--strict-gates / optionalModules / sfxkit 这些字样本来就在
+  // SKILL.md 正文里，对整串 content.includes() 时，配置块整块丢失也照样通过——这条冒烟
+  // 最该抓的正是"配置没注入却显示正常"的静默失效，所以先把正文切掉再查。
+  const configAppended = configDefinition.content.slice(expectedBody.length);
+  check(configAppended.startsWith("\n\n"), "追加段必须紧接正文空行落下（正文与配置块不粘连）");
+  check(
+    configAppended.includes("## 本会话配置"),
+    "追加段必须含配置块标题（实际：" + JSON.stringify(configAppended.slice(0, 120)) + "）",
   );
   const configNeedles = [
     "mode: `footage`",
@@ -144,8 +178,37 @@ async function main() {
     "--require-proposal",
   ];
   for (const needle of configNeedles) {
-    check(configDefinition.content.includes(needle), "配置块里必须出现 " + needle);
+    check(configAppended.includes(needle), "配置块里必须出现 " + needle + "（只在追加段里查，正文自带同名字样不算数）");
   }
+  // 合法 routing 的**成功路径**：buildRoutingBlock 动态 import providers/flash.js 并把三档
+  // 渲染进正文。此前 routing 只在"非法配置必须抛错"里被路过（那时 apply 的同步校验就抛了），
+  // "配一份合法表能不能真的注入"从没跑过——动态 import 路径写错、summarize 崩掉时，
+  // 正文会静默变成"路由解析失败"的降级文案，而没有人断言过成功形态。
+  const routingCtx = makeContext();
+  await mod.apply(routingCtx.ctx, {
+    routing: {
+      schema: 1,
+      tiers: {
+        fast: { impls: [{ id: "a" }] },
+        balanced: { impls: [{ id: "b" }] },
+        quality: { impls: [{ id: "c" }] },
+      },
+      // 字符串写法必须被接受（llmroute.py 的 float("0.8") 也认），且渲染成 "≥ 80%"：
+      // 这条同时守住"严格校验没有把合法输入一起拒掉"——只测非法输入会掩盖过度收紧。
+      costGate: { cacheHitMin: "0.8" },
+    },
+  });
+  check(routingCtx.registered.length === 1, "只传 routing 时 apply 仍必须注册 1 个 provider");
+  const routingProvider = routingCtx.registered[0]({ signal: new AbortController().signal, invalidate: () => {} });
+  const routingCandidate = (await routingProvider.list({})).candidates.find((c) => c && c.name === SKILL_NAME);
+  check(Boolean(routingCandidate), "只传 routing 时 list() 仍要包含 " + SKILL_NAME);
+  const routingDefinition = await routingProvider.get(routingCandidate, {});
+  check(routingDefinition.content.includes("能力档位路由"), "配了 routing 时正文必须含路由块（覆盖 buildRoutingBlock 成功路径）");
+  for (const tier of ["fast", "balanced", "quality"]) {
+    // summarize 的行格式是 "- fast（…）：`a`"，三档各一行；缺一档说明路由表没渲染全。
+    check(routingDefinition.content.includes("- " + tier + "（"), "路由块必须含 " + tier + " 档一行");
+  }
+  check(routingDefinition.content.includes("≥ 80%"), "costGate 的字符串数值必须被接受并渲染成 ≥ 80%（严格校验不能误伤合法写法）");
   // 非法配置必须抛错：静默忽略等于"配了 footage 却按 auto 跑"，一路跑到成片才被发现。
   const badConfigs = [
     [{ mode: "bogus" }, "未知 mode"],
@@ -157,6 +220,18 @@ async function main() {
     [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x", api_key: "k" }] },
       balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } } } },
       "routing 里出现凭证类键"],
+    // 下面两条是 costGate 数值口径的回归：Number(null)=0、Number(true)=1 旧写法能过，
+    // 而 llmroute.py 的 float(None)/float(True) 直接报错——JS 侧必须同样拒绝，否则
+    // `cacheHitMin: null` 会静默变成 "≥ 0%"。
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      costGate: { cacheHitMin: null } } }, "costGate 数值为 null"],
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      costGate: { outputBudgetBase: true } } }, "costGate 数值为布尔"],
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      costGate: { cacheHitMin: "" } } }, "costGate 数值为空串"],
     ["footage", "config 不是对象"],
   ];
   for (const [bad, why] of badConfigs) {
@@ -167,6 +242,92 @@ async function main() {
       threw = true;
     }
     check(threw, "非法配置（" + why + "）必须抛错，不能静默忽略");
+  }
+
+  // ---- 头部契约的回归（J6/J7/J8/J9） ----
+  // J6：技能根读失败时必须返回 {candidates: [], complete:false}。裸数组会被宿主判 complete=true
+  // 并写缓存 -> 一次 IO 抖动就让会话内的技能永久消失且不再重试。
+  const noSkillsRoot = await makeFixture();
+  try {
+    const fixtureMod = await import(pathToFileURL(join(noSkillsRoot, "index.js")).href);
+    const fixtureCtx = makeContext();
+    fixtureMod.apply(fixtureCtx.ctx);
+    const fixtureProvider = fixtureCtx.registered[0]({ signal: new AbortController().signal, invalidate: () => {} });
+    const failedList = await fixtureProvider.list({});
+    check(
+      failedList && !Array.isArray(failedList) && Array.isArray(failedList.candidates)
+        && failedList.candidates.length === 0 && failedList.complete === false,
+      "技能根读不到时 list() 必须返回 {candidates: [], complete: false}（防止空结果被缓存；实际："
+        + JSON.stringify(failedList).slice(0, 200) + "）",
+    );
+  } finally {
+    await rm(noSkillsRoot, { recursive: true, force: true });
+  }
+
+  // J7：YAML 行尾注释合法（yaml.safe_load 能读）。旧实现把 " # note" 当成标量的一部分，
+  // 双引号闭合判定失败 -> 整条 frontmatter 非法 -> 技能被静默跳过。
+  const commented = mod.parseSkillFile(
+    "---\nname: video-studio\ndescription: \"hello: world\" # note\n---\n\nbody\n",
+  );
+  check(
+    commented !== undefined && commented.description === "hello: world",
+    "description 后带 YAML 行尾注释时必须能解析（实际：" + JSON.stringify(commented && commented.description) + "）",
+  );
+  const hashInside = mod.parseSkillFile(
+    "---\nname: video-studio\ndescription: \"a#b\" # note\n---\n\nbody\n",
+  );
+  check(
+    hashInside !== undefined && hashInside.description === "a#b",
+    "引号内的 # 不是注释，必须原样保留（实际：" + JSON.stringify(hashInside && hashInside.description) + "）",
+  );
+
+  // J8：get() 遇到失效 frontmatter 必须返回 undefined（官方契约），不能 throw——
+  // 文件头写着"frontmatter 非法只告警、绝不抛错"，抛错会让一次编辑中的中间态打掉整个技能。
+  const badRoot = await makeFixture();
+  try {
+    const badFile = join(badRoot, "bad-frontmatter.md");
+    await writeFile(badFile, "---\nname: video-studio\n---\n\n正文\n", "utf8"); // 缺 description
+    let threw = false;
+    let got;
+    try {
+      got = await provider.get({ name: SKILL_NAME, locator: badFile }, {});
+    } catch {
+      threw = true;
+    }
+    check(!threw && got === undefined, "get() 遇到失效 frontmatter 必须返回 undefined，不能抛错");
+  } finally {
+    await rm(badRoot, { recursive: true, force: true });
+  }
+
+  // J9：孤儿引用的反向自检只认"引用形态"，不认正文里的独立英文词。旧实现用词边界正则，
+  // references/audio.md 会被正文的 "audio" 一词蒙混成"已引用"，孤儿永远报不出来。
+  const orphanRoot = await makeFixture();
+  try {
+    const skillDir = join(orphanRoot, "skills", SKILL_NAME);
+    await mkdir(join(skillDir, "references"), { recursive: true });
+    await writeFile(join(skillDir, "SKILL.md"),
+      "---\nname: video-studio\ndescription: fixture\n---\n\n音轨由 audio 模块生成。\n", "utf8");
+    await writeFile(join(skillDir, "references", "audio.md"), "参考。", "utf8");
+    // 阳性对照：正文用 references/audio-variation.md 这种**同前缀**的引用形态点名另一个文件，
+    // 不能因为前缀相同就把 audio.md 也当成已引用（正则必须整段匹配到文件名边界）。
+    await writeFile(join(skillDir, "references", "audio-variation.md"), "参考。", "utf8");
+    await writeFile(join(skillDir, "SKILL.md"),
+      "---\nname: video-studio\ndescription: fixture\n---\n\n音轨由 audio 模块生成。"
+        + "详见 [references/audio-variation.md](references/audio-variation.md)。\n", "utf8");
+    const fixtureMod = await import(pathToFileURL(join(orphanRoot, "index.js")).href);
+    const fixtureDiag = await fixtureMod.diagnose();
+    check(
+      fixtureDiag.orphanRefs.includes("references/audio.md"),
+      "正文只出现独立英文词 audio 时，references/audio.md 仍必须报成孤儿（实际："
+        + JSON.stringify(fixtureDiag.orphanRefs) + "）",
+    );
+    check(
+      !fixtureDiag.orphanRefs.includes("references/audio-variation.md"),
+      "正文以 references/ 路径点名时必须算已引用，不能误报孤儿（实际："
+        + JSON.stringify(fixtureDiag.orphanRefs) + "）",
+    );
+  } finally {
+    await rm(orphanRoot, { recursive: true, force: true });
   }
 
   // ---- diagnose()：一行诊断（P0-4） ----
@@ -184,7 +345,8 @@ async function main() {
   check(typeof diag.catalogTokens === "number" && diag.catalogTokens > 0, "diagnose().catalogTokens 必须 > 0");
 
   console.log("PASS 插件入口：" + SKILL_NAME + " provider 注册成功 / list 1 个候选 / get " + definition.content.length
-    + " 字 / 配置面 8 类非法配置全部报错 / diagnose healthy=true（目录 " + diag.catalogTokens + " token）");
+    + " 字 / 配置块只在追加段生效 + routing 三档渲染 / 11 类非法配置全部报错 / list 形状与 get 契约回归 4 条 / "
+    + "diagnose healthy=true（目录 " + diag.catalogTokens + " token）");
   return 0;
 }
 
