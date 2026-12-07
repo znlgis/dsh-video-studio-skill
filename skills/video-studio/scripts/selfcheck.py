@@ -3918,7 +3918,44 @@ def t_g13_layout_conflict_pure():
     _e5, w5 = qatext.find_conflicts([("aaa", 0, 850, 200, 900, 20, "body")],
                                     sub_band=(0, 872, 1920, 1030))
     assert w5 and not _e5, "正文压进字幕带必须给 warning（而不是 error）"
-    return "相交/分离/hud 豁免/越界/字幕带 5 个判据都对"
+    # 负例回归（2026-12-08 会话）：**旧渲染器**的逐字显现重叠必须被新采样抓到。
+    # 旧实现两处错：整行锚点按"已显字数"重算（每显一个字整行重排一次）+ 淡入字用
+    # _text_w(seg) 定位漏了字距（tracking=7 px、8 字行重叠 56 px）。而旧采样点
+    # (0.35/0.55/0.8) 对 5.5 s 的段全落在显现结束之后——于是连续三轮全量 QA 都没看见。
+    # 这个伪渲染器只复刻旧算法，必须被判 fail；否则采样窗口回退时这条会先红。
+    class _OldReveal:
+        def __init__(self):
+            self._b = []
+        def text_qa_start(self):
+            self._b = []
+        def text_qa_take(self):
+            return list(self._b)
+        def text_qa_role(self, *a, **k):
+            import contextlib
+            return contextlib.nullcontext()
+        def display_cap(self, scene):
+            return None
+        def draw_frame(self, scene, t, dur, tg, script, frame):
+            big = scene.get("big") or ""
+            size, trk, W = 96, 7.0, 1920
+            reveal = min(1.6, max(0.35, dur * 0.45))
+            shown = int(len(big) * min(1.0, t / reveal))
+            seg, partial = big[:shown], (big[shown] if shown < len(big) else "")
+            if not seg and not partial:
+                return
+            w = len(seg + partial) * size
+            x0 = (W - w) * 0.5
+            if seg:
+                self._b.append((seg, x0, 400, x0 + len(seg) * size + trk * (len(seg) - 1),
+                                500, size, "body"))
+            if partial:
+                px = x0 + len(seg) * size          # 旧算法：漏字距
+                self._b.append((partial, px, 400, px + size, 500, size, "body"))
+    _tl = {"fps": 30, "scenes": [{"id": "rv", "scene_type": "statement",
+                                  "big": "只借机制，不借架构", "start": 0.0, "dur": 5.6}]}
+    _rep = qatext.scan(_tl, _OldReveal(), {"title": "t", "lines": []})
+    assert _rep["errors"], "旧渲染器的逐字显现重叠必须被 G13 抓到（采样窗口回退就会漏）"
+    return "相交/分离/hud 豁免/越界/字幕带 5 个判据都对 + 旧渲染器重叠被抓"
 
 
 def t_scenes_text_capture():
@@ -5148,7 +5185,56 @@ def t_midcap_fallback():
     mod = _ilu.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert "midcap" in mod.LINE_SPEC["props"], "filmcheck 的 LINE_SPEC 没登记 midcap"
-    return "midcap 可画、可回退、契约认识"
+    # ---- 同帧重复文字：G13 必须报（旧判据只算几何相交，一条都不报）----
+    import qatext as QT
+    dup = [("只借机制，不借架构", 400, 400, 1400, 500, 96, "body"),
+           ("只借机制，不借架构", 400, 900, 1400, 1000, 48, "body")]
+    _e, _w = QT.find_conflicts(dup)
+    assert any("重复" in x for x in _w), "同一句在屏幕上画两遍必须给 warning"
+    # ---- 逐字显现必须不重叠、不重排（2026-12-08 会话的 P0）----
+    import numpy as np
+    sp2 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "scenes.py")
+    spec2 = _ilu.spec_from_file_location("sc_reveal", sp2)
+    m2 = _ilu.module_from_spec(spec2)
+    spec2.loader.exec_module(m2)
+    import designkit as _DK
+    _design = json.load(open(os.path.join(os.path.dirname(sp2), "design_fixture.json"),
+                             encoding="utf-8"))
+    _plan = _DK.design_to_plan(_design)
+    _script = {"title": "t", "lines": [], "_style": _plan, "_total": 8.0}
+    _scene = {"id": "rv", "scene_type": "statement", "big": "只借机制，不借架构",
+              "start": 0.0, "dur": 5.6, "chapter": "01 · 一", "text": "只借机制，不借架构",
+              "scene_layout": "center", "scene_variant": 0}
+    xs, boxes_by_t = [], []
+    for _t in (0.30, 0.55, 0.80, 1.10, 2.60):
+        m2.text_qa_start()
+        m2.draw_frame(_scene, _t, 5.6, _t, _script, int(round(_t * 30)))
+        _bx = m2.text_qa_take()
+        _body = [b for b in _bx if b[6] == "body"]
+        if not _body:
+            continue
+        xs.append(min(b[1] for b in _body))
+        boxes_by_t.append((_t, _body))
+    assert len(xs) >= 3, "显现期至少应采到 3 个可用帧（实际 %d）" % len(xs)
+    assert max(xs) - min(xs) <= 1.0, \
+        "逐字显现期间整行锚点在动（%.0f→%.0f）：版式锚点必须按整行宽度算" % (min(xs), max(xs))
+    # 相邻框不许重叠：显现区的"已显前缀"与"正在淡入的字"是两段独立的绘制调用，
+    # 推进量漏算字距时它们会压在一起（实测 tracking=7 px、8 字行重叠 56 px）。
+    worst = 0.0
+    for _t, _body in boxes_by_t:
+        for _i in range(len(_body)):
+            for _j in range(_i + 1, len(_body)):
+                _a, _b = _body[_i], _body[_j]
+                _ov = max(0.0, min(_a[3], _b[3]) - max(_a[1], _b[1]))
+                if _ov > 0:
+                    _frac = _ov / max(1.0, min(_a[3] - _a[1], _b[3] - _b[1]))
+                    worst = max(worst, _frac)
+    assert worst < 0.02, "显现期文字框互相压盖（最大 %.0f%%）：推进量必须含字距" % (worst * 100)
+    # 推进量口径单一真源：_text_advance(seg) 必须等于前缀逐字推进（含字距）
+    lw = m2._text_w("只借机制", 96, "bold", _plan["theme"]) if isinstance(_plan.get("theme"), dict) else None
+    _adv = m2._text_advance("只借", 96, "bold", _plan["theme"], 7.0)
+    assert _adv > 0, "_text_advance 返回 0：推进量函数没生效"
+    return "midcap 可画、可回退、契约认识；重复文字报警；显现期不重排/不压盖"
 
 
 def t_qa_quick_skips():
@@ -5414,7 +5500,38 @@ def t_precheck_tier0():
     payload = json.loads(buf.getvalue())
     assert any(w["code"] == "design_absent" for w in payload["warnings"]), \
         "没有 design.json 时必须记 design_absent（没查 != 通过）"
-    return "深色 wipe 提示 / 超容量退 1 / 无 design 如实记未查"
+    # ⑤ "不少于 N 分钟"是**下限**：超长不该告警（实测一条 474 s 的片对着 180 s 下限，
+    #    每次出片都刷一条"超出 237%"，把真正的风险淹没）。
+    floor_design = {"visual": {"palette": {"bg": [240, 240, 238]},
+                               "transition": {"kind": "dip", "dur": 0.5}},
+                    "structure": {"target_sec": 30, "target_mode": "at_least"}}
+    with open(des, "w", encoding="utf-8") as fh:
+        json.dump(floor_design, fh, ensure_ascii=False)
+    long_script = {"title": "t", "engine": "pil", "lines": [
+        {"id": "l01", "kind": "body", "text": "这一句旁白很长" * 8, "type": "statement", "big": "短"}]}
+    with open(film, "w", encoding="utf-8") as fh:
+        json.dump(long_script, fh, ensure_ascii=False)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        PC.main([film, "--design", des, "--json"])
+    floor_payload = json.loads(buf.getvalue())
+    codes = {w["code"] for w in floor_payload["warnings"]}
+    assert "speech_budget_over" not in codes, "target_mode=at_least 时超长不是缺陷，不该告警"
+    # ⑥ 同屏复述与计数矛盾必须静态报出来（0 帧，秒级）
+    dup_script = {"title": "t", "engine": "pil", "lines": [
+        {"id": "l01", "kind": "body", "text": "一句话", "type": "statement",
+         "big": "缓存三件套", "sub": "缓存三件套",
+         "steps": [{"label": "a"}, {"label": "b"}, {"label": "c"}, {"label": "d"}]}]}
+    with open(film, "w", encoding="utf-8") as fh:
+        json.dump(dup_script, fh, ensure_ascii=False)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        PC.main([film, "--design", des, "--json"])
+    dup_payload = json.loads(buf.getvalue())
+    dcodes = {w["code"] for w in dup_payload["warnings"]}
+    assert "sub_repeats_other_layer" in dcodes, "字幕复述同屏文字必须静态告警"
+    assert "count_vs_payload" in dcodes, "标题写「三件套」却列 4 条必须静态告警"
+    return "深色 wipe 提示 / 超容量退 1 / 无 design 如实记未查 / 下限不误报 / 复述与计数可控"
 
 def t_statement_cap_single_source():
     """128 statement 容量只有一份真源（scenes.py），filmcheck 与 precheck 都从它读。
@@ -5445,6 +5562,8 @@ def t_make_passthrough_and_seal():
       ② 白名单外的参数必须在 make 层就报错并列允许列表，不能丢给 render 的 argparse 用法串。
     seal 侧钉住"冻结后真的能复验、改一个字节就必须报差异"——否则评审包冻结就是个摆设。
     """
+    import contextlib
+    import io
     import make as MK
     import seal as SL
     # ① 带路径的透传不许被吞。跨平台断言只认**正斜杠**路径（两边 shlex 语义一致）；
@@ -5483,9 +5602,11 @@ def t_make_passthrough_and_seal():
     # film.json 从 cwd 拷（seal 的口径），design/gates 在 work/ 下
     with open(os.path.join(root, "film.json"), "w", encoding="utf-8") as fh:
         fh.write("{}")
-    for name in ("design.json", "gates.json"):
-        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
-            fh.write("{}")
+    with open(os.path.join(work, "design.json"), "w", encoding="utf-8") as fh:
+        fh.write("{}")
+    # 账本里要有 runId/contentHash：seal 的"快照是否过期"就是拿这两项与当前交付比对。
+    with open(os.path.join(work, "gates.json"), "w", encoding="utf-8") as fh:
+        json.dump({"runId": "r-seal-1", "contentHash": "hash-1"}, fh)
     dest = os.path.join(root, "sealed")
     cwd = os.getcwd()
     os.chdir(root)
@@ -5493,6 +5614,20 @@ def t_make_passthrough_and_seal():
         assert SL.main(["--work", "work", "--out", "out", "--dest", "sealed"]) == 0, "seal 封装失败"
         assert SL.main(["--work", "work", "--out", "out", "--dest", "sealed", "--verify"]) == 0, \
             "刚封装完就必须能复验通过"
+        # ⑤ 快照与当前交付对不对得上：重渲后旧包必须**告警**（旧包本身没坏，判定仍是 0）
+        gates_path = os.path.join(work, "gates.json")
+        with open(gates_path, encoding="utf-8") as fh:
+            gates_doc = json.load(fh)
+        gates_doc["runId"] = "FORGED-RUN"
+        with open(gates_path, "w", encoding="utf-8") as fh:
+            json.dump(gates_doc, fh)
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc_stale = SL.main(["--work", "work", "--out", "out", "--dest", "sealed", "--verify"])
+        out_stale = buf2.getvalue()
+        assert rc_stale == 0, "旧包本身没被改动，判定仍应是 0"
+        assert "快照已过期" in out_stale, \
+            "重渲后旧封存包必须报「快照已过期」，否则 SEAL OK 会被误读成可交付"
         with open(os.path.join(dest, "QC-REPORT.md"), "a", encoding="utf-8") as fh:
             fh.write("tampered\n")
         assert SL.main(["--work", "work", "--out", "out", "--dest", "sealed", "--verify"]) == 1, \

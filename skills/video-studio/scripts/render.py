@@ -2449,7 +2449,9 @@ def _qa_gates(lg, rep, deep, tl, work):
         nb = len(deep.get("black_windows") or [])
         ns = len(deep.get("sync") or [])
         judged = (deep.get("sync_info") or {}).get("judged")
-        sync_note = ("同步查了 %s 条" % judged) if judged is not None else "同步未判（没写 visual_at）"
+        # 子项状态要如实进 detail：同步"没判"时整行仍是 pass（闪烁/空窗确实查了），
+        # 但报告读者必须一眼看出这一项没查过——旧文案与 pass 并列时容易被读成"都查了"。
+        sync_note = ("同步查了 %s 条" % judged) if judged is not None else "同步 n/a（没写 visual_at）"
         # 门禁要按 **deep.errors** 判，而不是按 flicker 条数。
         # qa_frames 会把"块内像素有增有减"（文字入场/母题动画/镜头缓推）的候选从
         # flicker 降级进 warnings（见 FLICKER_AGREE_MIN），此时 flicker 仍非空但已不成问题；
