@@ -53,6 +53,9 @@ _CN_TOTAL_RE = re.compile(r"(?<![第\d/])(\d{1,3})\s*条(?=全绿|断言|回归�
 _CN_SELF_RE = re.compile(r"自检\s*(\d{1,3})\s*条")
 _EN_TOTAL_RE = re.compile(r"(?<![\d/])(\d{1,3})\s*assertions?")
 _EN_SELF_RE = re.compile(r"self-check\s*(\d{1,3})\s*assertions?")
+# 「138 self-check assertions」：数字在前、self-check 在后的写法，上面两条 EN 正则都套不上
+# （实测 marketplace-entry.json 英文简介就是这个句式，于是它长期停在旧数字而门禁全绿）。
+_EN_SELF_NUM_FIRST_RE = re.compile(r"(?<![\d/])(\d{1,3})\s+self-check\s+assertions?")
 # 宽口径兜底：「全 PASS（77 条）」「（当前 85 条）」这类写法——一行只要在讲
 # selfcheck / 自检 / 回归，又出现 "N 条"，那个 N 就必须是 CASES 真值。
 _CTX_TOTAL_RE = re.compile(r"(?<![第\d/、,，])(\d{1,3})\s*条")
@@ -156,7 +159,7 @@ def _claim_numbers(line):
     """一行里所有"断言总数"声称（去重后返回）。"""
     stripped = _strip_for_claim(line)
     found = set()
-    for rx in (_CN_TOTAL_RE, _CN_SELF_RE, _EN_TOTAL_RE, _EN_SELF_RE):
+    for rx in (_CN_TOTAL_RE, _CN_SELF_RE, _EN_TOTAL_RE, _EN_SELF_RE, _EN_SELF_NUM_FIRST_RE):
         for m in rx.finditer(stripped):
             found.add(int(m.group(1)))
     if any(k in stripped for k in _CTX_WORDS):

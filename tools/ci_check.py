@@ -1246,6 +1246,11 @@ def t_case_count():
     # 中文版已 116、英文版还写 108。现在剥过强调符后，只要同一行在讲 self-check/selfcheck
     # 或 self-check assertion，这行的 "N assertions" 就必须是 CASES 真值。
     claim_en_re = re.compile("(?<![\\d/])(\\d{2,3})\\s*assertions?")
+    # 「138 self-check assertions」这种**数字在前、self-check 在后**的写法，上面两条 EN 正则
+    # 都套不上：claim_en_re 要求数字紧邻 assertions，claim_en1_re 只认一位数。
+    # 实测 marketplace-entry.json 的英文简介正是这个句式——于是它长期写着 138（真值 141），
+    # 而第 14 项一路 PASS。门禁的存在理由就是"文档数字写错必须红"，这里补上这一族。
+    claim_en2_re = re.compile("(?<![\\d/])(\\d{2,3})\\s+self-check\\s+assertions?")
     claim_en1_re = re.compile("(?<![\\d/])(\\d)\\s*assertions?")
     ci_en_re = re.compile("(\\d{1,2})\\s*repo checks?")
     bad = []
@@ -1257,6 +1262,7 @@ def t_case_count():
             line = _strip_ordinals(_strip_emphasis(line))
             claims = (list(claim_re.finditer(line)) + list(selfcheck_re.finditer(line))
                       + list(claim_en_re.finditer(line)) + list(claim1_re.finditer(line))
+                      + list(claim_en2_re.finditer(line))
                       + list(selfcheck1_re.finditer(line)) + list(claim_en1_re.finditer(line)))
             if claims:
                 hit_docs.add(doc)
