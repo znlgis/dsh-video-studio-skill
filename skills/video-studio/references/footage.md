@@ -87,7 +87,7 @@
    --stage probe 会打印建议值，直接粘进 sources[]。
 4. **license_note 与 credit.text 是交付条件**（F5），缺了直接 fail。
 
-## 2. 十二个 stage（`--stage all` 只跑出片必需的 7 个：probe→tts→edl→cut→mix→assemble→qa；素材不在本地时加 fetch。transcribe / locate 是**定位镜头的准备阶段**，accept / explain 是**人工闸与诊断**，都必须单跑）
+## 2. 十二个 stage（`--stage all` 只跑出片必需的 7 个：**fetch**→probe→tts→edl→cut→mix→assemble→qa——`fetch` 只在有源还没落地时才真跑，素材都在本地时自动跳过。**fetch 排在最前是硬依赖**：probe 要量本地文件，纯 `url` 素材没落地时 probe 会把全部源判成缺失并中止，于是"网上下载素材"的首跑连 fetch 都轮不到。transcribe / locate 是**定位镜头的准备阶段**，accept / explain 是**人工闸与诊断**，都必须单跑）
 
 `--stage` 接受三种写法：`all`、单个名字、或逗号分隔的多个名前缀（`--stage cut,mix,assemble`，
 按依赖顺序归一，不按书写顺序）。改了一镜素材时用 `--stage cut,mix,assemble,qa`，

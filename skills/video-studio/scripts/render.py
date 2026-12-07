@@ -172,11 +172,27 @@ def _scene_chunk_stamp(tl, script, scenes_path, idx, f0, f1, crf, preset, engine
     "本段 f0 变了" 一定会进指纹（f0 在 payload 里），不会出现"复用了错位帧"。
     """
     scene = (tl.get("scenes") or [])[idx] if idx < len(tl.get("scenes") or []) else {}
+    # 白名单必须覆盖 draw_frame 真正读到的**全部** scene 字段。
+    # 漏掉的后果是静默复用错画面：改 scene_type/decor/layout/variant/phase 后指纹不变，
+    # `--resume` / `--segments` 照旧复用上一版的段（实测：只改 scene_type，stamp 完全一致）。
+    # 而且 grammar 会按**前一段**的 chapter/类型降权来决定本段构图，所以"改前一段"就能让
+    # 后一段换构图——那段自己的 id/text 都没变，恰好绕过全部旧字段。
+    # _stats/_sides/_steps/_series 不在这里：它们由 grammar 从 items/text 派生、不进 timeline
+    # （timeline 里读不到），护栏见 selfcheck 的 AST 断言（scenes.py 里 scene.get 的键
+    # 必须落在本白名单或派生字段集合内）。
     keep = ("id", "start", "end", "dur", "text", "sub", "midcap", "big", "subtitle",
             "chapter", "kicker", "kind", "type", "tone", "items", "stats", "series",
-            "sides", "steps", "quote", "by", "voice", "words_abs")
+            "sides", "steps", "quote", "by", "voice", "words_abs",
+            # ---- 构图字段：draw_frame 按它们选绘制器 / 版式 / 装饰密度 / 相位 ----
+            "scene_type", "scene_variant", "scene_decor", "scene_layout", "scene_phase",
+            # ---- draw_frame 直接读的其余 scene 字段 ----
+            "theme", "lead")
     slim = {k: scene.get(k) for k in keep if scene.get(k) is not None}
-    script_slim = {k: script.get(k) for k in ("video", "subtitle", "_total") if script.get(k) is not None}
+    # title / end_text 也要进指纹：draw_frame 直接读它们（封面标题、收尾大字）。
+    # _style 不进（体量大），主题改动用 _theme_fp 覆盖。
+    script_slim = {k: script.get(k)
+                   for k in ("video", "subtitle", "_total", "title", "end_text")
+                   if script.get(k) is not None}
     payload = dict(f0=int(f0), f1=int(f1), fps=int(tl["fps"]), frames=int(tl["frames"]),
                    crf=int(crf), preset=str(preset), engine=str(engine),
                    scenes=_file_sha1(scenes_path),
@@ -2350,9 +2366,16 @@ def _qa_gates(lg, rep, deep, tl, work):
     lo = rep.get("loudness") or {}
     if "I" in lo and "TP" in lo:
         i_l, tp = float(lo["I"]), float(lo["TP"])
-        ok5 = (-19 <= i_l <= -12) and tp <= -1.0
-        (lg.ok if ok5 else lg.fail)("G5", "响度 / 真峰（-16 LUFS / ≤ -1 dBTP）",
-                                    "%.1f LUFS · %.1f dBTP" % (i_l, tp))
+        # 判据跟文档同口径：目标 -16 LUFS（references/audio.md「-16 LUFS ± 1」、
+        # references/quality-gates.md「-16 ± 0.5」）。以前写的是 -19 ~ -12 —— 比文档宽 4 LU，
+        # 于是 -18.6 与 -12.4 都记 pass，交付凭据上写「响度已达标」。而 -12.4 已经比目标高
+        # 3.6 LU，人声发炸；-18.6 偏小 2.6 LU，整体偏闷。两档都属「没查到位却报通过」。
+        # 分档：±1.0 是文档允许的外沿（fail 线）；±0.5 才是理想区（detail 里点名）。
+        tp_ok = tp <= -1.0
+        ok5 = (-17.0 <= i_l <= -15.0) and tp_ok
+        _near = "" if abs(i_l + 16.0) <= 0.5 else "（目标 -16±0.5，偏 %.1f）" % (i_l + 16.0)
+        (lg.ok if ok5 else lg.fail)("G5", "响度 / 真峰（-16 LUFS ± 1 / ≤ -1 dBTP）",
+                                    "%.1f LUFS · %.1f dBTP%s" % (i_l, tp, _near))
     else:
         lg.skip("G5", "响度 / 真峰", "ebur128 没测到 %s" % ("I" if "I" not in lo else "TP"))
 
@@ -3449,6 +3472,15 @@ def st_review(tl, work, script, out_mp4, report_path=""):
                 lg.skip("R1", "独立终检评审包",
                         "%d 段 x2 帧已产出；warning 答复本次没查（skipped != 通过）：%s"
                         % (len(marks), warn_note))
+            elif score_payload is not None and not score_payload.get("passed"):
+                # 评审回执存在且**复算不通过**时，R1 必须记 fail。
+                # 以前这里无条件 lg.ok，于是 R1 的 detail 写着"评审回执已复算：不通过（74 分）"、
+                # 状态却是 pass：QC 报告结论行仍是"通过"，exit_errors 也没有它，
+                # --strict-gates 同样不升级（它不是 skipped）。同一份交付凭据里
+                # "通过"与"不通过"并存，机器可读的门禁矩阵把评审否决当通过。
+                lg.fail("R1", "独立终检评审包",
+                        "%d 段 x2 帧已产出，但评审复算**不通过**（%s 分）：按评审结论修，别签核"
+                        % (len(marks), score_payload.get("weighted_score")))
             else:
                 lg.ok("R1", "独立终检评审包",
                       "%d 段 x2 帧 + 清单 + 门禁摘要已产出（**要人/评审 agent 看过才算过**）%s"
@@ -4551,7 +4583,8 @@ def main():
         wall = time.time() - t0
         if a.cost:
             try:
-                GT.append_cost(a.work, name, wall, **extra)
+# runId 必须带进去：cost.jsonl 跨运行追加，报告要能只算"这一轮"。
+                GT.append_cost(a.work, name, wall, run_id=_LEDGER.run_id, **extra)
             except Exception as e:                          # noqa: BLE001
                 print("   [WARN] cost.jsonl 写入失败:", e)
         print("   [time] %s 用时 %.1fs%s" % (name, wall, "（已记 work/cost.jsonl）" if a.cost else ""))

@@ -373,6 +373,34 @@ def escape_filter_path(path):
     return s
 
 
+def filter_safe_path(path, staging_dir=None):
+    """返回可安全放进滤镜串的**路径**；路径含单引号时先复制到安全名再返回新路径。
+
+    为什么单引号必须绕开而不是转义：实测 ffmpeg 9.1 的滤镜串里，单引号一旦开始就没有任何
+    写法能把它当普通字符——反斜杠转义、闭合后重开（'\''）、双引号包裹、裸路径，全部
+    报 "No option name near ..." 或把路径截断（ass= 与 subtitles= 两种都试过）。
+    而调用约定是用单引号把整串包起来（其余字符靠前置反斜杠），两个需求冲突，没有第三条路。
+
+    所以：文件名含 ' 时把字幕复制到 staging_dir 下用固定 ASCII 安全名（sub_burn.ass），
+    再引用副本。复制失败就抛错——静默退回原路径会得到“字幕没烧上”却 exit 0。
+    """
+    src = os.path.abspath(str(path))
+    if "'" not in src:
+        return src
+    base = staging_dir or os.path.dirname(src) or "."
+    try:
+        os.makedirs(base, exist_ok=True)
+        ext = os.path.splitext(src)[1] or ".ass"
+        dst = os.path.join(base, "sub_burn" + ext)
+        if os.path.abspath(dst) != src:
+            shutil.copyfile(src, dst)
+        return os.path.abspath(dst)
+    except OSError as e:
+        raise RuntimeError(
+            "字幕路径含单引号（%r），ffmpeg 滤镜串无法表达它；复制到安全名也失败：%s；"
+            "把字幕文件或它所在目录改成不含单引号的路径再跑" % (src, e)) from e
+
+
 def guard_output(out, *sources):
     """输出路径不得与任一源文件是**同一个文件**（realpath + inode 双查）。
 

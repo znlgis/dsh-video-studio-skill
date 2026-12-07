@@ -441,10 +441,10 @@ def to_cmx3600(editlist, title=""):
     head.append("")
     body = []
 
-    def _event(rec_in, rec_out, src_in, src_out, comments):
+    def _event(rec_in, rec_out, src_in, src_out, comments, reel_name=reel):
         n = len([ln for ln in body if ln[0] != "*"]) + 1
         body.append("%03d  %-8s %-5s %-8s %s %s %s %s" % (
-            n, reel, "V", "C", frames_to_tc(src_in, fps), frames_to_tc(src_out, fps),
+            n, reel_name, "V", "C", frames_to_tc(src_in, fps), frames_to_tc(src_out, fps),
             frames_to_tc(base + rec_in, fps), frames_to_tc(base + rec_out, fps)))
         for c in comments:
             body.append("* " + _edl_text(c))
@@ -461,7 +461,10 @@ def to_cmx3600(editlist, title=""):
             raise ValueError("第 %d 镜（%s）in=%d 与上一镜 out=%d 重叠：EDL 是顺序组装，"
                              "表达不了重叠，先修 timeline" % (n, name, st, cursor))
         if st > cursor:
-            _event(cursor, st, 0, st - cursor, ["BLACK GAP（timeline 里的空档，不是镜头）"])
+            # 空档必须是 BL（black）事件、源时间码全 0：文档与 docstring 一直这么承诺，
+            # 但以前所有事件共用 reel="AX"，于是空档被写成"AX 辅助源的一段真实素材"——
+            # 导入 Resolve/Premiere 会去找不存在的 AX 素材（显示离线/要重链），而不是黑场。
+            _event(cursor, st, 0, 0, ["BLACK GAP（timeline 里的空档，不是镜头）"], reel_name="BL")
         comments = ["FROM CLIP NAME: " + name]
         nar = _edl_text(shot.get("narration") or "", 160)
         if nar:
@@ -483,7 +486,7 @@ def to_cmx3600(editlist, title=""):
         _event(st, en, st, en, comments)
         cursor = en
     if total > cursor:
-        _event(cursor, total, 0, total - cursor, ["BLACK GAP（片尾余量，保持总长）"])
+        _event(cursor, total, 0, 0, ["BLACK GAP（片尾余量，保持总长）"], reel_name="BL")
     elif total and total < cursor:
         raise ValueError("editlist.frames=%d 小于最后一镜 out_frame=%d：清单自身不一致"
                          % (total, cursor))

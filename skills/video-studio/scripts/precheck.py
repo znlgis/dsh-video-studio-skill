@@ -190,7 +190,7 @@ def estimate_speech_seconds(text):
     return round(cjk * SPEECH_SEC_PER_CJK + latin / 2.6 + punct * SPEECH_SEC_PER_PUNCT, 2)
 
 
-def check_speech_budget(script, rows):
+def check_speech_budget(script, rows, design=None):
     """整片口播时长粗筛：估算总时长 vs design 里声明的 target_sec。
 
     没有 target_sec 时只报信息（不 warn）：不是所有人都声明了时长下限。
@@ -203,10 +203,17 @@ def check_speech_budget(script, rows):
             est += estimate_speech_seconds(ln.get("text"))
     if est <= 0:
         return
+    # target 的三个来源，按可信度取：内存里的 _style（同进程渲染）> design.structure.target_sec
+    # （磁盘上真有的那份，precheck 的 --design 就是它）> 没有来源。
+    # 以前只读 script["_style"]——而 _style 是渲染期才注入到内存 dict 的键，从 CLI 读进来的
+    # film.json 永远没有它。于是 target 恒为 None，speech_budget_over / _under 两条分支
+    # **从来没被执行过**，文档承诺的"写稿阶段就能发现口播超时"一次都没发生过。
     target = None
     style = (script or {}).get("_style")
     if isinstance(style, dict):
         target = style.get("target_sec")
+    if target is None and isinstance(design, dict):
+        target = (design.get("structure") or {}).get("target_sec")
     if target is None:
         msg = ("口播粗估 ≈%.1fs（%d 句；不含停留与转场）。没有声明时长下限，本条只作信息"
                "——排轴仍以 TTS 实测为准" % (est, len(lines)))
@@ -351,7 +358,7 @@ def main(argv=None):
 
     # ---- 3) 版式节奏与大字号（脚本层） ----
     check_scene_rhythm(script, rows)
-    check_speech_budget(script, rows)          # 口播时长粗筛（只 warn；实测才是真源）
+    check_speech_budget(script, rows, design if isinstance(design, dict) else None)  # 口播时长粗筛（只 warn；实测才是真源）
     bigs = check_craft(script, design if isinstance(design, dict) else None, rows)
 
     errors = [r for r in rows if r["level"] == "error"]

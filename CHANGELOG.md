@@ -1,3 +1,86 @@
+## 3.9.1 — 独立复审：16 处"看着过了、其实没查"的收口
+
+> 五域并行复审（渲染 / 音频 / 素材线 / 门禁 / 编排与插件），只修会让用户拿到错结果、
+> 或让门禁把"没查"写成"通过"的问题；selfcheck 仍 **141 条**（新断言并入既有用例，
+> 不虚增条数）、体检 **18 项**、drift 0、ruff 全绿。
+
+### P0 · 渲染 · 逐段指纹漏渲染字段，`--resume` 会复用画错的段
+
+- `_scene_chunk_stamp` 的字段白名单只有 `type`，而 `scenes.py` 按 `scene_type` /
+  `scene_variant` / `scene_decor` / `scene_layout` / `scene_phase` 派发绘制器与版式，
+  还直接读 `theme` / `lead`；剧本级 `title` / `end_text` 同理。这些字段改了，指纹不变，
+  `--resume` / `--segments` 原样复用上一版的段——成片"这一段画面和旁白对不上"却退 0。
+  实测：只改 `scene_type`，stamp 完全一致。
+- 更隐蔽的是 `grammar` 会按**前一段**的 chapter/类型降权决定本段构图：改前一段就能让
+  后一段换构图，而那段自己的 id/text 没变，恰好绕过全部旧字段。
+- 修法：白名单补齐（含 `title`/`end_text`），并加一条 **AST 漂移护栏**——`scenes.py` 里
+  `scene.get(...)` 读到的键必须落在白名单或派生字段集合内，将来场景代码多读一个字段
+  而指纹没跟上，自检直接红。
+
+### P1 · 五条主路径 / 假绿
+
+- **`intake --defaults` 气质默认与配色锚点互斥**：tone 默认"明亮活泼"（浅底），brief 里
+  一句"深蓝"就把底色锁到暗侧，两条约束无解——文档主路径 `make.py auto --brief "…深蓝"`
+  **必然失败**，报错还反过来劝用户"去掉配色要求"。现在按原话推气质：有气质词按词，
+  否则跟着配色锚点的明暗走（暗侧→深色专注，暖纸→明亮温暖，其余浅色→明亮干净）。
+  实测 4 组 brief（深蓝 / 暖纸 / 无 / 深色）全部 0 互斥。
+- **`make.py` 并排图写死 `rev1`**：改过稿再提案是**追加** rev2（历史要留），提示却指向
+  上一版旧截图；work 只剩 rev2 时指向空文件。新增 `_compare_hint()` 按实际 rev 走。
+- **G5 响度判据比文档宽 4 LU**：判据是 −19~−12，标题与文档写 −16±1，于是 −18.6 / −12.4
+  都记 pass（后者已比目标高 3.6 LU，人声发炸）。收到 −17~−15，±0.5 内不额外提示。
+- **评审核心维度缺席仍算通过**：`story`/`visual`（各 2.0 权重）全写 null、其余六维 90 分
+  也 `passed=True`——8 维里最贵的两个整块没评。新增 `REVIEW_CORE_DIMENSION_UNSCORED`，
+  核心维度缺分即不成立（非核心维度仍不拉低分母）。
+- **素材线 `--stage all` 首跑必失败**：`ORDER` 里 probe 在 fetch 之前，纯 `url` 素材还没
+  落地时 probe 把所有源判成缺失直接中止，fetch 根本没机会跑；混合源时 probe 先写
+  `sources.json`（远程源没 dur），fetch 后不刷新，F1 在 qa 里永远 skipped。fetch 提前
+  （它不读 `sources.json`，无副作用），并同步文档与自检（自检改为读模块真实顺序）。
+
+### P1 · 机读契约与只读承诺
+
+- **`make.py auto --json` 的两条失败路径污染 stdout**：缺必答题、`--set` 写错题 id 都直接
+  print 人读文本，编排方 `json.loads(stdout)` 必崩。`_fail` 与缺答案分支改为"stdout 一条
+  JSON + 人读文本走 stderr"。
+- **`make.py fix` 违背"绝不写盘"**：默认 `write_log=True` 于是在 cwd 建出
+  `work/logs/explain.log`，且没传 `work=`，`--work mywork` 时日志落到 `./work/logs`。
+  改为只读 + 跟 `--work` 走；失败提示里的日志路径也改成实际路径。
+
+### P2 · 其余收口
+
+- **`CMX3600` 空档写成 AX 事件**：文档与 docstring 都承诺空档补 `BL`，实际所有事件共用
+  `reel="AX"`——导入 NLE 会去找不存在的 AX 素材而非黑场。空档改 `BL`、源时间码归零。
+- **滤镜串里的单引号无解**：实测 ffmpeg 9.1 下反斜杠转义 / 闭合重开 / 双引号包裹 / 裸路径
+  全部失败，带 `'` 的字幕路径必然烧不上。新增 `filmkit.filter_safe_path()`：含 `'` 时复制
+  到安全名（`sub_burn.ass`）再引用，`compose.py` 与 `footageedit.ass_filter` 都接上。
+- **`precheck` 口播时长粗筛是死分支**：target 只从 `script["_style"]` 取，而 `_style` 是
+  渲染期才注入内存的键，磁盘 film.json 永远没有它 → `target` 恒为 None，
+  `speech_budget_over/_under` 从未执行。改为同时读 `design.structure.target_sec`。
+- **分发页英文简介停在 138 条**（真值 141），而两道计数门禁都漏检这种"数字在前、
+  self-check 在后"的句式。修数字 + 补正则（`ci_check` 第 14 项与 `drift_check` 各一处），
+  并验证旧句式 138 现在会被抓出来。
+
+### P1 · 门禁自身三处假绿
+
+- **R1 记 pass 但 detail 写"评审不通过"**：评审回执存在且复算 `passed=False` 时，R1 的状态
+  仍是 pass——QC 报告结论行写"通过"，`exit_errors` 里没有它，`--strict-gates` 也不升级
+  （它不是 skipped）。同一份交付凭据里"通过"与"不通过"并存，机器可读的门禁矩阵把
+  评审否决当成通过。现在复算不通过即 `lg.fail`。
+- **素材线 F2/F3 会让整条 qa 崩掉**：`probe_file` 对缺失文件 raise `SystemExit`，而
+  `SystemExit` 不继承 `Exception`——`except Exception` 接不住，于是 F2/F3 遍历到契约里
+  声明但已缺失的备选源时，进程直接退出，`work/footage-gates.json` 与 QC 报告一个字都
+  写不出来。`--allow-missing-sources` 这条官方逃生口因此走到最后一步全盘作废。
+  门禁分发处与可见区兜底都改成 `except (Exception, SystemExit)`。
+- **QC 报告的耗时台账把历史运行全加起来**：`cost.jsonl` 是跨运行追加的，报告却读全量，
+  于是同一 work 连跑三次得到"合计 47.4s"而本次实际约 24s。现在每行记 `runId`、报告只
+  统计本轮的 `runId`；旧台账没有该字段时**不过滤**并在报告里注明"含历史运行"。
+
+### 复审后仍为绿
+
+- `python -m ruff check .` 全绿；`tools/ci_check.py -v` **18/18**；
+- `scripts/selfcheck.py` **141/141**（新增断言并入 #118 / #132 / #133 / #137 等既有用例）；
+- `tools/footage_selftest.py` **16/16**；`editlist --selftest` **57/57**；
+  `filmkit --selftest` **20/20**；`qaasr --selftest` **19/19**；`qa_frames --selftest` **25/25**；
+- 端到端实测：8 句脚本 → 44.7s / 1080p30 / h264+aac，门禁 pass 12 · fail 0。
 ## 3.9.0 — 开源对标后的八项增强（选择性重渲 / 逐镜头质量 / 缓存 / 导出）
 
 > 依据对 20 个同类开源项目的调研，落地 8 项。**只加能力、不改既有判据**：所有新增门禁字段都是附加的，

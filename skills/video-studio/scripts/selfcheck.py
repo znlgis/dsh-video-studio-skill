@@ -4736,6 +4736,73 @@ def t_make_state_machine():
                 "没有问诊时必须返回 False（继续零素材线）"
         finally:
             os.chdir(cwd2)
+    # ---- 四条"主路径静默错"的回归（v3.9.1）------------------------------------
+    # ④ 并排对比图的提示不能写死 rev1：改过稿再提案是**追加** rev2（历史要留），
+    #    写死 rev1 会让人照着上一版的旧截图挑候选；work 只剩 rev2 时指向的还是空文件。
+    cwd3 = os.getcwd()
+    with tempfile.TemporaryDirectory() as d3:
+        try:
+            os.chdir(d3)
+            os.makedirs(os.path.join("work", "proposals", "rev2"), exist_ok=True)
+            with open(os.path.join("work", "proposal.json"), "w", encoding="utf-8") as fh:
+                json.dump({"rev": 2, "status": "draft", "candidates": [{"id": "A"}]}, fh)
+            hint = mod._compare_hint("work")
+            assert hint.endswith(os.path.join("rev2", "_compare.png")), \
+                "并列图提示没跟着 rev 走（会指到上一版旧图）：%r" % (hint,)
+            # proposal.json 缺失时退到"已有 revN 快照里最大的那个"，别退回 rev1。
+            os.remove(os.path.join("work", "proposal.json"))
+            assert mod._compare_hint("work").endswith(os.path.join("rev2", "_compare.png")), \
+                "没有 proposal.json 时应按已有 revN 快照推：%r" % (mod._compare_hint("work"),)
+        finally:
+            os.chdir(cwd3)
+    assert "work/proposals/rev1/_compare.png" not in src, \
+        "make.py 里还有写死的 rev1 并排图路径"
+    # ⑤ 气质默认值不能与 brief 的配色锚点互斥：tone 默认是"明亮活泼"（浅底），
+    #    而"深蓝/近黑/森林"把底色锁到暗侧——两条约束无解，propose 采样前就抛错。
+    #    于是文档里的主路径 `make.py auto --brief "…深蓝"` 必然失败（实测 2/2），
+    #    报错还反过来劝用户"去掉配色要求"：用户说的话被工具否掉了。
+    import importlib.util as _ilu2
+    p_intake = os.path.join(HERE, "intake.py")
+    spec2 = _ilu2.spec_from_file_location("intake_probe", p_intake)
+    ik = _ilu2.module_from_spec(spec2)
+    old_sys_path = list(sys.path)
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        spec2.loader.exec_module(ik)
+        def _tone_of(topic, note=""):
+            return ik._infer_tone({"answers": {"topic": topic, "note": note}})
+        assert _tone_of("AI训练成本，30秒科普，深蓝") == "deep-focus", \
+            "深蓝（暗色锚点）必须推出深色专注，而不是默认明亮活泼"
+        assert _tone_of("城市纪录片，近黑") == "deep-focus", "近黑也要推成深色专注"
+        assert _tone_of("城市手账，暖纸") == "bright-warm", "暖纸与明亮温暖同源，不该互斥"
+        assert _tone_of("清爽科普，薄荷") == "deep-focus", "薄荷是暗侧锚点"
+        assert _tone_of("AI训练成本，30秒科普") == "", \
+            "没有配色/气质线索时必须返回空串（交给档位默认，不许瞎猜）"
+        assert _tone_of("随便讲讲", "明亮活泼") == "bright-lively", \
+            "原话里直接写了气质时按原话走"
+        # 端到端：默认补齐后 proposal 的 must_have 不许自相矛盾（这才是那个 bug 的实害）。
+        with tempfile.TemporaryDirectory() as d4:
+            cwd4 = os.getcwd()
+            try:
+                os.chdir(d4)
+                data = {"answers": {"topic": "AI训练成本，30秒科普，深蓝"}}
+                tone = ik._infer_tone(data)
+                ik._apply(data, "tone", tone or "bright-lively")
+                ik._apply(data, "duration", ik._infer_duration(data) or "不少于 3 分钟")
+                brief = ik.brief_text(data)
+                import designkit as _DK2
+                import propose as _PP
+                b = _PP._brief_of(brief, {"title": "t"})
+                _DK2.sample_designs(b, n=1, seed=20260101)   # 互斥就会抛 ValueError
+            finally:
+                os.chdir(cwd4)
+    finally:
+        sys.path[:] = old_sys_path
+    # ⑥ 定稿后又给不同的 --brief 不许静默：propose 以 intake 答案为准，
+    #    换了题材也换不掉旧答案，而且报的错还是上一轮那句（用户以为改的没生效）。
+    assert "本次 --brief 只作补充" in src, \
+        "定稿后改了 --brief 却没有提示（静默按旧答案走）"
     return "无剧本指 script / 有剧本指 intake / 门禁摘要保留 fail+skipped / 定稿后 --set 与产线重判"
 
 
@@ -4998,6 +5065,45 @@ def t_scene_chunk_stamp_scope():
     assert R._scene_chunk_stamp(tl_a, script, *kw) != s_a, "改了本段却复用旧指纹（会拿到旧画面）"
     moved = R._scene_chunk_stamp(tl, script, "nofile.py", 0, 30, 120, 18, "medium", "pil")
     assert moved != s_a, "f0 变了却复用旧指纹（会复用到错位的帧）"
+    # ---- 渲染字段必须进指纹（v3.9.1）----------------------------------------
+    # 事故：白名单里只有 "type"，而 scenes.py 按 scene_type/scene_variant/scene_decor/
+    # scene_layout/scene_phase 派发绘制器与版式。改了这些字段指纹不变 -> `--resume` /
+    # `--segments` 原样复用上一版的段，拼出一部"这一段画面和旁白对不上"的片子却退 0。
+    # 更隐蔽的是 grammar 会按**前一段**的 chapter/类型决定本段构图：改前一段就能让
+    # 后一段换构图，而那段自己的 id/text 完全没变，恰好绕过全部旧字段。
+    for _field, _val in (("scene_type", "compare"), ("scene_variant", 7),
+                         ("scene_decor", 2), ("scene_layout", "split-right"),
+                         ("scene_phase", 0.75), ("theme", "t2"), ("lead", "改过"),
+                         ("kicker", "改过")):
+        tl_f = copy.deepcopy(tl)
+        tl_f["scenes"][0][_field] = _val
+        assert R._scene_chunk_stamp(tl_f, script, *kw) != s_a, \
+            "改了本段的 %s 却复用旧指纹（--resume 会画出旧构图）" % _field
+    # 剧本级的 title / end_text 也被 draw_frame 直接读（封面标题、收尾大字）。
+    script_t = dict(script, title="换个标题")
+    assert R._scene_chunk_stamp(tl, script_t, *kw) != s_a, "改标题却复用旧指纹"
+    # 防漂移：scenes.py 里 scene.get(...) 读到的键，必须落在白名单或派生字段集合内。
+    # 这条不做的话，将来场景代码再多读一个字段，指纹照样漏它——而漏了是静默的。
+    import ast as _ast
+    _scenes_py = os.path.join(os.path.dirname(HERE), "assets", "scenes.py")
+    _tree = _ast.parse(open(_scenes_py, encoding="utf-8").read())
+    _read = set()
+    for _n in _ast.walk(_tree):
+        if (isinstance(_n, _ast.Call) and isinstance(_n.func, _ast.Attribute)
+                and _n.func.attr == "get" and isinstance(_n.func.value, _ast.Name)
+                and _n.func.value.id == "scene" and _n.args
+                and isinstance(_n.args[0], _ast.Constant)
+                and isinstance(_n.args[0].value, str)):
+            _read.add(_n.args[0].value)
+    _src = open(os.path.join(HERE, "render.py"), encoding="utf-8").read()
+    _keep_src = _src.split("keep = (", 1)[1].split(")", 1)[0]
+    # 派生字段：scenes.py 拿它们当 override，没有就自己从 items/text 推，不进 timeline。
+    _derived = {"_stats", "_sides", "_steps", "_series"}
+    _missing = sorted(k for k in _read
+                      if k not in _derived and ('"%s"' % k) not in _keep_src)
+    assert not _missing, (
+        "这些 scene 字段被 scenes.py 读取，但不在分块指纹白名单里"
+        "（改它们不会让 --resume 的段失效）：%s" % _missing)
     return "指纹只看本段、且随本段变化"
 
 
@@ -5487,6 +5593,33 @@ def t_guard_output_vs_source():
         return "同路径/异写法被拒，不同文件放行，%s" % hardlink_note
 
 
+def t_filter_safe_path_single_quote():
+    """滤镜串里的单引号路径：必须绕开（复制到安全名），不能靠转义。
+
+    实测 ffmpeg 9.1：单引号一旦在滤镜串里开始，就没有任何写法能把它当普通字符
+    （反斜杠转义 / 闭合后重开 / 双引号包裹 / 裸路径 全部失败）。所以带 ' 的字幕文件名
+    只能改成安全名再引用；这条守的就是"别退回去只做转义"。
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        safe = os.path.join(d, "plain.ass")
+        open(safe, "w", encoding="utf-8").write("x")
+        assert K.filter_safe_path(safe) == os.path.abspath(safe), \
+            "不含单引号的路径不该被改动（否则要白白复制一次）"
+        bad = os.path.join(d, "it's.ass")
+        open(bad, "w", encoding="utf-8").write("x")
+        got = K.filter_safe_path(bad)
+        assert "'" not in got, "含单引号的路径必须换成安全名：%r" % got
+        assert os.path.isfile(got), "安全名副本没落地：%r" % got
+        assert open(got, encoding="utf-8").read() == "x", "副本内容不对"
+        # 指定 staging 目录时副本落在那里（compose 用 work 目录，避免污染素材目录）
+        stage = os.path.join(d, "stage")
+        got2 = K.filter_safe_path(bad, staging_dir=stage)
+        assert os.path.dirname(got2) == os.path.abspath(stage), \
+            "staging_dir 没生效：%r" % got2
+    return "单引号路径复制到安全名 / 普通路径不动 / staging 生效"
+
+
 def t_escape_filter_path():
     """滤镜路径转义：Windows 盘符冒号与 [ ] , ; 必须被转义（字幕烧录崩的真实原因）。
 
@@ -5508,7 +5641,10 @@ def t_escape_filter_path():
     for ch in K._FILTER_ESCAPE_CHARS:
         stripped = stripped.replace("\\" + ch, "")
     assert "\\" not in stripped, "出现了多余的反斜杠：%r" % got
-    return "%d 组转义 + 单引号" % len(cases)
+    # 单引号**不可转义**（实测 ffmpeg 9.1 各种写法全部失败），只能整条绕开：
+    # 含 ' 的路径先复制到安全名。这条一起跑，避免"转义函数对、烧录仍崩"。
+    t_filter_safe_path_single_quote()
+    return "%d 组转义 + 单引号（不可转义时为安全名副本）" % len(cases)
 
 
 def t_deadline_total():
