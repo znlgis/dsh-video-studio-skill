@@ -1,3 +1,67 @@
+## 3.9.0 — 开源对标后的八项增强（选择性重渲 / 逐镜头质量 / 缓存 / 导出）
+
+> 依据对 20 个同类开源项目的调研，落地 8 项。**只加能力、不改既有判据**：所有新增门禁字段都是附加的，
+> 默认行为与 3.8.0 逐字节一致；selfcheck **141 条**（138 → 141）、体检 **18 项**、drift 0、ruff 全绿。
+>
+> 新增模块自测共 150 条：footagekit 29 / filmkit 20 / editlist 57 / qaasr 19 / qa_frames 25。
+
+### A · 改一个镜头不用重渲整片（`render.py`）
+
+- **`--segments 3,7`（1-based）**：只重渲指定段。**其余段必须可复用**，不可复用直接报错，
+  而不是悄悄重渲——"我只动了第 3 段"不该变成查不出来的意外。隐含 `--resume`。
+- **`--only-stale`**：只重渲**能证明过时**的段（依赖 `_scene_stamps.json` 逐段指纹）；
+  证明不出来就报错停下，不退化成全量重渲。与 `--segments` 同时给 = 取交集并说明。
+- 与 `--reset-segments` 互斥、需要 `--jobs>1`、web 引擎暂不支持，三种不匹配都在动手前报出。
+- 段号解析抽成 `_parse_segments()` 纯函数（去重保序、支持中文逗号）。
+
+### B · 逐镜头 VMAF（`qavmaf.py` + G11）
+
+- 全片均值会把"某一段糊了"平均掉（实测 12 段片单段最低 71、均值仍 94.6）。现在按 `timeline.scenes`
+  把**已抽样比较过**的逐帧分数聚合成 `per_shot`，不额外渲染、不额外跑 ffmpeg。
+- `qa.vmaf.per_shot` 三档：`warn`（默认，只报警）/ `fail`（任一段低于 pass 线即 G11 fail）/ `off`（只出数）。
+- 保守口径：段内只抽样到 1 帧记 `skipped`，不拿 1 帧冒充"这一段画质"；无可信样本时 `worst` 为空。
+
+### C · 素材缓存（`footagekit.py`）
+
+- SHA-256 内容键 + TTL（默认 24h）+ **同目录临时文件 → fsync → os.replace 原子发布** + 同 key 锁分片合并。
+- 失败绝不缓存半截文件；命中/未命中/写入各打一行可核对日志；`--force` 跳过读缓存。
+- 关闭：`VIDEO_STUDIO_FOOTAGE_CACHE_OFF=1` / `use_cache=False`；目录与 TTL 均可覆盖。
+
+### D · 时间戳可信度（`qaasr.py` G12）
+
+- 新增 `coverage`（有可信实测时长的旁白行占比）与 `confidence`（段级可用率 × 词级覆盖率），
+  **拿不到记 None 而不是 0**；原因写进 `timing` 与 gate detail。
+- whisperX 的已知坑（词典外字符拿不到词级时间戳、backtrack 失败回退整段）改为**显式降级**：
+  该行 ASR 时长不采信，不进置信度分子。召回判据一字未改。
+
+### E · 漏帧硬契约（`qa_frames.py`）
+
+- `check_frame_observations()`：输出元素数必须等于输入帧数，不等即 fail 并**列出缺的帧号**；
+  `report()` 增加 `frame_alignment`，不 ok 时同时进 errors 且 CLI 退 1。
+- 少算几帧还报 ok 是最危险的失败——漏掉的那几帧里可能正好是白闪。
+
+### F · 编码参数预校验（`filmkit.py`）
+
+- `validate_encode_params()` 在**拼 ffmpeg 命令之前**判死：pix_fmt×codec 合法组合、4:2:0 偶数宽高、
+  crf 范围、preset 白名单、prores 传 crf / vp9 传 preset；未知编码器失败关闭。
+- 错误一次报全（哪个参数 + 当前值 + 合法值 + 改法）——拼错 preset 被 ffmpeg 静默替换成默认值是最难发现的那类。
+
+### G · OTIO / CMX3600 导出（`editlist.py`）
+
+- `--format otio`：纯 dict 构造 OpenTimelineIO JSON（**不引入依赖**），`RationalTime{value:帧, rate:fps}`，
+  镜头间空档用 `Gap`，旁白/字幕/音效进 `Clip.metadata`。
+- `--format cmx3600`：标准 EDL（`EVENT` + `HH:MM:SS:FF`，空档补 `BL` 保总长，注释带旁白/字幕/cue），CRLF 落盘。
+- 非整数帧率（29.97 等）明确拒绝并说明 drop-frame 风险，不写一份对不齐的 EDL；默认 json+md 一字未改。
+
+### H · 门禁接线与对标文档
+
+- 五个模块的 `--selftest` 各进一条 CI step（`ci.yml` skill job），并由 `selfcheck` 第 141 条统一拉起——
+  `footagekit` 29 / `filmkit` 20 / `editlist` 57 / `qaasr` 19 / `qa_frames` 25 条用例。
+- 新增 [docs/OPEN-SOURCE-BENCHMARK.md](docs/OPEN-SOURCE-BENCHMARK.md)：20 个同类项目的分档对比、
+  8 项增强各自的来源与落点、以及**明确不做的 8 项及理由**（含 OpenMontage 的 AGPL 与 GPL 工具链的许可边界）。
+- 端到端实测（本机真跑）：A2 选择性重渲 14/14、A1 逐镜头 VMAF（真实 libvmaf）11/11、
+  A6+B1/B2 17/17、A3 本地真 HTTP 下载缓存 15/15。
+
 ## 3.8.0 — 全面复审：把"看起来过了、其实没查"逐处收口
 
 > 八域并行复审（插件层 / 核心编排 / 渲染 / 音频 / 素材线 / 门禁 / 文档 / 工具链）。只修两类：

@@ -28,6 +28,21 @@
 
 ---
 
+### 0.1 帧观测契约：输出元素数必须等于输入帧数
+
+批量分析最危险的失败不是"报错"，是**少算几帧还报 ok**：漏掉的那几帧里恰好有白闪/空窗，
+报告却写"未检出"。所以 `qa_frames` 有硬契约（对应 NarratoAI 的
+`frame_observations 长度 == frame_count` 做法）：
+
+- `check_frame_observations()`：断言输出元素数 == 输入帧数，不等即 fail 并**列出缺的帧号**
+  （重复/越界/非法帧数同样报）；
+- `batch_frame_observations()`：批量前断言预期帧数/空输入/分析器可调用；批量后断言每帧恰好一条观测；
+  单帧异常记 error 不中断整批，但整批 `ok=False`；
+- `report()` 增加 `frame_alignment` 字段（输入帧数/观测数/缺帧号/各序列长度），不 ok 时同时进 `errors`
+  并让 CLI 退 1。
+
+> 自测：`python <SKILL_DIR>/scripts/qa_frames.py --selftest`（25 条，含 monkeypatch 丢 1 帧必须点名缺帧号）。
+
 ## 1. 快速开始
 
 ```bash

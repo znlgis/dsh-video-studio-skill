@@ -1772,6 +1772,41 @@ def _render_range(tl, mod, script, f0, f1, out_path, crf, preset, progress=True)
     return sink.close()
 
 
+def _parse_segments(raw):
+    """把 --segments 的原始字符串解析成 1-based 段号列表；空 = None（不启用）。
+
+    为什么单独成函数：这段解析有四种失败模式（非整数 / 段号 <1 / 全空 / 重复段号），
+    而且它是 selfcheck 能**不渲帧**就回归的那部分语义。留在 main() 里内联就只能靠
+    手敲命令行验证，回归会慢慢失守。
+
+    去重**保序**（3,1,3 -> [3,1]）：调用方按 plan 顺序遍历，"第几段先渲"由 plan 决定，
+    用户写的顺序不该改变分块顺序（改了会让拼接顺序与时间轴不一致）。
+    """
+    raw = str(raw or "").strip()
+    if not raw:
+        return None
+    out = []
+    for tok in raw.replace("，", ",").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            n = int(tok)
+        except ValueError:
+            # from None：这里要的是"这句不是整数"，而不是把 int() 的原始回溯
+            # 一起甩给用户（B904）。--segments 的报错必须一眼看懂该写什么。
+            raise SystemExit(
+                "[--segments] %r 不是整数：写成逗号分隔的段号，如 --segments 3,7"
+                % tok) from None
+        if n <= 0:
+            raise SystemExit("[--segments] 段号从 1 开始（收到 %d）" % n)
+        if n not in out:
+            out.append(n)
+    if not out:
+        raise SystemExit("[--segments] 解析后没有任何段号：例如 --segments 3,7")
+    return out
+
+
 def _seg_usable(path, frames):
     """已有分块能不能复用：体积够 + 头部声明的帧数与计划一致。
 
@@ -1831,8 +1866,25 @@ def _render_chunk_worker(args):
 
 
 def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
-              deterministic=False, reset_segments=False):
+              deterministic=False, reset_segments=False,
+              segments=None, only_stale=False):
     print("== Frames（engine=%s）" % engine)
+    # ---- 选择性重渲的前置条件 ----
+    # 这两条都是"参数与执行模式不匹配"，要在干活之前报出来：跑到一半才发现
+    # "单进程没有分块可挑" 等于白渲一遍。
+    if (segments is not None or only_stale) and int(jobs) <= 1:
+        raise SystemExit(
+            "[--segments/--only-stale] 需要分块并行（--jobs N，N>1）：\n"
+            "  单进程是整片一次性渲染，没有分块文件，谈不上\"只重渲某几段\"。\n"
+            "  用法：--jobs 4 --segments 3,7")
+    if (segments is not None or only_stale) and engine == "web":
+        raise SystemExit(
+            "[--segments/--only-stale] 暂不支持 web 引擎：\n"
+            "  浏览器引擎的分块在 _st_frames_web 里，取舍逻辑与 PIL 版不同；\n"
+            "  要用这个功能请先 --engine pil 出片。")
+    # 给了 --segments / --only-stale 就意味着"其余段要复用"，所以它们是隐含 --resume。
+    # 不这样归一化的话，用户写 --segments 3 却没写 --resume 会得到"其余段不可复用"的报错，
+    # 而他的本意显然不是"全量重渲"。
     if reset_segments:
         import shutil as _shutil
         _sd = os.path.join(str(work), "segments")
@@ -1896,6 +1948,16 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
     tl_path = os.path.join(work, "timeline.json")
     scenes_path = script.get("_scenes") or os.path.join(script["_dir"], "scenes.py")
 
+    # --only-stale 的模式前置校验必须放在**断点续跑校验之前**：
+    # chunk 模式下 1951 行会先抛"分块计划已变化"，用户看到的是"计划变了"，
+    # 而不是真正的原因"chunk 模式没有逐段指纹、--only-stale 用不了"。
+    # 报错顺序决定用户下一步做什么，所以模式错误要抢在计划错误前面说。
+    if only_stale and chunk_mode != "scene":
+        raise SystemExit(
+            "[--only-stale] 证明不了哪些段过时：当前是 chunk 模式（固定帧块，没有逐段指纹）。\n"
+            "  --only-stale 依赖 scene 模式逐段记的指纹（work/segments/_scene_stamps.json）。\n"
+            "  想全量重渲用 --reset-segments；只想复用已存在的块用 --resume。")
+
     # ---- 断点续跑的前置校验 ----
     stamp_path = os.path.join(seg_dir, "_plan.json")
     old_stamp = None
@@ -1939,6 +2001,41 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
     with open(stamp_path, "w", encoding="utf-8") as fh:
         json.dump(stamp_meta, fh, ensure_ascii=False)
 
+    # ---- 选择性重渲：--segments / --only-stale ----
+    # 默认（两个都没给）= 既有行为：按指纹自动 skip 未变的段。
+    #   --segments 3,7   只重渲这几段（1-based，按 plan 顺序）。**其余段必须可复用**，
+    #                    不可复用就报错，而不是悄悄渲掉——用户说了"只动这几段"，
+    #                    悄悄多渲会把"我以为只改了第 3 段"变成查不出来的意外。
+    #   --only-stale     只重渲"已证明过时"的段；证明不出来的段（没有 _scene_stamps.json）
+    #                    **拒绝继续**，而不是当成过时全渲一遍。这正是它与 --resume 的分工：
+    #                    resume 无法证明就重渲，only-stale 无法证明就停。
+    #   两个同时给 = 取交集，并说明交集之外的过时段本次不动。
+    if segments is not None:
+        _sel_want = set()
+        for _s in segments:
+            _i = int(_s) - 1
+            if _i < 0 or _i >= len(plan):
+                raise SystemExit(
+                    "[--segments] 段号 %d 越界：当前计划共 %d 段（合法范围 1..%d）"
+                    % (int(_s), len(plan), len(plan)))
+            _sel_want.add(_i)
+        print("   --segments 只重渲 %d 段（%s），其余 %d 段必须可复用"
+              % (len(_sel_want), ",".join(str(int(x) + 1) for x in sorted(_sel_want)),
+                 len(plan) - len(_sel_want)))
+    else:
+        _sel_want = None
+    if only_stale:
+        # chunk 模式已在上面拦过（报错顺序原因）；这里只剩"缺指纹记录"这一种。
+        if scene_stamps == {}:
+            raise SystemExit(
+                "[--only-stale] 证明不了哪些段过时：还没有 _scene_stamps.json"
+                "（上一轮没按 scene 模式跑过）。\n"
+                "  --only-stale 依赖 scene 模式逐段记的指纹（work/segments/_scene_stamps.json）。\n"
+                "  想全量重渲用 --reset-segments；只想复用已存在的块用 --resume。")
+        print("   --only-stale 只重渲已证明过时的段；证明不出来的段会报错并停下")
+    if segments is not None and only_stale:
+        print("   [--segments + --only-stale] 取交集：交集之外的过时段本次不动")
+
     todo = []
     planned = set()
     # 上次被中断留下的半成品（编码中途的残片）：不算分块，直接清掉，别让它占盘。
@@ -1951,28 +2048,71 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
             except OSError:
                 pass
     new_scene_stamps = {}
+    stale_idx = []
     for k, (f0, f1) in enumerate(plan):
         seg = os.path.join(seg_dir, "seg_%06d_%06d.mp4" % (f0, f1))
         planned.add(os.path.basename(seg))
+        # ---- 先判断"这一段能不能原样复用"（两种模式口径不同）----
+        # usable : 文件在、体积够、帧数对得上
+        # same   : 复用之后画出来的东西还与当前输入一致（scene 模式靠逐段指纹）
+        # known  : 有没有这个段的指纹记录（证明得了/证明不了）
+        sst = None
         if chunk_mode == "scene":
             sidx = scene_bounds[k][0]
             sst = _scene_chunk_stamp(tl, script, scenes_path, sidx, f0, f1, crf, preset, engine)
             new_scene_stamps[os.path.basename(seg)] = sst
-            usable = resume and _seg_usable(seg, int(f1) - int(f0))
-            if usable and scene_stamps.get(os.path.basename(seg)) == sst:
-                print("   skip 段 %d-%d（本段输入未变）" % (f0, f1))
-                continue
-            if usable:
-                print("   rerun 段 %d-%d（本段内容变了：%s -> %s）"
-                      % (f0, f1, scene_stamps.get(os.path.basename(seg)), sst))
+            usable = bool(resume) and _seg_usable(seg, int(f1) - int(f0))
+            known = os.path.basename(seg) in scene_stamps
+            same = usable and scene_stamps.get(os.path.basename(seg)) == sst
         else:
-            if resume and _seg_usable(seg, int(f1) - int(f0)):
-                print("   skip 段 %d-%d（已存在）" % (f0, f1))
-                continue
+            usable = bool(resume) and _seg_usable(seg, int(f1) - int(f0))
+            known = True
+            same = usable
+        if not same:
+            stale_idx.append(k + 1)
+
+        # ---- 这一轮到底渲不渲 ----
+        if segments is not None and only_stale:
+            want = (k in _sel_want) and (not same)
+            why = "选中且过时" if want else ("选中但未过时" if k in _sel_want else "未选中")
+        elif segments is not None:
+            want = k in _sel_want
+            why = "选中" if want else "未选中"
+        elif only_stale:
+            want = not same
+            why = "过时" if want else "未过时"
+        else:
+            want = not same
+            why = ""
+        # --only-stale 的硬要求：证明不出来就停，别猜
+        if only_stale and chunk_mode == "scene" and not known:
+            raise SystemExit(
+                "[--only-stale] 段 %d-%d（第 %d 段）没有指纹记录：\n"
+                "  work/segments/_scene_stamps.json 里没有这一块，证明不了它是否过时。\n"
+                "  要全量重渲用 --reset-segments；要按指纹自动跳过用 --resume。"
+                % (f0, f1, k + 1))
+        if not want:
+            if segments is not None and not same:
+                raise SystemExit(
+                    "[--segments] 段 %d-%d（第 %d 段）本次不重渲，但它不可复用：\n"
+                    "  %s\n"
+                    "  三种改法：把它写进 --segments；去掉 --segments 让锚点自动判断；"
+                    "或 --reset-segments 全量重来。"
+                    % (f0, f1, k + 1,
+                       "旧块不存在 / 帧数不符" if not usable else "本段输入变了（指纹不同）"))
+            print("   skip 段 %d-%d（%s）" % (f0, f1, why or "本段输入未变"))
+            continue
+        if chunk_mode == "scene" and usable and sst is not None and why.startswith("选中"):
+            print("   rerun 段 %d-%d（--segments 指定）" % (f0, f1))
+        elif chunk_mode == "scene" and usable and sst is not None:
+            print("   rerun 段 %d-%d（本段内容变了：%s -> %s）"
+                  % (f0, f1, scene_stamps.get(os.path.basename(seg)), sst))
         if os.path.exists(seg):
-            # 存在但不可用（半截 / 时长不符）：删掉重渲，别让它混进拼接
-            print("   [WARN] 段 %d-%d 已存在但帧数/时长对不上，重渲（%d 字节）"
-                  % (f0, f1, os.path.getsize(seg)))
+            # 存在但本轮要重渲：删掉，别让它混进拼接。
+            # 只有"不可用"才值得 WARN（半截/时长不符）；用户点名重渲是正常操作。
+            if not usable:
+                print("   [WARN] 段 %d-%d 已存在但帧数/时长对不上，重渲（%d 字节）"
+                      % (f0, f1, os.path.getsize(seg)))
             try:
                 os.remove(seg)
             except OSError:
@@ -1980,6 +2120,8 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
         part = os.path.join(seg_dir, "_part_" + os.path.basename(seg))
         todo.append((tl_path, scenes_path, script_path, f0, f1, seg, crf, preset, part,
                      str(work)))
+    if stale_idx and (segments is not None or only_stale):
+        print("   过时段: %s" % ",".join(str(x) for x in stale_idx))
     if chunk_mode == "scene":
         try:
             with open(os.path.join(seg_dir, "_scene_stamps.json"), "w", encoding="utf-8") as fh:
@@ -2566,6 +2708,14 @@ def _qa_vmaf_gate(lg, film, tl, work, scenes_mod, script, mode=""):
     # 也毫无效果（"配置存在但没人读"正是最容易被忽略的那类静默缺陷）。
     if cfg.get("sample_step") is not None:
         kw["sample_step"] = max(1, int(cfg["sample_step"]))
+    # 逐镜头的失败策略：warn（默认）/ fail / off。写错值不静默——qavmaf 会把它降级成
+    # warn 并在 warnings 里说一句，但这里先提示，省得用户对着报告找原因。
+    if cfg.get("per_shot") is not None:
+        _sp = str(cfg["per_shot"]).strip().lower()
+        if _sp not in ("warn", "fail", "off"):
+            print("   [WARN][vmaf] qa.vmaf.per_shot=%r 不认识，按 warn 处理（可选 warn/fail/off）"
+                  % (cfg["per_shot"],))
+        kw["shot_policy"] = _sp
     if cfg.get("ssim") and isinstance(cfg["ssim"], dict):
         for key, ckey in (("ssim_pass", "pass"), ("ssim_warn", "warn")):
             if cfg["ssim"].get(ckey) is not None:
@@ -2598,10 +2748,26 @@ def _qa_vmaf_gate(lg, film, tl, work, scenes_mod, script, mode=""):
     if s.get("score") is not None:
         bits.append("SSIM %.4f" % float(s["score"]))
     bits.append("%s 帧" % ((res or {}).get("frames_compared") or 0))
+    # 逐镜头结论进 detail：只有"全片 97.08"的交付摘要看不出某个镜头糊了。
+    _ps = (res or {}).get("per_shot") or {}
+    if _ps.get("worst"):
+        bits.append("最差段 %s VMAF %.2f" % (str(_ps["worst"].get("id")),
+                                            float(_ps["worst"].get("vmaf") or 0)))
     detail = " · ".join(bits)
     if (res or {}).get("elapsed_s") is not None:
         detail += " · 用时 %.1fs" % float(res["elapsed_s"])
     st = str(gate.get("status") or "skipped")
+    _ps = (res or {}).get("per_shot") or {}
+    if _ps.get("worst"):
+        print("   [vmaf] 逐镜头（policy=%s）：%s"
+              % (_ps.get("policy") or "warn", _ps.get("detail") or ""))
+        for _s in _ps.get("shots") or []:
+            if str(_s.get("status")) in ("fail", "warn"):
+                print("   [%s][vmaf] 第 %d 段 %s（%.2f–%.2fs）：VMAF %.2f"
+                      % ("FAIL" if _s.get("status") == "fail" else "WARN",
+                         int(_s.get("i") or 0), _s.get("id"),
+                         float(_s.get("start") or 0), float(_s.get("end") or 0),
+                         float(_s.get("vmaf") or 0)))
     for w in (res or {}).get("warnings") or []:
         print("   [WARN][vmaf] %s" % w)
     for e in (res or {}).get("errors") or []:
@@ -3835,6 +4001,12 @@ def run_batch(a):
         # 跑、写了 --force-tts 却复用旧旁白。
         if int(a.jobs or 0) != 1:
             cmd += ["--jobs", str(a.jobs)]
+        # --segments / --only-stale 是"帧阶段"的选择器：批量时不能让父进程解析完就丢，
+        # 否则 --batch 下集体会退回全量重渲（用户以为只动了某几段）。
+        if getattr(a, "segments", None):
+            cmd += ["--segments", ",".join(str(int(x)) for x in a.segments)]
+        if getattr(a, "only_stale", False):
+            cmd.append("--only-stale")
         for _flag, _on in (("--resume", a.resume),
                            ("--force-tts", a.force_tts),
                            ("--force-music", a.force_music),
@@ -4087,6 +4259,13 @@ def main():
     ap.add_argument("--reset-segments", action="store_true",
                     help="frames 前先删掉 work/segments（计划变化后强制重渲时用，"
                          "等价于手动 rm -rf；与 --resume 同时给时本参数优先）")
+    ap.add_argument("--segments", default="",
+                    help="只重渲指定段（1-based，逗号分隔，如 3,7；需要 --jobs N>1）。"
+                         "其余段必须可复用，不可用会报错而不是悄悄重渲。"
+                         "scene 模式下\"段\"=一个场景，chunk 模式下=一个固定帧块")
+    ap.add_argument("--only-stale", action="store_true",
+                    help="只重渲能证明过时的段（依赖 work/segments/_scene_stamps.json 的逐段指纹）。"
+                         "证明不出来的段会报错停下，不会退化成全量重渲")
     ap.add_argument("--force-tts", action="store_true", help="丢弃 TTS 缓存重新合成")
     ap.add_argument("--force-music", action="store_true", help="丢弃配乐重出（score 阶段）")
     ap.add_argument("--stills", default="", help="stills 阶段用：逗号分隔的 id:秒")
@@ -4138,6 +4317,14 @@ def main():
     # ---- 参数归一化（都放在这一处，后文只读归一化后的值）----
     # 1) --cost 反转为 --no-cost：耗时台账默认写（事后归因全靠它），要省 IO 才关。
     a.cost = not bool(getattr(a, "no_cost", False))
+    # 1.5) --segments 解析成 [段号]：归一化只在这一处，后文只读 a.segments。
+    a.segments = _parse_segments(getattr(a, "segments", ""))
+    if a.segments is not None and a.reset_segments:
+        raise SystemExit(
+            "[--segments + --reset-segments] 两个参数互相矛盾：\n"
+            "  --segments 的前提是其余段复用，--reset-segments 会把分块目录整个删掉。\n"
+            "  要全量重渲就直接 --reset-segments（不要 --segments）。")
+
     # 2) --jobs 0 = 自动：默认单进程会让"改一句重渲 9767 帧"变成每次 8 分钟的等待。
     if int(getattr(a, "jobs", 0) or 0) <= 0:
         try:
@@ -4841,6 +5028,7 @@ def main():
                 script = dict(script, chunk_mode="chunk")
             silent = st_frames(tl, a.work, mod, script, jobs=a.jobs, resume=a.resume,
                                reset_segments=bool(a.reset_segments),
+                               segments=a.segments, only_stale=bool(a.only_stale),
                                engine=engine, deterministic=bool(a.deterministic))
             _stage_end("frames", _t0, frames=int(tl["frames"]))
             if stage == "frames":

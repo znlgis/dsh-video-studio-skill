@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.8.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.9.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -144,7 +144,7 @@ python <SKILL_DIR>/scripts/seal.py --work work --out out --dest work/sealed --ve
 <details><summary>等价的分步命令（要细调某个阶段时用）</summary>
 
 ```bash
-# 环境自检（可选，138 条断言，不联网）
+# 环境自检（可选，141 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
 # 问诊 8 题（一次问完）+ 出方案 + 确认
 python <SKILL_DIR>/scripts/intake.py --work work --questions --json --topic "AI 大模型的三年"
@@ -198,6 +198,9 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage acce
 | 让 QA 快一点 | `--vmaf sample`（每 5 帧取 1）或 `--vmaf off`（G11 记 skipped） |
 | 交付前把「没执行」也算失败 | `--strict-gates` |
 | 改完东西不知道要重跑什么 | `--stage explain`（机器判断过时阶段 + 给最小重跑命令） |
+| 只重渲某几个镜头（别整片重来） | `--stage frames --jobs 4 --segments 3,7`（段号 1-based；其余段必须可复用，不可用会报错）；`--only-stale` 只渲能证明过时的段 |
+| 要求「每个镜头都不糊」而不只是全片达标 | `film.json` 写 `"qa": {"vmaf": {"per_shot": "fail"}}`（默认 `warn`：只报警不阻断） |
+| 要交给人在 PR/Resolve/FCP 里接着剪 | `python <SKILL_DIR>/scripts/editlist.py --work work --format otio`（或 `--format cmx3600` 出 EDL）；默认仍是 json+md |
 | 换一个候选/方向重出方案 | `propose.py --revise "再冷一点，少装饰，换女声"`；旧 rev 留着眼 diff |
 | 复现某一次提案 | 首次提案加 `--seed 42`（不传 seed = 每次新 nonce） |
 | 忽略/查看片间去重台账 | `--no-ledger` / `--show-ledger`；路径可用 `VIDEO_STUDIO_LEDGER` 覆盖 |
@@ -240,7 +243,7 @@ skills/video-studio/
   scripts/make.py            一条命令推进整条产线（next/new/auto/verify/fix/report；低 token 编排器，转发给 intake/propose/render）
   scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
   scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
-  scripts/selfcheck.py       回归自检（138 条针对真实缺陷的断言）
+  scripts/selfcheck.py       回归自检（141 条针对真实缺陷的断言）
   scripts/precheck.py        Tier 0 静态预检（0 帧）：复用 filmcheck 契约 + 转场/版式/大字风险项（深色 wipe、同 type 连坐）
   scripts/seal.py            交付前冻结评审材料（film/QC/review/剧本/设计/gates -> MANIFEST.json，--verify 复验）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
@@ -319,6 +322,7 @@ tools/diagnose.mjs           一行诊断入口（npm run diagnose：技能数 /
 tools/diagnose_selftest.mjs  诊断入口的坏包回归（好包全绿 / 删除 references 报 danglingRefs / frontmatter 非法与 name 不一致报 degraded / 缺失与 IO 降级）
 tools/compat_report.mjs      兼容性报告生成器（npm run compat:report -> docs/compatibility.md；真跑入口冒烟 + 仓库体检，跑不了写 not-run）
 docs/compatibility.md        兼容性证据报告（生成物：DSH 版本 + 证据脚本 + 本轮真实执行结果）
+docs/OPEN-SOURCE-BENCHMARK.md 开源对标：20 个同类项目的优劣分析、8 项已落地增强的出处与未做清单（v3.9.0 的依据）
 .github/workflows/ci.yml     CI：repo 体检（ubuntu+windows）+ 技能自检（ubuntu，含 VMAF/素材线/hybrid/web）+ py39 + Windows advisory
 ```
 
@@ -444,7 +448,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**138 条**断言）。
+查的是"技能本身还能不能出片"（**141 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 
@@ -460,6 +464,24 @@ npm run compat:report               # 兼容性报告：真跑入口冒烟 + 仓
 
 `plugin_entry_check.mjs` 是**DSH 兼容性的哨兵**：DSH 换技能注册接口时，插件会静默降级成"一行空插件"，
 语法检查、selfcheck 全绿，只有真的把 `apply()` 跑一遍才发现技能没挂上。
+
+**3.9.0 新增能力的模块自测**（都不联网，`ci.yml` 的 skill job 各有一条独立 step）：
+
+```bash
+cd skills/video-studio/scripts
+python footagekit.py --selftest   # 素材缓存：SHA-256 键/TTL/原子发布/并发合并/关闭开关
+python filmkit.py --selftest      # 编码参数预校验：错配必须在调 ffmpeg 之前被拦
+python editlist.py --selftest     # OTIO / CMX3600 导出：时码往返、空档补齐、坏清单报错
+python qaasr.py --selftest        # 时间戳可信度：coverage/confidence 与词典外字符降级
+python qa_frames.py --selftest    # 观测数必须等于帧数（漏帧要点名）
+```
+
+这五个模块的自测同时由 `selfcheck` 第 141 条统一拉起——**自测不接进主套件等于没有门禁**，
+这是本仓库反复踩过的坑（脚本里有 assert，CI 里没人调它）。
+
+G11 的逐镜头分数与 `--segments` 的选择性重渲需要真 ffmpeg 渲帧，属于端到端验证，
+不在主套件里（主套件要能在没有 ffmpeg 的机器上跑完）；对标依据与未做清单见
+[docs/OPEN-SOURCE-BENCHMARK.md](docs/OPEN-SOURCE-BENCHMARK.md)。
 
 `tools/refscan.py` / `tools/asset_license.py` / `tools/audio_offset.py` 是**只读诊断工具**，
 没有独立的 `--selftest`：它们的接口与口径由 `selfcheck` 第 107/108 条做 import 级回归，

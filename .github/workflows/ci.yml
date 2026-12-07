@@ -8,7 +8,7 @@
 #                     素材预算与 hybrid 形态路由、G13 注册、包面清单完整）。
 #                     不需要 ffmpeg、字体、网络，任何平台都能跑，所以 Ubuntu + Windows 各跑一遍
 #                     （matrix 展开 = 2 个 runner）。
-#   skill          —— skills/video-studio/scripts/selfcheck.py：138 条针对真实缺陷的回归断言
+#   skill          —— skills/video-studio/scripts/selfcheck.py：141 条针对真实缺陷的回归断言
 #                     （数为准的是 CASES 列表，不是文档里的任何数字）。
 #                     需要 ffmpeg（含 libx264/aac/loudnorm）+ 中文字体；Python 依赖按
 #                     skills/video-studio/requirements.txt 装（numpy/Pillow/edge-tts/cv2）。
@@ -18,8 +18,8 @@
 #                     缺失时自检标 SKIP 而不是 FAIL。
 #   skill 里另有几个"整条产线"的自检：素材线 footage_selftest（F1–F9 全链路）、
 #   hybrid 风格对齐 matchstyle_selftest（配色同族 + 左右黑带回归）、以及各模块 --selftest
-#   （sfxkit / scorekit / musicgen / qaasr / qavmaf / qa_frames / silhouette_qa /
-#   scenes_hybrid / audio_similarity --strict / 无 scipy 兜底）。
+#   （sfxkit / scorekit / musicgen / qaasr / qavmaf / qa_frames / filmkit / editlist /
+#   footagekit / silhouette_qa / scenes_hybrid / audio_similarity --strict / 无 scipy 兜底）。
 #   web            —— webengine.py --selftest：真起无头浏览器跑页面契约与逐帧截图。
 #   py39           —— 独立 job（**不在 repo 的 matrix 里**）：让 ci_check 第 8 项「3.9 语法兼容」
 #                     那条断言真的在 3.9 上执行过。
@@ -152,7 +152,7 @@ jobs:
       # scipy 决定 sfxkit 走 IIR 还是 FFT 兜底（两条路径都要有覆盖，见下一步）。
       # 按 requirements.txt 装（而不是手抄一份）：这份文件里的**上界**只有真装上才验证得到。
       # 其中 edge-tts 是必需依赖，也是 selfcheck 第 47 条（依赖漂移体检）的判定对象——
-      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"138 条全绿"。
+      # 以前 CI 从不装它，那条断言永远走 `skip（没装 edge-tts）`，而分发页写着"全绿"。
       # 上游改了 Communicate(boundary=...) 时会静默退化成整句字幕，正是这条断言要抓的。
       - name: install python deps
         run: |
@@ -251,6 +251,31 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python tools/audio_similarity.py --strict
+
+      # ---- 3.9.0 新增能力的模块自测（都纯本地、不联网、不需要 ffmpeg 以外的东西）----
+      # filmkit 的编码参数预校验（A6）：错配必须在 Popen 之前被拦。不跑的话，
+      # "拼错 preset 被 ffmpeg 静默替换成默认值"这类最难发现的问题没有任何回归保护。
+      - name: 'selftest: filmkit 编码参数预校验（A6）'
+        working-directory: skills/video-studio/scripts
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python filmkit.py --selftest
+
+      # editlist 的 OTIO / CMX3600 两个导出出口（B1/B2）：时码往返、事件列首尾相接、
+      # 空档用 Gap/BL 补齐、坏 editlist.json 必须报错而不是静默重算。纯标准库、约 1 秒。
+      - name: 'selftest: editlist OTIO/CMX3600 导出（B1/B2）'
+        working-directory: skills/video-studio/scripts
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python editlist.py --selftest
+
+      # 素材缓存的原子性/并发合并/TTL（A3）：这三件事都只在"出错路径"上才看得出来，
+      # 手工验一次说明不了长期有效——尤其 os.replace 与临时文件清理，回归了也没人发现。
+      - name: 'selftest: footagekit 素材缓存三件套（A3）'
+        working-directory: skills/video-studio/scripts
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python footagekit.py --selftest
 
       # 兜底路径也要测：用户没装 scipy 时所有 IIR 走"分块 FFT 卷积"，
       # 那才是他们真正跑的代码。屏蔽 scipy 再跑一遍，断言按路径自适应

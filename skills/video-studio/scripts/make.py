@@ -54,6 +54,10 @@ RENDER_ARG_ALLOW = frozenset((
     "--strict-stale", "--allow-stale", "--no-gate", "--require-proposal",
     "--llm-routing", "--llm-cache-min", "--llm-output-budget", "--no-cost",
     "--qa-quick", "--no-asr", "--vmaf", "--no-preflight", "--deterministic", "--run-id",
+    # 选择性重渲（v3.8.1）：段号 1-based + 只渲过时段。两个都必须进白名单——
+    # 批量/一条命令路径下父进程解析完就丢，用户写 --render-arg=--segments 3 会被静默忽略，
+    # 于是"我只动了第 3 段"变成整片重渲（这正是白名单存在的原因）。
+    "--segments", "--only-stale",
 ))
 
 # render.py 认识、但 make 不许透传的选项。

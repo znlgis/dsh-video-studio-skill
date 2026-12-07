@@ -124,7 +124,7 @@ PIL 路线音画同步默认可能没在查：给 cue 写 `visual_at`，或 `QA_
 
 **换机/环境**：必需 ffmpeg（libx264/aac/loudnorm）+ numpy/Pillow/edge-tts；可选 cv2、scipy、playwright+Chromium、faster-whisper（G12）、libvmaf（G11）。
 依赖清单只有一份：`pip install -r skills/video-studio/requirements.txt`；ffmpeg 路径可用 `FILMKIT_FFMPEG` 覆盖。
-换机先跑：`python <SKILL_DIR>/scripts/selfcheck.py`（**自检 138 条**，不联网）+ `python <REPO>/tools/ci_check.py -v`（**仓库体检 18 项**）。
+换机先跑：`python <SKILL_DIR>/scripts/selfcheck.py`（**自检 141 条**，不联网）+ `python <REPO>/tools/ci_check.py -v`（**仓库体检 18 项**）。
 
 ## 插件配置（apply(ctx, config)，可选）
 

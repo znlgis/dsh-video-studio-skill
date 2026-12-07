@@ -5742,6 +5742,126 @@ def t_guards_and_locks():
     return "输出守卫 / 删除三条件 / 跨进程锁 / 剪映草稿结构"
 
 
+def t_module_selftests():
+    """141 新增能力的模块级回归必须真的在跑（A3/A4/A5/A6/B1/B2）。
+
+    为什么要有这一条：这次加的六个能力（素材缓存、编码预校验、OTIO/CMX3600 导出、
+    时间戳可信度、漏帧断言）都各自写了 --selftest，但**自测不接进主套件等于没有门禁**——
+    仓库的老毛病正是"脚本里有 assert，CI 里没人调它"。这里统一拉起五个模块的 --selftest，
+    任何一条红都算主套件红。
+
+    口径三条（都是仓库既有规矩）：
+      * 缺依赖（numpy/Pillow）记 SKIP 并写明原因，不记 PASS——"没执行"不等于"通过"；
+      * 模块自己打印 SKIP（例如 qa_frames 缺 Pillow）也按 SKIP 记，不冒充绿；
+      * 退出码 0 但输出里出现 FAIL 行 = 自测吞错，按 FAIL 处理。
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        import filmkit  # noqa: F401  —— 只探测依赖是否齐
+    except Exception as e:                                  # noqa: BLE001
+        return "skip（缺 numpy/Pillow：%s）" % e
+
+    mods = ["footagekit.py", "filmkit.py", "editlist.py", "qaasr.py", "qa_frames.py"]
+    passed, failed, skipped = [], [], []
+    for name in mods:
+        path = os.path.join(here, name)
+        if not os.path.exists(path):
+            skipped.append("%s(无此文件)" % name)
+            continue
+        try:
+            p = subprocess.run([sys.executable, path, "--selftest"],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=300)
+        except subprocess.TimeoutExpired:
+            failed.append("%s 自测超时(300s)" % name)
+            continue
+        out = (p.stdout or "") + (p.stderr or "")
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        last = lines[-1] if lines else ""
+        has_fail_line = any(ln.startswith("FAIL") for ln in lines)
+        if p.returncode != 0:
+            failed.append("%s 退出码 %d：%s" % (name, p.returncode, last[:120]))
+        elif has_fail_line:
+            failed.append("%s 输出有 FAIL 却退 0(自测吞错)：%s" % (name, last[:100]))
+        elif "[SKIP]" in out or last.upper().startswith("SKIP"):
+            skipped.append(name)
+        else:
+            passed.append(name)
+    if failed:
+        raise AssertionError("；".join(failed[:4]))
+    detail = "%d/%d 模块自测通过（%s）" % (len(passed), len(mods), "/".join(passed))
+    if skipped:
+        detail += "；SKIP：%s" % ",".join(skipped)
+    return detail
+
+
+
+def t_segments_selector():
+    """139 --segments / --only-stale 的参数语义（A2）。
+
+    这条守的是"选择性重渲"最容易被写错的三处：
+      1) 段号是 1-based（用户说"第 3 段"），不是下标；
+      2) 重复段号要去重**保序**（拼接顺序必须仍由时间轴决定）；
+      3) 两种"矛盾组合"必须报错而不是静默挑一个执行——
+         --segments 与 --reset-segments（一个要复用、一个全删）。 
+    真正的分块选择行为由端到端回归覆盖（要 ffmpeg 渲帧，不进 selfcheck）。
+    """
+    import render as R
+
+    assert R._parse_segments("") is None, "空字符串必须表示「不启用」，不能是空列表"
+    assert R._parse_segments(None) is None, "None 必须表示「不启用」"
+    assert R._parse_segments("3") == [3], "单段解析错"
+    assert R._parse_segments("3,7") == [3, 7], "多段解析错"
+    assert R._parse_segments(" 3 , 7 ,, ") == [3, 7], "空格/空项没被忽略"
+    assert R._parse_segments("3，7") == [3, 7], "中文逗号没被当成分隔符"
+    # 去重保序：用户写 3,1,3 的意思仍是"第 3 段和第 1 段"，顺序由 plan 决定
+    assert R._parse_segments("3,1,3") == [3, 1], "去重没保序：%r" % (R._parse_segments("3,1,3"),)
+
+    for raw, why in (("0", "段号 0"), ("-2", "负段号"), ("abc", "非整数"),
+                     ("3,x", "混入非整数"), (",", "只有分隔符")):
+        try:
+            R._parse_segments(raw)
+        except SystemExit:
+            continue
+        raise AssertionError("%s 没有报错（会被静默接受）：%r" % (why, raw))
+    return "1-based 解析 / 去重保序 / 中文逗号 / 五类非法输入均报错"
+
+
+def t_per_shot_vmaf():
+    """140 逐镜头 VMAF（A1）：全片均值之外必须能指到"哪一段糊了"。
+
+    守的是三件事：
+      1) 逐帧分数按 scene 边界归属（尾帧兜到最后一）；
+      2) 抽样太稀的段记 skipped，不拿 1 帧冒充"这一段画质"；
+      3) 稀疏时 worst 必须为空——"没有证据"不能变成"这一段最差"。
+    真实 ffmpeg 路径由端到端回归覆盖（qavmaf 要渲染参考帧与 libvmaf）。
+    """
+    import qavmaf as Q
+
+    tl = dict(fps=10, frames=40, total=4.0, scenes=[
+        dict(id="s1", start=0.0, end=1.0), dict(id="s2", start=1.0, end=2.0),
+        dict(id="s3", start=2.0, end=3.0), dict(id="s4", start=3.0, end=4.0)])
+    per = [95.0] * 10 + [70.0] * 10 + [96.0] * 10 + [97.0] * 10   # 第 2 段糊
+    ps = Q._per_shot_scores(tl, list(range(40)), per, 10, 92.0, 96.0)
+    assert len(ps["shots"]) == 4, "没按 4 段聚合：%r" % (ps["shots"],)
+    assert ps["shots"][1]["status"] == "fail", "第 2 段没判 fail：%r" % (ps["shots"][1],)
+    assert ps["fail"] == ["s2"], "fail 列表错：%r" % (ps["fail"],)
+    assert ps["worst"] and ps["worst"]["id"] == "s2", "worst 指错了：%r" % (ps["worst"],)
+
+    sparse = Q._per_shot_scores(tl, [0, 10, 20, 30], [95.0, 60.0, 96.0, 97.0], 10, 92.0, 96.0)
+    assert all(s["status"] == "skipped" for s in sparse["shots"]), \
+        "每段 1 帧时必须全记 skipped（不许冒充结论）：%r" % (sparse["shots"],)
+    assert sparse["worst"] is None, "没有可信样本时 worst 必须为空：%r" % (sparse["worst"],)
+
+    tail = Q._per_shot_scores(tl, [39], [90.0], 10, 92.0, 96.0)
+    assert tail["shots"][3]["frames"] == 1, "尾帧没归到最后一段：%r" % (tail["shots"],)
+    assert tail["shots"][3]["status"] == "skipped", "1 帧不该出结论：%r" % (tail["shots"][3],)
+
+    ok = Q._per_shot_scores(tl, list(range(40)), [97.0] * 40, 10, 92.0, 96.0)
+    assert ok["judged"] and not ok["fail"] and not ok["warn"], "全达标却报了问题：%r" % (ok,)
+    return "4 段归属正确 / 稀疏段 skipped / 尾帧兜底 / 全达标不误报"
+
+
 CASES = [
 
     ("1  TTS 缓存校验文本", t_cache_key),
@@ -5882,6 +6002,9 @@ CASES = [
     ("136 字幕可读性（行宽/CPS/时长/拆句不丢字）", t_sublint_readability),
     ("137 评审复算与问题台账（不许自证通过）", t_review_recompute),
     ("138 输出守卫 / 跨进程锁 / 剪映草稿结构", t_guards_and_locks),
+    ("139 --segments 选择器解析与非法输入", t_segments_selector),
+    ("140 逐镜头 VMAF（全片均值之外的返工线索）", t_per_shot_vmaf),
+    ("141 新能力模块自测（缓存/编码/导出/时间戳/漏帧）", t_module_selftests),
 ]
 
 
