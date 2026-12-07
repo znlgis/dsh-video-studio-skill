@@ -5230,10 +5230,13 @@ def t_midcap_fallback():
                     _frac = _ov / max(1.0, min(_a[3] - _a[1], _b[3] - _b[1]))
                     worst = max(worst, _frac)
     assert worst < 0.02, "显现期文字框互相压盖（最大 %.0f%%）：推进量必须含字距" % (worst * 100)
-    # 推进量口径单一真源：_text_advance(seg) 必须等于前缀逐字推进（含字距）
-    lw = m2._text_w("只借机制", 96, "bold", _plan["theme"]) if isinstance(_plan.get("theme"), dict) else None
-    _adv = m2._text_advance("只借", 96, "bold", _plan["theme"], 7.0)
-    assert _adv > 0, "_text_advance 返回 0：推进量函数没生效"
+    # 推进量口径单一真源：_text_advance 必须"逐字累加字宽 + 每个字都加一次字距"。
+    # 这两个断言就是本次 P0 的根因：字距没进推进量 → 淡入字压前一个字（差 56 px）。
+    _base = m2._text_advance("只借机制", 96, "bold", _plan["theme"], 0.0)
+    _tracked = m2._text_advance("只借机制", 96, "bold", _plan["theme"], 7.0)
+    assert _base > 0, "_text_advance 返回 0：推进量函数没生效"
+    assert abs((_tracked - _base) - 7.0 * 4) < 0.01, \
+        "字距没进推进量：推进量必须逐字累加（字宽 + tracking），否则淡入字会压前一个字"
     return "midcap 可画、可回退、契约认识；重复文字报警；显现期不重排/不压盖"
 
 
