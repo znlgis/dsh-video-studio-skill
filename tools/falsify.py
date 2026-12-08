@@ -250,6 +250,25 @@ def _summary_counts(out):
     return (int(pass_n), int(fail_n))
 
 
+SUMMARY3_RE = re.compile(r"PASS (\d+) / FAIL (\d+) / SKIP (\d+)")
+
+
+def _summary_triple(out):
+    """最后的 PASS/FAIL/SKIP 三元组；没有汇总行返回 None（没证据）。"""
+    found = SUMMARY3_RE.findall(out or "")
+    if not found:
+        return None
+    p, f, s = found[-1]
+    return (int(p), int(f), int(s))
+
+
+SKIP_LINE_RE = re.compile(r"^\s*SKIP\s+(\S+)", re.MULTILINE)
+
+
+def _skipped_case_numbers(out):
+    return {m.group(1) for m in SKIP_LINE_RE.finditer(out or "")}
+
+
 FAIL_LINE_RE = re.compile(r"^\s*FAIL\s+(\S+)", re.MULTILINE)
 
 
@@ -283,10 +302,20 @@ def _baseline_runnable(scratch, probe, timeout):
     """
     if probe["kind"] == "case":
         r = _case_run(scratch, probe["value"], timeout)
-        return "SKIP" not in r["out"] or "PASS" in r["out"]
+        triple = _summary_triple(r["out"])
+        if triple is None:
+            return False
+        _p, _f, skip = triple
+        # --case N 只跑一条：skip==1 就是"这条用例本机没跑成"（缺字体/缺 ffmpeg/跨机指纹）。
+        # 旧实现用子串戳 "SKIP"/"PASS"，会把汇总行里的 "PASS 140 … SKIP 1" 误判成跑过。
+        return skip == 0
     if probe["kind"] == "ci":
         r = _ci_run(scratch, timeout)
-        return (" SKIP " not in r["out"].replace("SKIP 0", ""))
+        num = str(probe["value"])
+        for line in r["out"].splitlines():
+            if line.strip().startswith("SKIP") and (" " + num + " ") in (" " + line):
+                return False
+        return True
     return True
 
 
@@ -401,6 +430,21 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
                 return verdict
         meta = target_index.get(resolve_targets(mutant)[0])
         tr, failed = _target_failed(scratch, meta, probe, timeout)
+        # 注入后目标用例本身 SKIP 了（Linux 上金帧基线字体指纹不同、repo job 没 ffmpeg 等）：
+        # 这不是"判据杀不掉"，是"这台机器根本看不到这条判据"。必须记 ENV_SKIP 而不是
+        # SURVIVED —— 否则 CI 会在没有依赖的机器上把健康判据报成假门禁（3.9.3 首次推送实测）。
+        skipped_now = False
+        if probe["kind"] == "case":
+            skipped_now = str(probe["value"]) in _skipped_case_numbers(tr["out"])
+        elif probe["kind"] == "ci":
+            num = str(probe["value"])
+            skipped_now = any(line.strip().startswith("SKIP") and (" " + num + " ") in (" " + line)
+                              for line in tr["out"].splitlines())
+        if skipped_now and not failed:
+            verdict["verdict"] = "ENV_SKIP"
+            verdict["eventual"] = "目标用例在本机 SKIP（缺依赖/跨机指纹），注入无法被观察"
+            verdict["elapsed"] = round(time.time() - t0, 2)
+            return verdict
         # 目标本身就是哨兵用例时，"哨兵必须通过"与"目标必须失败"互相矛盾：
         # 这种 mutant 只验目标失败，改用汇总行的用例总数兜底（--case N 只跑 N 条）。
         same_as_sentinel = (probe["kind"] == "case" and str(probe["value"]) == SENTINEL_CASE)

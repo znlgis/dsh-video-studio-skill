@@ -82,22 +82,15 @@ unrecognized arguments）；结果只能读 `work/falsify-report.json`。每次 
 8. **ledger 只能间接观测**：`ledger:G*` 不是可执行用例，必须显式写 probe 指向一条能走到该账本
    行的 selfcheck 用例；账本行本身有没有被断言、断言够不够，矩阵管不到。
 9. **等价 mutant 上限 10% 是评审约定**：README 有规定，工具只校验"必须写理由"，不强制比例。
-10. **环境性 SKIP**：ffmpeg/node/Pillow 缺失时用例 SKIP，不记 KILLED；SKIP != 通过，也不该被
-    当成"判据不可证伪"的证据。
+10. **环境性 SKIP → ENV_SKIP**：ffmpeg/node/Pillow 缺失、或跨机字体指纹不同让金帧基线不可比时，
+    目标用例整体 SKIP。矩阵把这类记 **ENV_SKIP**（基线就 SKIP，或**注入后仍 SKIP**）：
+    单列，不算 KILLED，也不算 SURVIVED —— SKIP != 通过，更不该被当成"判据不可证伪"。
+    CI 用 `--env-skip` 放行（各 job 装的依赖不同，这是事实而非偷懒）；本地不带该开关时
+    仍算缺口，防止拿环境当挡箭牌。这条是 3.9.3 首次推送实测出来的：Linux 字体指纹不同，
+    `sc:51`/`sc:76` 的金帧比对整体走 SKIP，旧判定误报 SURVIVED。
 11. **副本按线程复用**：同一线程跑多条 mutant 共用一份 .tmpcheck 副本，只有被 mutate 的文件会
     还原；新增文件不会自动清理。
 12. **`probe.kind=script` 只看退出码**：主流程已不用这种 probe，但代码保留着，误用会虚报。
-6. **并发/共享状态**：`work/falsify-report.json` 是单文件，两个 falsify 同时跑会互相覆盖
-   （实测 review 组跑完后报告里是另一组的 mutant 行）；`targets.json` 每次 --run 非原子重写。
-   副本按线程复用，前一个 mutant 的副作用可能泄漏到下一个。
-7. **只能证"判据会不会失败"**：不证明阈值/公式对不对，也证明不了判据覆盖了全部缺陷。判据本身
-   写错（阈值放宽、断言写反）时，mutant 杀不掉或杀错了都看不出来。
-8. **ledger 只能间接观测**：ledger:G* 不是可执行用例，必须显式写 probe 指向一条能走到该账本行的
-   selfcheck 用例；账本行本身有没有被断言、断言够不够，矩阵管不到。
-9. **等价 mutant 上限 10% 是评审约定**：README 有规定，工具不强制，靠 diff review。
-10. **环境性 SKIP**：ffmpeg/node/Pillow 缺失时用例 SKIP，不记 KILLED；SKIP != 通过，也不该被
-    当成"判据不可证伪"的证据。
-11. **副本不重置**：同一线程跑多条 mutant 共用一份 .tmpcheck 副本，只有被 mutate 的文件会还原。
 
 ## 7. 下一步（按收益）
 

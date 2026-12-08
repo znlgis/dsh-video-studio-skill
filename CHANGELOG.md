@@ -48,8 +48,11 @@
 - CI 按 job 拆分矩阵：skill job 跑 `--group alpha,beta,gamma`（有 ffmpeg + 中文字体），
   repo job 跑 `--group lead,gamma`（github runner 没有 ffmpeg，跑 ci_check 的 18 项）。
   两边都带 `--env-skip --scope`：
-  - **ENV_SKIP**：基线探针在本机就 SKIP 的目标（缺 ffmpeg / npm / 字体）单列，
-    **不算被杀掉、也不算通过**——不装依赖的 job 不该声称"杀掉了这条判据"；
+  - **ENV_SKIP**：基线探针在本机就 SKIP、或**注入后目标用例本身 SKIP** 的目标
+    （缺 ffmpeg / npm / 字体、跨机字体指纹不同导致金帧基线不可比）单列，
+    **不算被杀掉、也不算通过**——不装依赖的 job 不该声称"杀掉了这条判据"。
+    3.9.3 首次推送实测：Linux runner 的中文字体指纹与本机不同，`sc:51`/`sc:76` 的金帧
+    比对整体走 SKIP 分支，却被旧判定记成 SURVIVED（假门禁），已修；
   - **`--scope`**：UNCOVERED 只按本次选中 mutant 的责任范围结算，否则 repo job 会因
     "没跑 selfcheck 的 125 条"永远红，那不是漏网而是另一个 job 在跑。
   本地全量跑（不带 scope）语义仍是"174 个一个都不能少"。
