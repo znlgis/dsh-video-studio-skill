@@ -1,0 +1,49 @@
+{
+ "group": "pilot",
+ "mutants": [
+  {
+   "id": "m-sc1-tts-key-ignores-text",
+   "group": "pilot",
+   "targets": [
+    "sc:1"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    h = hashlib.sha1((\"%s|%s|%s|%s\" % (text, voice, rate, pitch)).encode(\"utf-8\"))",
+   "replace": "    h = hashlib.sha1((\"%s|%s|%s|%s\" % (\"\", voice, rate, pitch)).encode(\"utf-8\"))",
+   "why": "缓存键不看文本：改台词不生效（selfcheck 第 1 条守的缺陷）"
+  },
+  {
+   "id": "m-sc3-peak-regex-broken",
+   "group": "pilot",
+   "targets": [
+    "sc:3"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    m = re.findall(r\"Peak:\\s*(-?[\\d.]+)\\s*dBFS\", txt)",
+   "replace": "    m = re.findall(r\"TruePeak:\\s*(-?[\\d.]+)\\s*dBFS\", txt)",
+   "why": "真峰解析正则写坏：TP 永远取不到，真峰门禁静默失效（sc:3 的 TP 断言必须红）"
+  },
+  {
+   "id": "m-sc3-tp-not-recorded",
+   "group": "pilot",
+   "targets": [
+    "sc:3"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if m:\n        out[\"TP\"] = float(m[-1])",
+   "replace": "    if m:\n        out[\"true_peak_dbfs\"] = float(m[-1])",
+   "why": "TP 键改名：调用方读不到真峰，门禁拿不到数（sc:3 必须红）"
+  },
+  {
+   "id": "m-sc30-merge-status-skip-beats-fail",
+   "group": "pilot",
+   "targets": [
+    "sc:30"
+   ],
+   "file": "skills/video-studio/scripts/gates.py",
+   "find": "    for st in statuses:\n        if st == FAIL or st not in (OK, SKIP):\n            return FAIL\n        if st == SKIP:\n            worst = SKIP\n    return worst",
+   "replace": "    for st in statuses:\n        if st == SKIP:\n            return SKIP\n        if st == FAIL or st not in (OK, SKIP):\n            return FAIL\n    return worst",
+   "why": "skipped 压过 fail：实测过的判据被「没执行」吞掉（merge_status 文档点名的旧 bug）"
+  }
+ ]
+}

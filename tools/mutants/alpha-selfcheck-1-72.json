@@ -1,0 +1,845 @@
+{
+ "group": "alpha",
+ "mutants": [
+  {
+   "id": "m-a01-cache-key-text",
+   "group": "alpha",
+   "targets": [
+    "sc:1"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    h = hashlib.sha1((\"%s|%s|%s|%s\" % (text, voice, rate, pitch)).encode(\"utf-8\"))",
+   "replace": "    h = hashlib.sha1((\"%s|%s|%s|%s\" % (\"\", voice, rate, pitch)).encode(\"utf-8\"))",
+   "why": "TTS 缓存键不看文本：改台词仍命中旧音频",
+   "equivalent": false
+  },
+  {
+   "id": "m-a02-subwindow-clamp",
+   "group": "alpha",
+   "targets": [
+    "sc:2"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    t1 = s[\"voice_end\"] + 0.45",
+   "replace": "    t1 = s[\"voice_start\"] + 5.2",
+   "why": "字幕窗口硬钳 5.2s：长句字幕读到一半消失",
+   "equivalent": false
+  },
+  {
+   "id": "m-a03-peak-regex",
+   "group": "alpha",
+   "targets": [
+    "sc:3"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    m = re.findall(r\"Peak:\\s*(-?[\\d.]+)\\s*dBFS\", txt)\n    if m:\n        out[\"TP\"] = float(m[-1])",
+   "replace": "    m = re.findall(r\"Peak2:\\s*(-?[\\d.]+)\\s*dBFS\", txt)\n    if m:\n        out[\"TP\"] = float(m[-1])",
+   "why": "真峰正则改坏：loudness() 永远拿不到 TP",
+   "equivalent": false
+  },
+  {
+   "id": "m-a04-mux-duration-guard",
+   "group": "alpha",
+   "targets": [
+    "sc:4"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if abs(vd - ad) > 0.05:",
+   "replace": "    if abs(vd - ad) > -0.05:",
+   "why": "mux 等长校验永远报错：成片合成必然失败",
+   "equivalent": false
+  },
+  {
+   "id": "m-a05-strict-size-off",
+   "group": "alpha",
+   "targets": [
+    "sc:5"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        if frame.size != (self.w, self.h):",
+   "replace": "        if frame.size != (self.w, self.h) and False:",
+   "why": "FrameSink 不再校验帧尺寸：静默写错分辨率",
+   "equivalent": false
+  },
+  {
+   "id": "m-a06-glyph-miss-off",
+   "group": "alpha",
+   "targets": [
+    "sc:6"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        if sig is None or sig == ref:",
+   "replace": "        if False:",
+   "why": "缺字判定恒为假：私用区字符不再被判缺字",
+   "equivalent": false
+  },
+  {
+   "id": "m-a07-ass-playres-wrong",
+   "group": "alpha",
+   "targets": [
+    "sc:7"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        \"PlayResX: %d\" % W,",
+   "replace": "        \"PlayResX: %d\" % H,",
+   "why": "ASS 头 PlayResX 写成高度：字幕几何全错",
+   "equivalent": false
+  },
+  {
+   "id": "m-a08-timeline-first-zero",
+   "group": "alpha",
+   "targets": [
+    "sc:8"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if scenes:\n        scenes[0][\"start\"] = 0.0",
+   "replace": "    if scenes:\n        scenes[0][\"start\"] = 0.5",
+   "why": "时间轴首段 start 归一化失效：首段不再为 0",
+   "equivalent": false
+  },
+  {
+   "id": "m-a10-subtitle-count-oneway",
+   "group": "alpha",
+   "targets": [
+    "sc:10"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        elif got != int(expected_subtitles):",
+   "replace": "        elif got > int(expected_subtitles):",
+   "why": "字幕条数少检不出（只报多不报少）",
+   "equivalent": false
+  },
+  {
+   "id": "m-a11-trim-threshold",
+   "group": "alpha",
+   "targets": [
+    "sc:11"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "def trim_silence(pcm, sr=SR, thresh_db=-42.0, keep_ms=80):",
+   "replace": "def trim_silence(pcm, sr=SR, thresh_db=10.0, keep_ms=80):",
+   "why": "裁剪阈值高到无人达标：尾静音不再被裁",
+   "equivalent": false
+  },
+  {
+   "id": "m-a12-mux-ar",
+   "group": "alpha",
+   "targets": [
+    "sc:12"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    cmd += [\"-c:a\", \"aac\", \"-b:a\", audio_bitrate, \"-ar\", str(SR)]",
+   "replace": "    cmd += [\"-c:a\", \"aac\", \"-b:a\", audio_bitrate, \"-ar\", \"44100\"]",
+   "why": "mux 不再显式 48kHz：音轨采样率漂到 44.1k",
+   "equivalent": false
+  },
+  {
+   "id": "m-a13-compat-noise-sig",
+   "group": "alpha",
+   "targets": [
+    "sc:13"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "def noise_burst(dur, sr=SR, amp=0.1, lo=0.02, hi=0.35, decay=6.0, seed=7):",
+   "replace": "def noise_burst(dur, sr=SR, amp=0.1, lo=0.02, hi=0.35, decay=6.0, seed2=7):",
+   "why": "老调用签名被改：noise_burst(seed=) 报 TypeError",
+   "equivalent": false
+  },
+  {
+   "id": "m-a14-fps-thresh",
+   "group": "alpha",
+   "targets": [
+    "sc:14"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "            if abs(got - float(FPS)) > 0.05:",
+   "replace": "            if abs(got - float(FPS)) > 50.0:",
+   "why": "帧率判据放宽到永不触发：25fps 成片不再被检出",
+   "equivalent": false
+  },
+  {
+   "id": "m-a15-audiobus-shape",
+   "group": "alpha",
+   "targets": [
+    "sc:15"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        n = int(round(self.total * self.sr)) + self.sr",
+   "replace": "        n = int(round(self.total * self.sr))",
+   "why": "AudioBus 总线长度少一个 SR：立体声形状不对",
+   "equivalent": false
+  },
+  {
+   "id": "m-a16-cue-abs-parse",
+   "group": "alpha",
+   "targets": [
+    "sc:16"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if s.startswith(\"abs:\"):\n        return round(float(s[4:]), 3)",
+   "replace": "    if s.startswith(\"abs:\"):\n        return round(float(s[4:]) + 1.0, 3)",
+   "why": "abs: 提示点整体偏移 1 秒：三种 at 写法不再等义",
+   "equivalent": false
+  },
+  {
+   "id": "m-a17-cue-alias",
+   "group": "alpha",
+   "targets": [
+    "sc:17"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    \"blip\": \"ui_blip\", \"click\": \"ui_click\", \"relay\": \"relay_click\", \"chirp\": \"data_chirp\",",
+   "replace": "    \"blip\": \"ui_click\", \"click\": \"ui_click\", \"relay\": \"relay_click\", \"chirp\": \"data_chirp\",",
+   "why": "别名表把 blip 指错配方：别名展开失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a18-duck-gain",
+   "group": "alpha",
+   "targets": [
+    "sc:18"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    gains = 10.0 ** (-float(depth_db) * np.clip(e, 0, 1) / 20.0)",
+   "replace": "    gains = 10.0 ** (0.0 * np.clip(e, 0, 1) / 20.0)",
+   "why": "duck 增益恒为 1：音效响起时配乐完全不让位",
+   "equivalent": false
+  },
+  {
+   "id": "m-a19-mix-voice-level",
+   "group": "alpha",
+   "targets": [
+    "sc:19"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        out = out + v[:n] * float(voice_gain)",
+   "replace": "        out = out + v[:n] * float(voice_gain) * 0.5",
+   "why": "只有旁白时电平减半：混音电平守恒判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a20-sfxkit-alias",
+   "group": "alpha",
+   "targets": [
+    "sc:20"
+   ],
+   "file": "skills/video-studio/scripts/sfxkit.py",
+   "find": "    \"blip\": \"ui_blip\", \"click\": \"ui_click\", \"relay\": \"relay_click\", \"chirp\": \"data_chirp\",",
+   "replace": "    \"blip\": \"ui_blipp\", \"click\": \"ui_click\", \"relay\": \"relay_click\", \"chirp\": \"data_chirp\",",
+   "why": "sfxkit 别名指向不存在的配方：别名表漂移",
+   "equivalent": false
+  },
+  {
+   "id": "m-a21-scorekit-duration",
+   "group": "alpha",
+   "targets": [
+    "sc:21"
+   ],
+   "file": "skills/video-studio/scripts/scorekit.py",
+   "find": "    sc = Score(duration, bpm=bpm, key=key, seed=seed)",
+   "replace": "    sc = Score(float(duration) * 0.5, bpm=bpm, key=key, seed=seed)",
+   "why": "配乐渲染时长减半：时长判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a22-webengine-page-meta",
+   "group": "alpha",
+   "targets": [
+    "sc:22"
+   ],
+   "file": "skills/video-studio/scripts/webengine.py",
+   "find": "def page_meta(html_path, *, style=None, width=W, height=H, fps=None):",
+   "replace": "def page_meta2(html_path, *, style=None, width=W, height=H, fps=None):",
+   "why": "webengine 缺 page_meta：页面契约函数丢失",
+   "equivalent": false
+  },
+  {
+   "id": "m-a23-qa-frames-flicker",
+   "group": "alpha",
+   "targets": [
+    "sc:23"
+   ],
+   "file": "skills/video-studio/scripts/qa_frames.py",
+   "find": "def flicker_scan(path, *, thresh=FLICKER_THRESH, block=FLICKER_BLOCK) -> list[dict]:",
+   "replace": "def flicker_scan2(path, *, thresh=FLICKER_THRESH, block=FLICKER_BLOCK) -> list[dict]:",
+   "why": "qa_frames 缺 flicker_scan：闪烁扫描函数丢失",
+   "equivalent": false
+  },
+  {
+   "id": "m-a24-music-plan-off",
+   "group": "alpha",
+   "targets": [
+    "sc:24"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if raw in (\"off\", \"none\", \"mute\"):",
+   "replace": "    if raw in (\"off2\", \"none\", \"mute\"):",
+   "why": "music.mode=off 不再判 off：旧配乐又被混进成片",
+   "equivalent": false
+  },
+  {
+   "id": "m-a25-palette-families",
+   "group": "alpha",
+   "targets": [
+    "sc:25"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "PALETTE_FAMILIES = {}",
+   "replace": "PALETTE_FAMILIES = {\"x\": 1}",
+   "why": "配色族表被塞回内容：'零模板'判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a26-styles-table",
+   "group": "alpha",
+   "targets": [
+    "sc:26"
+   ],
+   "file": "skills/video-studio/scripts/stylekit.py",
+   "find": "STYLES = {}",
+   "replace": "STYLES = {\"cinema\": {}}",
+   "why": "内置风格表被恢复：legacy 模板判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a27-fingerprint-const",
+   "group": "alpha",
+   "targets": [
+    "sc:27"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,\n                     separators=(\",\", \":\"), default=str)\n    return hashlib.sha1(raw.encode(\"utf-8\")).hexdigest()[:16]",
+   "replace": "    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,\n                     separators=(\",\", \":\"), default=str)\n    return hashlib.sha1(b\"x\").hexdigest()[:16]",
+   "why": "设计指纹恒定：换题材也不再换设计",
+   "equivalent": false
+  },
+  {
+   "id": "m-a28-voice-maxd",
+   "group": "alpha",
+   "targets": [
+    "sc:28"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "        v_maxd = int(vo.get(\"max_distinct\") or 1)",
+   "replace": "        v_maxd = int(vo.get(\"max_distinct\") or 1) + 1",
+   "why": "默认声线数被加一：单旁白判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a29-font-cache-key",
+   "group": "alpha",
+   "targets": [
+    "sc:29"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    key = (int(size), weight, fam)",
+   "replace": "    key = (int(size), weight)",
+   "why": "字体缓存键不带 family：换族串味",
+   "equivalent": false
+  },
+  {
+   "id": "m-a30-merge-status",
+   "group": "alpha",
+   "targets": [
+    "sc:30"
+   ],
+   "file": "skills/video-studio/scripts/gates.py",
+   "find": "        if st == SKIP:\n            worst = SKIP",
+   "replace": "        if st == FAIL:\n            worst = SKIP",
+   "why": "状态合并顺序坏掉：skipped 被吞成 pass",
+   "equivalent": false
+  },
+  {
+   "id": "m-a31-source-changed",
+   "group": "alpha",
+   "targets": [
+    "sc:31"
+   ],
+   "file": "skills/video-studio/scripts/stagewatch.py",
+   "find": "        was = old_src.get(kind, \"missing\")\n        if now == was:",
+   "replace": "        was = old_src.get(kind, \"missing\")\n        if True:",
+   "why": "源头变动永不报过时：改了剧本也判新鲜",
+   "equivalent": false
+  },
+  {
+   "id": "m-a32-theme-tuple",
+   "group": "alpha",
+   "targets": [
+    "sc:32"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "        \"theme\": th,",
+   "replace": "        \"theme\": json.loads(json.dumps(th)),",
+   "why": "设计主题颜色退回 list：并行 worker 会 unhashable",
+   "equivalent": false
+  },
+  {
+   "id": "m-a33-content-seed",
+   "group": "alpha",
+   "targets": [
+    "sc:33"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "            if keyed:\n                seed = content_seed(seed_base, style, content_fp, kind, float(c[\"t\"]))",
+   "replace": "            if False:\n                seed = content_seed(seed_base, style, content_fp, kind, float(c[\"t\"]))",
+   "why": "音效 seed 不再随内容派生：跨片音效雷同",
+   "equivalent": false
+  },
+  {
+   "id": "m-a34-duck-default",
+   "group": "alpha",
+   "targets": [
+    "sc:34"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "    duck_default = 4.0",
+   "replace": "    duck_default = 3.0",
+   "why": "duck 默认变浅：配乐不给音效让位",
+   "equivalent": false
+  },
+  {
+   "id": "m-a35-voice-duck",
+   "group": "alpha",
+   "targets": [
+    "sc:35"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        if vg is not None and float(voice_duck_db) > 0:\n            mm = duck_voice(mm, vg, depth_db=float(voice_duck_db), **venv_kw)",
+   "replace": "        if False:\n            mm = duck_voice(mm, vg, depth_db=float(voice_duck_db), **venv_kw)",
+   "why": "旁白侧链失效：人声段背景不再压",
+   "equivalent": false
+  },
+  {
+   "id": "m-a36-music-gain-default",
+   "group": "alpha",
+   "targets": [
+    "sc:36"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "music_gain_db=float(mus.get(\"gain_db\", -12.0)),",
+   "replace": "music_gain_db=float(mus.get(\"gain_db\", -11.0)),",
+   "why": "配乐默认增益不再是 -12 dB",
+   "equivalent": false
+  },
+  {
+   "id": "m-a37-snr-guard",
+   "group": "alpha",
+   "targets": [
+    "sc:37"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if vg is not None and back.any() and float(guard_snr_db) > 0:",
+   "replace": "    if False:",
+   "why": "SNR 兜底失效：背景太响时不再自动补压",
+   "equivalent": false
+  },
+  {
+   "id": "m-a38-no-voice-music",
+   "group": "alpha",
+   "targets": [
+    "sc:38"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        mm = m[:n] * (10.0 ** (float(music_gain_db) / 20.0))",
+   "replace": "        mm = m[:n] * 2.0",
+   "why": "无旁白时配乐被改动：背景电平判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a39-wav-nan",
+   "group": "alpha",
+   "targets": [
+    "sc:39"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if a.size and not np.all(np.isfinite(a)):",
+   "replace": "    if False:",
+   "why": "wav_write 不再拒绝 NaN/Inf：写出损坏 WAV",
+   "equivalent": false
+  },
+  {
+   "id": "m-a40-report-path",
+   "group": "alpha",
+   "targets": [
+    "sc:40"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "    return os.path.join(os.path.dirname(os.path.abspath(str(a.out))), \"QC-REPORT.md\")",
+   "replace": "    return os.path.join(os.path.dirname(os.path.abspath(str(a.work))), \"QC-REPORT.md\")",
+   "why": "QC 报告落点分裂：交付目录那份永远未签核",
+   "equivalent": false
+  },
+  {
+   "id": "m-a41-empty-ledger",
+   "group": "alpha",
+   "targets": [
+    "sc:41"
+   ],
+   "file": "skills/video-studio/scripts/gates.py",
+   "find": "        L.append(\"- **未判定**：%s。**这不等于通过**——先跑 --stage qa（或 --stage all）\"",
+   "replace": "        L.append(\"- **通过**：%s。**这不等于通过**——先跑 --stage qa（或 --stage all）\"",
+   "why": "空门禁账本被写成『通过』：交付凭据撒谎",
+   "equivalent": false
+  },
+  {
+   "id": "m-a42-stage-io-phantom",
+   "group": "alpha",
+   "targets": [
+    "sc:42"
+   ],
+   "file": "skills/video-studio/scripts/stagewatch.py",
+   "find": "    \"style\":   dict(sources=[\"script\", \"design\"], inputs=[], outputs=[\"style.json\"]),",
+   "replace": "    \"style\":   dict(sources=[\"script\", \"design\"], inputs=[], outputs=[\"style.json\", \"voice_plan.json\"]),",
+   "why": "style 把 tts 产物算成自己的：假 stale 复发",
+   "equivalent": false
+  },
+  {
+   "id": "m-a43-theme-lint-off",
+   "group": "alpha",
+   "targets": [
+    "sc:43"
+   ],
+   "file": "skills/video-studio/scripts/stylekit.py",
+   "find": "    if not isinstance(th, dict):\n        return [\"主题不是 dict：%r\" % (th,)]",
+   "replace": "    if True:\n        return []",
+   "why": "主题体检恒通过：低对比度 design 直接放行",
+   "equivalent": false
+  },
+  {
+   "id": "m-a44-words-offset",
+   "group": "alpha",
+   "targets": [
+    "sc:44"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "            st = float(ev.get(\"offset\") or 0.0) / 1e7 - float(offset_shift)",
+   "replace": "            st = float(ev.get(\"offset\") or 0.0) / 1e7 + float(offset_shift)",
+   "why": "词级时间戳平移方向反了：字幕与语音错位",
+   "equivalent": false
+  },
+  {
+   "id": "m-a45-video-plan-fps",
+   "group": "alpha",
+   "targets": [
+    "sc:45"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        fps = int(v.get(\"fps\") or (script or {}).get(\"fps\") or FPS)",
+   "replace": "        fps = int(v.get(\"fps\") or (script or {}).get(\"fps\") or 24)",
+   "why": "默认帧率被改成 24：画幅规划默认值判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a46-draw-nondet",
+   "group": "alpha",
+   "targets": [
+    "sc:46"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    plan = _plan(script)\n    kind = scene.get(\"kind\") or \"body\"\n    th = _scene_theme(plan, scene)",
+   "replace": "    plan = _plan(script)\n    kind = scene.get(\"kind\") or \"body\"\n    th = dict(_scene_theme(plan, scene))\n    _tr = globals().setdefault(\"_NONDET\", [0])\n    _tr[0] += 1\n    th[\"bg\"] = tuple(min(255, int(c) + (_tr[0] % 2)) for c in th[\"bg\"])",
+   "why": "draw_frame 引入隐藏非确定性：两次同帧不一致",
+   "equivalent": false
+  },
+  {
+   "id": "m-a48-batch-abs",
+   "group": "alpha",
+   "targets": [
+    "sc:48"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "            return v if os.path.isabs(v) else os.path.normpath(os.path.join(base, v))",
+   "replace": "            return v",
+   "why": "批量清单不再转绝对路径：预检/执行错位",
+   "equivalent": false
+  },
+  {
+   "id": "m-a49-tts-backend-names",
+   "group": "alpha",
+   "targets": [
+    "sc:49"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    return [\"edge\"] + sorted(n for n in TTS_BACKENDS if n != \"edge\")",
+   "replace": "    return sorted(n for n in TTS_BACKENDS if n != \"edge\")",
+   "why": "默认 TTS 后端不再固定 edge",
+   "equivalent": false
+  },
+  {
+   "id": "m-a50-web-payload",
+   "group": "alpha",
+   "targets": [
+    "sc:50"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "    if not style_plan or style_plan.get(\"legacy\"):",
+   "replace": "    if True:",
+   "why": "web 风格载荷永不注入：页面不跟随设计",
+   "equivalent": false
+  },
+  {
+   "id": "m-a51-golden-gradient",
+   "group": "alpha",
+   "targets": [
+    "sc:51"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    top = np.array(th[\"bg\"], dtype=np.float32)[None, None, :]",
+   "replace": "    top = np.array(th[\"bg\"], dtype=np.float32)[None, None, :] + 1.0",
+   "why": "背景渐变改 1 灰阶：整片金帧像素基线必然变",
+   "equivalent": false
+  },
+  {
+   "id": "m-a52-scene-downgrade",
+   "group": "alpha",
+   "targets": [
+    "sc:52"
+   ],
+   "file": "skills/video-studio/scripts/grammar.py",
+   "find": "        stype, downgraded = downgrade_for(raw_type, dur)",
+   "replace": "        stype, downgraded = \"statement\", False",
+   "why": "场景分流退化成单一构图：10 类构图判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a53-language-motif",
+   "group": "alpha",
+   "targets": [
+    "sc:53"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "        \"language\": lang,",
+   "replace": "        \"language\": dict(lang, motif={\"kind\": \"hairlines\"}),",
+   "why": "默认母题不再是 plain：素净默认失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a54-scene-types",
+   "group": "alpha",
+   "targets": [
+    "sc:54"
+   ],
+   "file": "skills/video-studio/scripts/grammar.py",
+   "find": "SCENE_TYPES = (\"hero\", \"chapter\", \"stat\", \"chart\", \"compare\",",
+   "replace": "SCENE_TYPES = (\"hero\", \"chapter\", \"stat\", \"chart\", \"compare\", \"bogus\",",
+   "why": "场景类型单真值被改：四处集合不再相等",
+   "equivalent": false
+  },
+  {
+   "id": "m-a55-silhouette-black",
+   "group": "alpha",
+   "targets": [
+    "sc:55"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    return fn(scene, t_local, dur, t_global, script, frame, plan, th)",
+   "replace": "    return Image.new(\"RGB\", (W, H), (0, 0, 0))",
+   "why": "所有构图渲成纯黑：剪影两两必然不可区分",
+   "equivalent": false
+  },
+  {
+   "id": "m-a56-design-distance",
+   "group": "alpha",
+   "targets": [
+    "sc:56"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "    return {\"axes\": axes, \"n\": len(axes), \"detail\": detail}",
+   "replace": "    return {\"axes\": axes, \"n\": 0, \"detail\": detail}",
+   "why": "设计距离恒为 0：伪多方案门禁失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a57-sample-nonce",
+   "group": "alpha",
+   "targets": [
+    "sc:57"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "        brief[\"_nonce\"] = os.urandom(8).hex()",
+   "replace": "        brief[\"_nonce\"] = \"\"",
+   "why": "无 seed 采样不再随机：同 brief 两次结果相同",
+   "equivalent": false
+  },
+  {
+   "id": "m-a58-proposal-absent",
+   "group": "alpha",
+   "targets": [
+    "sc:58"
+   ],
+   "file": "skills/video-studio/scripts/propose.py",
+   "find": "    if data is None:\n        return \"absent\", \"没有 %s\" % p",
+   "replace": "    if data is None:\n        return \"draft\", \"没有 %s\" % p",
+   "why": "空目录被判 draft：提案闸三档语义失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a59-stage-work-arg",
+   "group": "alpha",
+   "targets": [
+    "sc:59"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "            script[\"_style\"] = resolve_style(script, work)",
+   "replace": "            script[\"_style\"] = resolve_style(script)",
+   "why": "resolve_style 少传 work：单跑 stage 读不到设计",
+   "equivalent": false
+  },
+  {
+   "id": "m-a60-brief-parse",
+   "group": "alpha",
+   "targets": [
+    "sc:60"
+   ],
+   "file": "skills/video-studio/scripts/propose.py",
+   "find": "            hits = probe(seg)\n            if not hits:\n                continue",
+   "replace": "            hits = probe(seg)\n            if True:\n                continue",
+   "why": "brief 不再解析成 must_have/avoid：需求被静默吃掉",
+   "equivalent": false
+  },
+  {
+   "id": "m-a61-subtitle-size",
+   "group": "alpha",
+   "targets": [
+    "sc:61"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if sub.get(\"size\") is not None:\n        kw[\"size\"] = int(sub[\"size\"])",
+   "replace": "    if False:\n        kw[\"size\"] = int(sub[\"size\"])",
+   "why": "字幕字号字段写了不生效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a62-layout-cycle",
+   "group": "alpha",
+   "targets": [
+    "sc:62"
+   ],
+   "file": "skills/video-studio/scripts/grammar.py",
+   "find": "            key = chapter if chapter else \"\\x00scene:%d\" % i",
+   "replace": "            key = \"x\"",
+   "why": "片内版式轮换失效：换章不换骨架",
+   "equivalent": false
+  },
+  {
+   "id": "m-a63-constraint-reject",
+   "group": "alpha",
+   "targets": [
+    "sc:63"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "            violated = _constraint_problems(cand, must, avoid)\n            if violated:",
+   "replace": "            violated = _constraint_problems(cand, must, avoid)\n            if must:",
+   "why": "带约束 brief 必然采样失败：用户第一步撞墙",
+   "equivalent": false
+  },
+  {
+   "id": "m-a64-style-plan-fallback",
+   "group": "alpha",
+   "targets": [
+    "sc:64"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if isinstance(plan, dict):\n        return plan\n    raise ValueError(",
+   "replace": "    if isinstance(plan, dict):\n        return plan\n    return {}\n    raise ValueError(",
+   "why": "已删除 API 静默回落：无设计也返回兜底计划",
+   "equivalent": false
+  },
+  {
+   "id": "m-a65-audio-overrides",
+   "group": "alpha",
+   "targets": [
+    "sc:65"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "        for k, v in mus_ov.items():\n            mus.setdefault(k, v)",
+   "replace": "        for k, v in mus_ov.items():\n            mus.setdefault(k + \"_x\", v)",
+   "why": "design.audio 参数不再落进 script",
+   "equivalent": false
+  },
+  {
+   "id": "m-a66-ledger-record",
+   "group": "alpha",
+   "targets": [
+    "sc:66"
+   ],
+   "file": "skills/video-studio/scripts/propose.py",
+   "find": "    if ledger_path() and not ledger_record(design, work=work,",
+   "replace": "    if False and not ledger_record(design, work=work,",
+   "why": "确认后不写去重台账：片间去重记忆丢失",
+   "equivalent": false
+  },
+  {
+   "id": "m-a67-duration-none",
+   "group": "alpha",
+   "targets": [
+    "sc:67"
+   ],
+   "file": "skills/video-studio/scripts/propose.py",
+   "find": "    if best is None or best <= 0:\n        return None",
+   "replace": "    if True:\n        return None",
+   "why": "时长解析恒为 None：用户写的 2 分钟等于没写",
+   "equivalent": false
+  },
+  {
+   "id": "m-a68-zoom-snap",
+   "group": "alpha",
+   "targets": [
+    "sc:68"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    return Image.blend(lo, hi, w)",
+   "replace": "    return hi.copy()",
+   "why": "缩放取景退化成端点直采：帧间跳变回归",
+   "equivalent": false
+  },
+  {
+   "id": "m-a69-lost-top",
+   "group": "alpha",
+   "targets": [
+    "sc:69"
+   ],
+   "file": "skills/video-studio/scripts/qaasr.py",
+   "find": "        \"lost_top\": [{\"ch\": ch, \"n\": n} for ch, n in lost_counter.most_common(20)],",
+   "replace": "        \"lost_top\": [],",
+   "why": "ASR 掉分清单丢失：低召回无法定位",
+   "equivalent": false
+  },
+  {
+   "id": "m-a70-recommend-hit",
+   "group": "alpha",
+   "targets": [
+    "sc:70"
+   ],
+   "file": "skills/video-studio/scripts/intake.py",
+   "find": "    hits = {\"footage\": _hit_words(text, _FOOTAGE_WORDS),\n            \"draw\": _hit_words(text, _DRAW_WORDS)}",
+   "replace": "    hits = {\"footage\": [],\n            \"draw\": _hit_words(text, _DRAW_WORDS)}",
+   "why": "制作方式推荐不再看真实影像词：题材推荐失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a71-lw",
+   "group": "alpha",
+   "targets": [
+    "sc:71"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    return _PLAIN_LINE if _plain(lang) and w < _PLAIN_LINE else w",
+   "replace": "    return w",
+   "why": "素净设计不再抬线粗：默认细线护栏失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-a72-view-pinned",
+   "group": "alpha",
+   "targets": [
+    "sc:72"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    return _View(1.0)",
+   "replace": "    return _View(1.0 + (float(s_bg) - 1.0))",
+   "why": "前景又跟着镜头缩放：1px 台阶抖动回归",
+   "equivalent": false
+  }
+ ]
+}

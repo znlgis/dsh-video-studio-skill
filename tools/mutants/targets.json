@@ -1,0 +1,1063 @@
+{
+ "targets": [
+  {
+   "id": "sc:1",
+   "name": "1  TTS 缓存校验文本",
+   "fn": "t_cache_key",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:2",
+   "name": "2  sub_window 覆盖长句",
+   "fn": "t_sub_window",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:3",
+   "name": "3  loudness 测真峰",
+   "fn": "t_true_peak",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:4",
+   "name": "4  mux 默认 copy 视频流",
+   "fn": "t_mux_copy",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:5",
+   "name": "5  FrameSink 尺寸不符报错",
+   "fn": "t_strict_size",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:6",
+   "name": "6  字形自查",
+   "fn": "t_glyph",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:7",
+   "name": "7  ASS PlayRes / 字段数",
+   "fn": "t_ass",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:8",
+   "name": "8  时间轴首段 start=0",
+   "fn": "t_timeline_zero",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:9",
+   "name": "9  分块命名与缺口检测",
+   "fn": "t_chunks",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:10",
+   "name": "10 qa 字幕条数校验",
+   "fn": "t_qa_subs",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:11",
+   "name": "11 尾静音裁剪",
+   "fn": "t_trim",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:12",
+   "name": "12 mux 音轨 48kHz",
+   "fn": "t_mux_48k",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:13",
+   "name": "13 调用签名兼容",
+   "fn": "t_compat",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:14",
+   "name": "14 qa 帧率校验",
+   "fn": "t_fps_check",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:15",
+   "name": "15 立体声总线",
+   "fn": "t_stereo_bus",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:16",
+   "name": "16 cue_time 三种写法",
+   "fn": "t_cue_time",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:17",
+   "name": "17 CueBus 落盘/读回 schema",
+   "fn": "t_cue_json",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:18",
+   "name": "18 duck 让位",
+   "fn": "t_duck",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:19",
+   "name": "19 mix_film 三总线",
+   "fn": "t_mix_film",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:20",
+   "name": "20 sfxkit 配方与确定性",
+   "fn": "t_sfxkit",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:21",
+   "name": "21 scorekit 确定性与时长",
+   "fn": "t_scorekit",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:22",
+   "name": "22 webengine 页面契约",
+   "fn": "t_webengine",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:23",
+   "name": "23 qa_frames 函数齐全",
+   "fn": "t_qa_frames",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:24",
+   "name": "24 配乐来源判定（off 不读旧配乐）",
+   "fn": "t_music_plan",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:25",
+   "name": "25 风格层：8 套主题过对比度",
+   "fn": "t_style_kits",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:26",
+   "name": "26 风格 legacy 兼容",
+   "fn": "t_style_legacy",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:27",
+   "name": "27 内容指纹确定性",
+   "fn": "t_style_determinism",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:28",
+   "name": "28 声线计划",
+   "fn": "t_voice_plan",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:29",
+   "name": "29 字体族与主题字幕",
+   "fn": "t_font_family",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:30",
+   "name": "30 门禁账本与签核",
+   "fn": "t_gates",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:31",
+   "name": "31 阶段新鲜度守卫",
+   "fn": "t_stagewatch",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:32",
+   "name": "32 并行渲染主题序列化",
+   "fn": "t_parallel_frames",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:33",
+   "name": "33 音效跨片可区分（内容派生 seed）",
+   "fn": "t_sfx_content_seed",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:34",
+   "name": "34 配乐/音效片内分离（duck 加深）",
+   "fn": "t_audio_separation",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:35",
+   "name": "35 旁白优先（背景让位与恢复）",
+   "fn": "t_voice_priority",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:36",
+   "name": "36 旁白优先默认值（配乐 -12 dB + 侧链）",
+   "fn": "t_music_gain_default",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:37",
+   "name": "37 旁白清晰度 SNR 兜底（背景太响时自动补压）",
+   "fn": "t_snr_guard",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:38",
+   "name": "38 无旁白时混音不受影响",
+   "fn": "t_mix_no_voice",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:39",
+   "name": "39 音频边界：极短/NaN·Inf/负起点/seg=0",
+   "fn": "t_audio_edge_inputs",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:40",
+   "name": "40 QC 报告落点只有一个来源",
+   "fn": "t_report_single_source",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:41",
+   "name": "41 空门禁账本不许写成通过",
+   "fn": "t_empty_ledger_not_pass",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:42",
+   "name": "42 单阶段产物归属（防假 stale）",
+   "fn": "t_stage_io_no_phantom_output",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:43",
+   "name": "43 theme_overrides 参与主题体检",
+   "fn": "t_theme_overrides_linted",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:44",
+   "name": "44 词级时间戳（规整/裁剪/锚点）",
+   "fn": "t_word_events",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:45",
+   "name": "45 画幅规划（只允许横屏下采样）",
+   "fn": "t_video_plan",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:46",
+   "name": "46 金帧确定性（同帧两次一致）",
+   "fn": "t_golden_determinism",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:47",
+   "name": "47 依赖漂移体检（离线）",
+   "fn": "t_dependency_drift",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:48",
+   "name": "48 批量清单解析（预检先于执行）",
+   "fn": "t_batch_manifest",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:49",
+   "name": "49 TTS 后端可替换（接口契约）",
+   "fn": "t_tts_backend",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:50",
+   "name": "50 web 风格载荷（legacy 必须回落）",
+   "fn": "t_web_style_payload",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:51",
+   "name": "51 金帧回归（横屏+竖屏像素基线）",
+   "fn": "t_golden_frames",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:52",
+   "name": "52 场景语法（10 类分流/确定/段长门）",
+   "fn": "t_scene_grammar",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:53",
+   "name": "53 视觉语言包（结构签名互不相同）",
+   "fn": "t_visual_languages",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:54",
+   "name": "54 场景类型单真值（4 处集合一致）",
+   "fn": "t_scene_types_single_truth",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:55",
+   "name": "55 剪影可区分（S13：换风格不能只是换色）",
+   "fn": "t_silhouette_gate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:56",
+   "name": "56 设计 DSL（采样/校验/转计划/fail-closed）",
+   "fn": "t_design_dsl",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:57",
+   "name": "57 零模板（仓库里不许有预设；采样确定性且随 brief 变化）",
+   "fn": "t_no_templates",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:58",
+   "name": "58 提案闸（absent/draft/confirmed/broken）",
+   "fn": "t_proposal_gate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:59",
+   "name": "59 逐 stage 可单独跑（resolve_style 必须拿得到 work）",
+   "fn": "t_stage_standalone",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:60",
+   "name": "60 brief 里的要求真的生效（自然语言 -> 约束 -> 采样）",
+   "fn": "t_brief_constraints",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:61",
+   "name": "61 字幕样式可定制（design.visual.subtitle 真的生效）",
+   "fn": "t_subtitle_style",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:62",
+   "name": "62 片内版式轮换（layout_cycle：换章即换骨架）",
+   "fn": "t_layout_cycle",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:63",
+   "name": "63 带约束的 brief 不会高概率采样失败",
+   "fn": "t_brief_constraint_robustness",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:64",
+   "name": "64 已删除 API 的 fail-closed（不许 NameError / 假绿 / 静默回落）",
+   "fn": "t_removed_apis_fail_closed",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:65",
+   "name": "65 design.audio 的音量/音效参数真的落进 script",
+   "fn": "t_audio_overrides",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:66",
+   "name": "66 片间去重台账（确认记账 / 提案避开 / 可关可查）",
+   "fn": "t_design_ledger",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:67",
+   "name": "67 时长要求真的被接住（brief -> design -> 渲染对账）",
+   "fn": "t_duration_target",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:68",
+   "name": "68 缩放取景的帧间稳定性（抖动回归）",
+   "fn": "t_zoom_stability",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:69",
+   "name": "69 ASR 掉分可定位（lost_top / 最差段落）",
+   "fn": "t_asr_lost_diagnostics",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:70",
+   "name": "70 出片前问诊（固定 8 题 / 制作方式推荐与产线路由 / 明亮点排第一）",
+   "fn": "t_intake_gate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:71",
+   "name": "71 默认设计不画装饰细线（母题/底纹/HUD 全关）",
+   "fn": "t_plain_design_has_no_hairlines",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:72",
+   "name": "72 前景不随镜头位移（1px 台阶回归）",
+   "fn": "t_foreground_pinned",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:73",
+   "name": "73 画布/安全区单一真源（layoutkit）",
+   "fn": "t_layout_single_source",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:74",
+   "name": "74 审美质检（离线/确定/联系表不误判）",
+   "fn": "t_critic_offline",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:75",
+   "name": "75 竖屏 profile（画布/出图/文字不出画）",
+   "fn": "t_portrait_profile",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:76",
+   "name": "76 构图层金帧（横竖屏各 10 类构图都有像素基线）",
+   "fn": "t_compose_golden",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:77",
+   "name": "77 枚举校验真的在执行（enum 不许只写在 SPEC 里）",
+   "fn": "t_enum_enforced",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:78",
+   "name": "78 画幅开关（问诊/尺寸枚举/filmcheck/propose 都认竖屏）",
+   "fn": "t_canvas_switch",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:79",
+   "name": "79 真峰目标可覆盖（竖屏片默认 -1.5 dBTP 会 G5 fail）",
+   "fn": "t_mux_true_peak_override",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:80",
+   "name": "80 时长下限（不少于 N 分钟 / 自定义原话）",
+   "fn": "t_duration_floor",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:81",
+   "name": "81 竖屏节奏与三类原生构图（stat/quote/chapter）",
+   "fn": "t_portrait_pacing_and_drawers",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:82",
+   "name": "82 竖屏纵向重排（hero/statement/list/outro 不是缩放）",
+   "fn": "t_portrait_vertical_layout",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:83",
+   "name": "83 ASR 偏移：跨句片段伪偏移被识别",
+   "fn": "t_asr_offset_straddle",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:84",
+   "name": "84 竖屏字号档与逐类停留（横屏零变化）",
+   "fn": "t_portrait_type_scale_and_hold",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:85",
+   "name": "85 ASR 偏移不可判（弱起被切 vs 真错位）",
+   "fn": "t_asr_offset_uncertain",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:86",
+   "name": "86 切镜帧对齐（Σ累计帧 == round(total*fps)）",
+   "fn": "t_cut_frame_alignment",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:87",
+   "name": "87 真峰留 AAC 余量（默认 TP <= -2.0）",
+   "fn": "t_loudnorm_tp_headroom",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:88",
+   "name": "88 qa_frames 切点白名单（硬切不误报闪烁）",
+   "fn": "t_qa_frames_shots_whitelist",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:89",
+   "name": "89 compose.py overlay 契约（bind/at/坏契约）",
+   "fn": "t_compose_contract",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:90",
+   "name": "90 包装模板帧纯度（留原件 + 返回副本）",
+   "fn": "t_scenes_hybrid_template_purity",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:91",
+   "name": "91 hybrid 默认形态 = 素材打底 + 小面积叠加（不退回图文卡片）",
+   "fn": "t_hybrid_default_form3",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:92",
+   "name": "92 素材预算与 F8（2 源撑 6 分钟必须 fail）",
+   "fn": "t_source_budget_and_f8",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:93",
+   "name": "93 配色锚点与气质互斥（采样前点名，不靠重试）",
+   "fn": "t_palette_tone_conflict",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:94",
+   "name": "94 场景代码进内容指纹（改画面旧签核必须失效）",
+   "fn": "t_scenes_in_content_hash",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:95",
+   "name": "95 G7 字幕三态（空 sub.srt 必须 fail 而不是 skipped）",
+   "fn": "t_g7_subtitle_tristate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:96",
+   "name": "96 G8 黑帧结构化（检测到就必须 fail，不许记 skipped）",
+   "fn": "t_g8_black_frames_structured",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:97",
+   "name": "97 intake --check 只读（不写 intake.json）",
+   "fn": "t_intake_check_readonly",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:98",
+   "name": "98 G13 版式冲突判据（相交/分离/hud 豁免/越界/字幕带）",
+   "fn": "t_g13_layout_conflict_pure",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:99",
+   "name": "99 scenes 文字框采集钩子（G13 的数据源）",
+   "fn": "t_scenes_text_capture",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:100",
+   "name": "100 章节卡/要点列表不再压字（版式回归）",
+   "fn": "t_chapter_list_no_overlap",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:101",
+   "name": "101 局部 stage 不覆盖上一轮交付账本（15 条 -> 2 条回归）",
+   "fn": "t_partial_stage_keeps_delivered_ledger",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:102",
+   "name": "102 schema 必填与 validate_design 对齐（8 处漂移回归）",
+   "fn": "t_schema_required_vs_validator",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:103",
+   "name": "103 voice mode=wav 可转计划（原 KeyError 'map'）",
+   "fn": "t_wav_voice_plan",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:104",
+   "name": "104 lines[].persona 已废弃必须显式报错",
+   "fn": "t_persona_is_removed",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:105",
+   "name": "105 横屏文字越出 SAFE 必须被钳回（G13 假失败回归）",
+   "fn": "t_safe_clamp_landscape",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:106",
+   "name": "106 验收帧与音轨偏移（reviewkit / reviewpacket / audio offset）",
+   "fn": "t_review_and_offset",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:107",
+   "name": "107 卡点与动效（beatgrid / beat 锚点 / motion presets / refscan）",
+   "fn": "t_beat_motion_refscan",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:108",
+   "name": "108 镜头卡与交接（shotcards / asset_license / editlist / jianying）",
+   "fn": "t_cards_handoff",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:109",
+   "name": "109 render stage 函数完整（注释吞掉 def 的结构损坏）",
+   "fn": "t_render_stage_integrity",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:110",
+   "name": "110 ffmpeg 解析优先级（PATH 先于硬编码，VMAF 门禁真的能用上）",
+   "fn": "t_ffmpeg_priority_order",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:111",
+   "name": "111 画面字段陈旧闸（改 type/items 只跑 layout 必须 FAIL）",
+   "fn": "t_visual_fields_gate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:112",
+   "name": "112 节拍网格绑 music.wav（换 BGM 不许拿旧网格判 pass）",
+   "fn": "t_beat_grid_fingerprint",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:113",
+   "name": "113 strict-gates 在 pil 下可过（web_page 记 n/a 不是 skipped）",
+   "fn": "t_strict_gates_pil_passable",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:114",
+   "name": "114 process 构图不压盖（标签/序号/说明分带）",
+   "fn": "t_process_no_overlap",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:115",
+   "name": "115 时长下限 G15 + 独立终检签核闸 review",
+   "fn": "t_duration_floor_and_review_gate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:116",
+   "name": "116 评审任务单与手挑静帧分目录",
+   "fn": "t_review_brief_and_stills_adhoc",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:117",
+   "name": "117 scene 分块边界（按段切、首尾相接、覆盖满帧）",
+   "fn": "t_scene_frame_bounds",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:118",
+   "name": "118 scene 分块指纹只看本段（改别的段不许失效）",
+   "fn": "t_scene_chunk_stamp_scope",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:119",
+   "name": "119 hybrid.py 统一规格（yuv420p / 30fps / 48k 立体声）",
+   "fn": "t_hybrid_normalize_spec",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:120",
+   "name": "120 midcap 中部标签与 sub 回退",
+   "fn": "t_midcap_fallback",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:121",
+   "name": "121 --qa-quick 跳过 G11/G12 且写明原因",
+   "fn": "t_qa_quick_skips",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:122",
+   "name": "122 能力档位路由 + G16 cost gate（advisory）接线",
+   "fn": "t_llm_route_and_cost_gate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:123",
+   "name": "123 G16 进 QC 报告必须给修复建议",
+   "fn": "t_cost_report_fixes",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:124",
+   "name": "124 稳定前缀逐字节一致 + 阶段契约齐全",
+   "fn": "t_llm_prefix_stability",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:125",
+   "name": "125 make.py 编排判定（next 指对路 / 失败摘要不吞错）",
+   "fn": "t_make_state_machine",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:126",
+   "name": "126 剧本内容级硬规则（statement 截断 / 原料缺失 / big==sub）",
+   "fn": "t_filmcheck_scene_rules",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:127",
+   "name": "127 precheck.py Tier 0 静态预检（拦错 / 放行 / 没查如实说）",
+   "fn": "t_precheck_tier0",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:128",
+   "name": "128 statement 容量单一真源（scenes ↔ filmcheck ↔ precheck）",
+   "fn": "t_statement_cap_single_source",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:129",
+   "name": "129 make.py 透传白名单（路径不被吞）与 seal.py 冻结复验",
+   "fn": "t_make_passthrough_and_seal",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:130",
+   "name": "130 probe_checked 三态（坏文件必须抛错）",
+   "fn": "t_probe_checked_tristate",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:131",
+   "name": "131 输出不许覆盖源文件（guard_output）",
+   "fn": "t_guard_output_vs_source",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:132",
+   "name": "132 滤镜路径转义（盘符冒号 / 方括号 / 引号）",
+   "fn": "t_escape_filter_path",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:133",
+   "name": "133 多步共享总时限（Deadline）",
+   "fn": "t_deadline_total",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:134",
+   "name": "134 负路径必须失败（坏剧本/坏 ffmpeg/坏媒体）",
+   "fn": "t_negative_paths",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:135",
+   "name": "135 平台交付规格（画幅/安全区/inferred 标注）",
+   "fn": "t_platform_spec",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:136",
+   "name": "136 字幕可读性（行宽/CPS/时长/拆句不丢字）",
+   "fn": "t_sublint_readability",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:137",
+   "name": "137 评审复算与问题台账（不许自证通过）",
+   "fn": "t_review_recompute",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:138",
+   "name": "138 输出守卫 / 跨进程锁 / 剪映草稿结构",
+   "fn": "t_guards_and_locks",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:139",
+   "name": "139 --segments 选择器解析与非法输入",
+   "fn": "t_segments_selector",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:140",
+   "name": "140 逐镜头 VMAF（全片均值之外的返工线索）",
+   "fn": "t_per_shot_vmaf",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:141",
+   "name": "141 新能力模块自测（缓存/编码/导出/时间戳/漏帧）",
+   "fn": "t_module_selftests",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "ci:1",
+   "name": "1  Python 语法",
+   "fn": "t_syntax_py",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:2",
+   "name": "2  JS 语法",
+   "fn": "t_syntax_js",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:3",
+   "name": "3  JSON 可解析",
+   "fn": "t_json",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:4",
+   "name": "4  技能清单 frontmatter",
+   "fn": "t_manifest",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:5",
+   "name": "5  三方依赖白名单",
+   "fn": "t_deps",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:6",
+   "name": "6  打包卫生（npm pack）",
+   "fn": "t_pack",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:7",
+   "name": "7  文档路径引用",
+   "fn": "t_doc_refs",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:8",
+   "name": "8  Python 3.9 语法兼容",
+   "fn": "t_py39",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:9",
+   "name": "9  Markdown 围栏平衡",
+   "fn": "t_md_fences",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:10",
+   "name": "10 CI workflow 语法",
+   "fn": "t_ci_workflow",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:11",
+   "name": "11 单文件体积",
+   "fn": "t_size",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:12",
+   "name": "12 film.json 契约",
+   "fn": "t_film_contract",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:13",
+   "name": "13 footage.json 契约",
+   "fn": "t_footage_contract",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:14",
+   "name": "14 断言条数一致",
+   "fn": "t_case_count",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:15",
+   "name": "15 素材预算与 hybrid 形态路由",
+   "fn": "t_budget_and_form_routing",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:16",
+   "name": "16 版式文字冲突门禁（G13/F9 注册与采集钩子）",
+   "fn": "t_layout_gate_registered",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:17",
+   "name": "17 包面清单完整（README 文件结构不漏文件）",
+   "fn": "t_surface_complete",
+   "kind": "ci"
+  },
+  {
+   "id": "ci:18",
+   "name": "18 文档命令行开关一致（--flag 真存在）",
+   "fn": "t_cli_flags",
+   "kind": "ci"
+  },
+  {
+   "id": "ledger:G0",
+   "name": "G0 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:1653"
+  },
+  {
+   "id": "ledger:G5",
+   "name": "G5 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2380"
+  },
+  {
+   "id": "ledger:G6",
+   "name": "G6 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2389"
+  },
+  {
+   "id": "ledger:G7",
+   "name": "G7 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2403"
+  },
+  {
+   "id": "ledger:G8",
+   "name": "G8 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2429"
+  },
+  {
+   "id": "ledger:G9",
+   "name": "G9 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2443"
+  },
+  {
+   "id": "ledger:G10",
+   "name": "G10 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2487"
+  },
+  {
+   "id": "ledger:G13",
+   "name": "G13 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2582"
+  },
+  {
+   "id": "ledger:G11",
+   "name": "G11 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2714"
+  },
+  {
+   "id": "ledger:G12",
+   "name": "G12 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:2832"
+  },
+  {
+   "id": "ledger:G16",
+   "name": "G16 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:3025"
+  },
+  {
+   "id": "ledger:R1",
+   "name": "R1 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:3451"
+  },
+  {
+   "id": "ledger:G15",
+   "name": "G15 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:3511"
+  },
+  {
+   "id": "ledger:G14",
+   "name": "G14 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "render.py:3569"
+  },
+  {
+   "id": "ledger:G4",
+   "name": "G4 账本判据",
+   "fn": "",
+   "kind": "ledger",
+   "where": "selfcheck.py:5380"
+  }
+ ]
+}

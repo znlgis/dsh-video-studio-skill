@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.9.2-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.9.3-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -314,6 +314,8 @@ tools/golden_frames.py       金帧像素回归（--write 重录 / --check 校�
 tools/silhouette_qa.py       剪影可区分门禁 S13（离线检查，不进账本；换设计不能只是换色）
 tools/audio_similarity.py    音频差异/相似度验收（--strict 阈值判定，改音频代码后必跑）
 tools/selftest_noscipy.py    无 scipy 兜底路径自检（CI 用；屏蔽 scipy 后跑 sfxkit/musicgen 自检）
+tools/falsify.py             门禁证伪矩阵（给每条检查注入 mutant，要求对应用例当场变红；--run / --self-test / --strict）
+tools/mutants/               mutant 契约与数据（README.md 是契约；targets.json 由 --enumerate 生成；benched.json 单列证明不了的项）
 tools/footage_selftest.py    素材线自检（自己造带烧录字幕/水印的素材，跑 probe→qa 全链 + F1–F9）
 tools/matchstyle_selftest.py hybrid 风格对齐自检（素材画像 -> 图文段配色，含左右黑带回归）
 tools/scenes_hybrid_selftest.py 包装内置渲染器的真回归（留原件 / 返回副本 / 缓存键三坑）

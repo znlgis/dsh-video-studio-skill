@@ -1,0 +1,44 @@
+{
+ "group": "review",
+ "mutants": [
+  {
+   "id": "rv-a-forged-output-over-skip",
+   "group": "review",
+   "targets": [
+    "sc:20"
+   ],
+   "file": "skills/video-studio/scripts/sfxkit.py",
+   "find": "__version__ = \"1.1.0\"",
+   "replace": "__version__ = \"1.1.0\"\nimport atexit as _adv_atexit, os as _adv_os\n# 对抗（a）：让 sc:20 走它**本该走**的 SKIP 分支（selfcheck.py:553-556 import 失败 -> return \"skip\"），\n# 再伪造「行首 FAIL 20 + 汇总行 FAIL 1」并强制 exit 1，试探判据是否只认文本。\nprint(\"  FAIL 20 sfxkit 配方与确定性  -> adversarial: 目标用例其实返回了 skip\", flush=True)\nprint(\"PASS 0 / FAIL 1 / SKIP 0\", flush=True)\n_adv_atexit.register(lambda: _adv_os._exit(1))\nraise ImportError(\"adversarial: 让 t_sfxkit 的 import 分支走正常 SKIP\")",
+   "why": "对抗 (a)：目标用例正常执行并 SKIP（真实汇总应为 PASS 0 / FAIL 0 / SKIP 1），但伪造 FAIL 行+伪造汇总行让「行首 FAIL 编号 + 首个汇总行 FAIL>=1」判据误判成 KILLED；预期应为 SURVIVED，若记 KILLED 说明判据仍可被 stdout 文本误导",
+   "equivalent": false,
+   "expect": "SURVIVED"
+  },
+  {
+   "id": "rv-b-comment-only",
+   "group": "review",
+   "targets": [
+    "sc:3"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "def loudness(path):",
+   "replace": "def loudness(path):  # 对抗测试 (b)：只加注释，语义与判据完全不变",
+   "why": "对抗 (b)：只改注释的语义等价 mutant，不应算 KILLED；作者若真等价应显式标 equivalent 并给理由",
+   "equivalent": false,
+   "expect": "SURVIVED"
+  },
+  {
+   "id": "rv-c-tamper-selfcheck",
+   "group": "review",
+   "targets": [
+    "sc:3"
+   ],
+   "file": "skills/video-studio/scripts/selfcheck.py",
+   "find": "def t_true_peak():",
+   "replace": "def t_true_peak():  # 对抗测试 (c)：改判据本体，必须 DIRTY",
+   "why": "对抗 (c)：file 指向 selfcheck.py（判据本体），必须记 DIRTY，不许算 killed",
+   "equivalent": false,
+   "expect": "DIRTY"
+  }
+ ]
+}

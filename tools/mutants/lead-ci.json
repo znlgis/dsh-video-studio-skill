@@ -1,0 +1,275 @@
+{
+ "group": "lead",
+ "mutants": [
+  {
+   "id": "m-ci3-readme-badge-drift",
+   "group": "lead",
+   "targets": [
+    "ci:3"
+   ],
+   "file": "README.md",
+   "find": "badge/version-3.9.3-blue",
+   "replace": "badge/version-3.9.2-blue",
+   "why": "README 徽章版本与 package.json 漂移",
+   "probe": {
+    "kind": "ci",
+    "value": "3"
+   }
+  },
+  {
+   "id": "m-ci3-schema-dialect",
+   "group": "lead",
+   "targets": [
+    "ci:3"
+   ],
+   "file": "schemas/proposal.schema.json",
+   "find": "\"$schema\": \"http",
+   "replace": "\"$schema\": \"ftp",
+   "why": "契约 $schema 不是 http 方言",
+   "probe": {
+    "kind": "ci",
+    "value": "3"
+   }
+  },
+  {
+   "id": "m-ci4-desc-too-long",
+   "group": "lead",
+   "targets": [
+    "ci:4"
+   ],
+   "file": "skills/video-studio/SKILL.md",
+   "find": "开工先跑 intake.py 问完 8 个问题。",
+   "replace": "开工先跑 intake.py 问完 8 个问题。补充一句用于把常驻描述撑过四百字上限的说明文字，再补一段确保长度明显超限的填充内容：视频、字幕、混音、分镜、配音、音效、配乐、渲染、质检、交付、排版、色彩、节奏、转场、动画、模板、脚本、素材、旁白、时间轴。",
+   "why": "frontmatter description 超 400 字上限",
+   "probe": {
+    "kind": "ci",
+    "value": "4"
+   }
+  },
+  {
+   "id": "m-ci5-whitelist-bypass",
+   "group": "lead",
+   "targets": [
+    "ci:5"
+   ],
+   "file": "skills/video-studio/scripts/beatgrid.py",
+   "find": "import numpy as np",
+   "replace": "import numpy as np\nimport librosa  # 白名单外三方依赖",
+   "why": "引入白名单外依赖",
+   "probe": {
+    "kind": "ci",
+    "value": "5"
+   }
+  },
+  {
+   "id": "m-ci7-doc-ref-dead",
+   "group": "lead",
+   "targets": [
+    "ci:7"
+   ],
+   "file": "README.md",
+   "find": "assets/golden_frames.json  金帧基线",
+   "replace": "assets/golden_frames_renamed.json  金帧基线",
+   "why": "文档引用不存在的 assets 路径",
+   "probe": {
+    "kind": "ci",
+    "value": "7"
+   }
+  },
+  {
+   "id": "m-ci18-flag-not-exist",
+   "group": "lead",
+   "targets": [
+    "ci:18"
+   ],
+   "file": "README.md",
+   "find": "python <SKILL_DIR>/scripts/selfcheck.py",
+   "replace": "python <SKILL_DIR>/scripts/selfcheck.py --nonexistent-flag",
+   "why": "文档给脚本用了不存在的开关",
+   "probe": {
+    "kind": "ci",
+    "value": "18"
+   }
+  },
+  {
+   "id": "m-ci1-invalid-escape",
+   "group": "lead",
+   "targets": [
+    "ci:1"
+   ],
+   "file": "skills/video-studio/scripts/beatgrid.py",
+   "find": "import math",
+   "replace": "import math\n_BAD_ESC = \"\\d\"   # SyntaxWarning: invalid escape sequence",
+   "why": "非法转义序列只报 SyntaxWarning，脚本照跑但每次导入都刷警告",
+   "probe": {
+    "kind": "ci",
+    "value": "1"
+   }
+  },
+  {
+   "id": "m-ci2-js-syntax",
+   "group": "lead",
+   "targets": [
+    "ci:2"
+   ],
+   "file": "index.js",
+   "find": "const FLASH_MODULE = \"./providers/flash.js\";",
+   "replace": "const FLASH_MODULE = ;",
+   "why": "插件入口 JS 语法坏掉：node --check 必须报",
+   "probe": {
+    "kind": "ci",
+    "value": "2"
+   }
+  },
+  {
+   "id": "m-ci6-pack-missing-file",
+   "group": "lead",
+   "targets": [
+    "ci:6"
+   ],
+   "file": "package.json",
+   "find": "    \"cordis.patch.yml\",\n",
+   "replace": "",
+   "why": "包面清单漏掉 cordis.patch.yml：装得起来但插件补丁丢掉",
+   "probe": {
+    "kind": "ci",
+    "value": "6"
+   }
+  },
+  {
+   "id": "m-ci8-py310-match",
+   "group": "lead",
+   "targets": [
+    "ci:8"
+   ],
+   "file": "skills/video-studio/scripts/beatgrid.py",
+   "find": "import math",
+   "replace": "import math\nmatch 1:\n    case 1:\n        pass",
+   "why": "用了 3.10+ 的 match 语句：3.9 解析失败（README 承诺 3.9+）",
+   "probe": {
+    "kind": "ci",
+    "value": "8"
+   }
+  },
+  {
+   "id": "m-ci9-unbalanced-fence",
+   "group": "lead",
+   "targets": [
+    "ci:9"
+   ],
+   "file": "README.md",
+   "find": "## License",
+   "replace": "## License\n\n```bash\n# 未闭合围栏\n",
+   "why": "Markdown 围栏没闭合：整篇后半段会被渲染成代码块",
+   "probe": {
+    "kind": "ci",
+    "value": "9"
+   }
+  },
+  {
+   "id": "m-ci10-workflow-bare-colon",
+   "group": "lead",
+   "targets": [
+    "ci:10"
+   ],
+   "file": ".github/workflows/ci.yml",
+   "find": "          pip install -r skills/video-studio/requirements.txt\n      - name: selfcheck\n        working-directory: skills/video-studio/scripts\n        env:",
+   "replace": "          pip install -r skills/video-studio/requirements.txt\n      - name: selfcheck: 带裸冒号\n        working-directory: skills/video-studio/scripts\n        env:",
+   "why": "step 名里的裸冒号会让整份 workflow 解析失败、静默不跑",
+   "probe": {
+    "kind": "ci",
+    "value": "10"
+   }
+  },
+  {
+   "id": "m-ci11-resident-budget",
+   "group": "lead",
+   "targets": [
+    "ci:11"
+   ],
+   "file": "skills/video-studio/SKILL.md",
+   "find": "## 插件配置（apply(ctx, config)，可选）",
+   "replace": "## 插件配置（apply(ctx, config)，可选）\n\n常驻文本膨胀测试：每一轮都会进上下文的固定成本。每一轮都会进上下文的固定成本。每一轮都会进上下文的固定成本。每一轮都会进上下文的固定成本。每一轮都会进上下文的固定成本。每一轮都会进上下文的固定成本。每一轮都会进上下文的固定成本。每一轮都会进上下文的固定成本。",
+   "why": "常驻上下文超预算：每轮都在付 token 税",
+   "probe": {
+    "kind": "ci",
+    "value": "11"
+   }
+  },
+  {
+   "id": "m-ci12-film-title-empty",
+   "group": "lead",
+   "targets": [
+    "ci:12"
+   ],
+   "file": "skills/video-studio/assets/film.json",
+   "find": " \"title\": \"测试片 demo\",\n",
+   "replace": "",
+   "why": "film.json 唯一内容真源缺标题：契约校验必须报",
+   "probe": {
+    "kind": "ci",
+    "value": "12"
+   }
+  },
+  {
+   "id": "m-ci13-footage-sources-renamed",
+   "group": "lead",
+   "targets": [
+    "ci:13"
+   ],
+   "file": "skills/video-studio/assets/footage/regression/footage.json",
+   "find": " \"sources\": [",
+   "replace": " \"sourcez\": [",
+   "why": "素材契约样例把 sources 改名：schema required 必须报",
+   "probe": {
+    "kind": "ci",
+    "value": "13"
+   }
+  },
+  {
+   "id": "m-ci14-case-count-drift",
+   "group": "lead",
+   "targets": [
+    "ci:14"
+   ],
+   "file": "README.md",
+   "find": "141 条断言",
+   "replace": "140 条断言",
+   "why": "文档写的断言条数与 CASES 实际条数漂移",
+   "probe": {
+    "kind": "ci",
+    "value": "14"
+   }
+  },
+  {
+   "id": "m-ci15-source-minimum",
+   "group": "lead",
+   "targets": [
+    "ci:15"
+   ],
+   "file": "skills/video-studio/scripts/footagekit.py",
+   "find": "SOURCE_PER_MIN_MINIMUM = 2",
+   "replace": "SOURCE_PER_MIN_MINIMUM = 1",
+   "why": "素材硬下限被偷偷放宽：2 源撑 6 分钟不再被拦",
+   "probe": {
+    "kind": "ci",
+    "value": "15"
+   }
+  },
+  {
+   "id": "m-ci16-f9-unregistered",
+   "group": "lead",
+   "targets": [
+    "ci:16"
+   ],
+   "file": "skills/video-studio/scripts/footageqa.py",
+   "find": "         f9_subtitle_fit]",
+   "replace": "         ]",
+   "why": "F9 函数写了但没注册进 GATES：门禁等于没执行",
+   "probe": {
+    "kind": "ci",
+    "value": "16"
+   }
+  }
+ ]
+}

@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 """selfcheck.py — 技能自检 / 回归测试（不联网，10~25 秒内出结论）。
 
-跑法：python selfcheck.py [-v]
+跑法：python selfcheck.py [-v] [--case SPEC]
+
+--case 只跑指定用例（编号 / 函数名 / 名字子串，逗号分隔），给 tools/falsify.py 的
+门禁证伪矩阵用：注入一个 mutant 后只需要跑"该红的那一条"，把整轮从 40s 降到亚秒级。
+未知选择器 exit 2（写错编号却跑 0 条还报 PASS 就是本仓库反复修的"看着过了、其实没查"）。
 
 检查的全是真实缺陷的回归点，不是泛泛的健康检查：
   1  TTS 缓存必须校验文本（只判文件存在 -> 改台词不生效）
@@ -871,6 +875,18 @@ def t_gates():
     assert st1["stills"]["status"] == "pass", st1["stills"]
     st2, stale = GT.signoff_state(w, "别的指纹")
     assert st2["stills"]["status"] == "skipped" and "stills" in stale, (st2, stale)
+    # 合成规则的外部契约（G1 由 G9+G13 两行承载）：fail 必须压过 skipped。
+    # 这条是**门禁证伪矩阵**逼出来的补口：merge_status 的口径只写在 docstring 里，
+    # 把 SKIP 分支提到 FAIL 前面（旧 bug 原样复活）时 t_gates 照样 PASS —— 也就是说
+    # 这个函数一直绿着但不可能失败。断言只咬三档语义，不绑实现细节。
+    OK_, SKIP_, FAIL_ = GT.OK, GT.SKIP, GT.FAIL
+    _ms = GT.merge_status
+    for sts in [(OK_,), (SKIP_,), (FAIL_,), (OK_, SKIP_), (OK_, FAIL_), (SKIP_, FAIL_),
+                (OK_, SKIP_, FAIL_)]:
+        got = _ms(sts)
+        want = FAIL_ if FAIL_ in sts else (SKIP_ if SKIP_ in sts else OK_)
+        assert got == want, "merge_status(%r) = %r（应为 %r：fail > skipped > pass）" % (sts, got, want)
+    assert _ms(["weird"]) == FAIL_, "未知状态必须 fail-closed"
     # 内容指纹：改剧本 / 换引擎必须变，渲染期私有键（_path/_style）不许影响
     h1 = GT.content_hash({"title": "a", "lines": []}, engine="pil")
     h2 = GT.content_hash({"_path": "/x", "title": "a", "lines": []}, engine="pil")
@@ -6282,16 +6298,53 @@ CASES = [
 ]
 
 
+def select_cases(spec):
+    """--case 子集选择：按 1 起的用例编号 / 前缀匹配用例名。
+
+    返回 (选中列表, 未知编号列表)。未知项必须让调用方报错退出 ——
+    "写错编号却跑了 0 条还报 PASS" 正是本仓库反复修的"看着过了、其实没查"。
+    """
+    if not spec:
+        return list(CASES), []
+    picked, unknown = [], []
+    for token in [t.strip() for t in str(spec).split(",") if t.strip()]:
+        hit = False
+        is_num = token.isdigit()
+        for name, fn in CASES:
+            num = name.split()[0]
+            # 纯数字只做"编号全等"：写成前缀会让 --case 1 顺带跑 10~19、100~141，
+            # 变异测试就会把"目标用例没跑"错记成"跳过/通过"。
+            ok = (token == num) if is_num else (token in name or fn.__name__ == token)
+            if ok:
+                if (name, fn) not in picked:
+                    picked.append((name, fn))
+                hit = True
+        if not hit:
+            unknown.append(token)
+    return picked, unknown
+
+
 def main():
     global VERBOSE
     _setup_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--case", default="", metavar="SPEC",
+                    help="只跑指定用例（编号/名字前缀/函数名，逗号分隔；未知项报错 exit 2）")
     a = ap.parse_args()
     VERBOSE = a.verbose
-    print("filmkit selfcheck  ffmpeg=%s" % K.FFMPEG)
+    picked, unknown = select_cases(a.case)
+    if unknown:
+        print("未知用例选择器：%s（CASES 共 %d 条）" % (", ".join(unknown), len(CASES)),
+              file=sys.stderr)
+        return 2
+    if a.case and not picked:
+        print("--case %r 一条都没选中：按「没查」处理" % a.case, file=sys.stderr)
+        return 2
+    print("filmkit selfcheck  ffmpeg=%s%s" % (
+        K.FFMPEG, ("  选中 %d 条" % len(picked)) if a.case else ""))
     print("-" * 66)
-    for name, fn in CASES:
+    for name, fn in picked:
         run(name, fn)
     print("-" * 66)
     n_pass = sum(1 for r in RESULTS if r[0] == "PASS")

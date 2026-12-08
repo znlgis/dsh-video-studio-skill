@@ -94,6 +94,14 @@ jobs:
           # 污染工作树（打包卫生那一项靠 .gitignore/npm 规则兜，没必要靠）
           PYTHONDONTWRITEBYTECODE: "1"
         run: python tools/ci_check.py -v
+      # 矩阵按 job 拆：repo job 只跑能观察 ci_check 18 项的 mutant（lead）与账本轮（gamma，
+      # 纯 Python 不依赖 ffmpeg）；selfcheck 用例组（alpha/beta）由 skill job 跑——那个 job
+      # 才装了 ffmpeg + 中文字体，在这里跑只会全记 ENV_SKIP。
+      # --env-skip 允许"本机基线就 SKIP"的探针记 ENV_SKIP 并单列：那不是通过，也不是假门禁。
+      - name: 'falsify: 门禁证伪矩阵（仓库体检项）'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python tools/falsify.py --run --group lead,gamma --jobs 4 --env-skip --scope --strict
 
   skill:
     name: skill selfcheck (Linux)
@@ -165,6 +173,24 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python selfcheck.py
+      # ---- 门禁证伪矩阵：每条检查都必须被一个 mutant 打红 ---------------------------
+      # 为什么必须有这一步：141/141 + 18/18 全绿只证明"判据没在被测输入上报错"，
+      # 证明不了"判据会失败"。v3.9.1 就在全绿时挖出 16 个真缺陷，其中 G5 判据比文档宽 4 LU。
+      # 矩阵里任何 SURVIVED / DIRTY / ERROR 都让这一步红；benched 单列（benched != pass）。
+      # 先跑 --self-test：证明工具自己会红（no-op 记 SURVIVED、改测试记 DIRTY、语法炸记 DIRTY）。
+      - name: 'falsify: 工具自证（no-op / 改测试 / 语法炸）'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python tools/falsify.py --self-test
+      # 矩阵按 job 拆开：这个 job 有 ffmpeg + 中文字体，能观察 selfcheck 的 141 条用例
+      # （alpha/beta）与账本行（gamma）；repo job 没有 ffmpeg，跑 ci_check 的 18 项。
+      # 两边都用 --env-skip：本机基线就 SKIP 的探针（缺 npm / 缺 ffmpeg）记 ENV_SKIP 并单列，
+      # **不是**假门禁也不是通过——不装依赖的 job 本来就没资格声称"杀掉了这条判据"。
+      - name: 'falsify: 门禁证伪矩阵（selfcheck + 账本）'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python tools/falsify.py --run --group alpha,beta,gamma --jobs 4 --env-skip --scope --strict
+
       # hybrid 包装模板的三条铁律（留原件 / 返回副本 / 缓存键一致）以前只有一个独立
       # 脚本在守，而它**从未被任何 job 调用**——脚本里第 6 条还是 check(..., True)
       # 这种断言常量的假通过。现在第六条真造"素材目录不存在"的场景，并接入 CI。

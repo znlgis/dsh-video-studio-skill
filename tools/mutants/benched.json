@@ -1,0 +1,34 @@
+{
+ "benched": [
+  {
+   "target": "sc:9",
+   "reason": "用例全内联构造 seg_%06d_%06d.mp4 并只用 os.path.exists 自查，不调用任何 skills/assets 生产函数；生产侧单点变异改变不了它的判定，打红只能伪造文件系统/测试本体。",
+   "evidence": "skills/video-studio/scripts/selfcheck.py:304-318"
+  },
+  {
+   "target": "sc:47",
+   "reason": "断言对象是第三方库自身状态（numpy/Pillow 主版本、edge_tts.Communicate 的 boundary 参数），没有经过该用例的生产代码路径；只能伪造第三方库属性，属硬凑。",
+   "evidence": "skills/video-studio/scripts/selfcheck.py:1402-1426"
+  },
+  {
+   "target": "ledger:G4",
+   "reason": "生产判据是 render.py 的条件表达式 (lg.ok if ok4 else lg.fail)(\"G4\", …)，而 falsify 的 LEDGER_RE 只抓字面量 lg.ok(\"G4\"，targets.json 因此把 ledger:G4 指到 selfcheck.py 内部构造的假账本行（PROTECTED 不可改）；没有任何 selfcheck 用例断言生产 G4 的 verdict。翻转分辨率/帧率/音轨/时长判据不会让任何用例红；要红只能让 _qa_gates 崩溃（跨判据连带，同时打红 #95/#96），按契约不算单点证伪。",
+   "evidence": "skills/video-studio/scripts/render.py:2360-2363"
+  },
+  {
+   "target": "ledger:G6",
+   "reason": "判据在 render.py 的 rep[\"quality\"][\"ratio\"] >= 0.85（数据源 filmkit.encode_quality）；没有 selfcheck 用例引用 encode_quality/锐度比（#51/#46 是金帧确定性、#3 是 loudness），改阈值或 skip 分支都不会让用例红。唯一直接调 _qa_gates 的 #95/#96 的 probe 不含 quality 键，G6 恒走 lg.skip 且两用例只断言 G7/G8。",
+   "evidence": "skills/video-studio/scripts/render.py:2382-2389；skills/video-studio/scripts/filmkit.py:3202"
+  },
+  {
+   "target": "ci:17",
+   "reason": "README 文件结构块漏列检查：在本夹具上移除块内唯一一行 tools/falsify.py 后 t_surface_complete 仍 PASS（已用 scratch 副本直接调用该函数复现），说明该检查对“工具行缺失”不敏感——这与它 docstring 宣称的“每个受管文件名字必须出现”不一致。属被测判据自身缺口，不是 mutant 写错；先记为矩阵盲区，等判据修好再补证伪。",
+   "evidence": "tools/ci_check.py:1068-1129；复现：删除 README 围栏块内 tools/falsify.py 行后 t_surface_complete() 仍返回 PASS"
+  },
+  {
+   "target": "sc:86",
+   "reason": "t_cut_frame_alignment 在用例内部用局部循环复刻了 cut_shots 的帧分配算法（shots/cum 都是本函数自造），全程不 import 也不调用任何生产渲染函数；只改生产代码的 mutant 不可能让它变红，改 selfcheck.py 又违反契约。",
+   "evidence": "skills/video-studio/scripts/selfcheck.py:3466-3486"
+  }
+ ]
+}

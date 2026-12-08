@@ -1,0 +1,226 @@
+{
+ "group": "gamma",
+ "mutants": [
+  {
+   "id": "m-g0-preflight-na",
+   "group": "gamma",
+   "targets": [
+    "sc:113",
+    "ledger:G0"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "skip_items.remove(k)",
+   "replace": "skip_items.clear()",
+   "why": "G0 的「不适用项从 skipped 摘除」被改成清空整张 skipped：没查的项会被洗成通过；#113 的源码回归断言必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "113"
+   }
+  },
+  {
+   "id": "m-g5-truepeak-parse",
+   "group": "gamma",
+   "targets": [
+    "sc:3",
+    "ledger:G5"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "m = re.findall(r\"Peak:\\s*(-?[\\d.]+)\\s*dBFS\", txt)",
+   "replace": "m = re.findall(r\"PeakX:\\s*(-?[\\d.]+)\\s*dBFS\", txt)",
+   "why": "真峰解析改坏后 loudness 不再返回 TP，G5「真峰 <= -1 dBTP」永远拿不到数据（门禁退化成 skipped）；#3 必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "3"
+   }
+  },
+  {
+   "id": "m-g7-subtitle-tristate",
+   "group": "gamma",
+   "targets": [
+    "sc:95",
+    "ledger:G7"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "if not os.path.exists(srt):",
+   "replace": "if False:",
+   "why": "G7 的「文件不存在=skipped」分支失效，缺失 sub.srt 会落进「条数不等->fail」，把没查写成查了没过；#95 必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "95"
+   }
+  },
+  {
+   "id": "m-g8-black-segments",
+   "group": "gamma",
+   "targets": [
+    "sc:96",
+    "ledger:G8"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "elif _bn > 0:",
+   "replace": "elif _bn < 0:",
+   "why": "检测到黑帧（black_segments>0）被改判为 pass，G8「检测到就必须 fail」失效；#96 必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "96"
+   }
+  },
+  {
+   "id": "m-g9-shots-whitelist",
+   "group": "gamma",
+   "targets": [
+    "sc:88",
+    "ledger:G9"
+   ],
+   "file": "skills/video-studio/scripts/qa_frames.py",
+   "find": "return sorted(set(round(x, 3) for x in out))",
+   "replace": "return []",
+   "why": "切点白名单加载器恒返回空表，硬切尖峰重新被 G9 记成闪烁 error；#88 的白名单读回断言必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "88"
+   }
+  },
+  {
+   "id": "m-g10-word-offset-shift",
+   "group": "gamma",
+   "targets": [
+    "sc:44",
+    "ledger:G10"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "st = float(ev.get(\"offset\") or 0.0) / 1e7 - float(offset_shift)",
+   "replace": "st = float(ev.get(\"offset\") or 0.0) / 1e7",
+   "why": "词级时间戳丢掉句首裁剪平移，G10 的首词起点/末词偏差判据全部失真；#44 的 start=0 断言必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "44"
+   }
+  },
+  {
+   "id": "m-g11-per-shot-grade",
+   "group": "gamma",
+   "targets": [
+    "sc:140",
+    "ledger:G11"
+   ],
+   "file": "skills/video-studio/scripts/qavmaf.py",
+   "find": "status=_grade(mean_, vmaf_pass, vmaf_warn),",
+   "replace": "status=_grade(mean_, vmaf_pass - 100.0, vmaf_warn - 100.0),",
+   "why": "逐镜头 VMAF 分档阈值被整体放宽 100 分，「哪一段糊了」永远判不出来，G11 的 per_shot 判据失效；#140 必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "140"
+   }
+  },
+  {
+   "id": "m-g12-lost-top",
+   "group": "gamma",
+   "targets": [
+    "sc:69",
+    "ledger:G12"
+   ],
+   "file": "skills/video-studio/scripts/qaasr.py",
+   "find": "\"lost_top\": [{\"ch\": ch, \"n\": n} for ch, n in lost_counter.most_common(20)],",
+   "replace": "\"lost_top\": [],",
+   "why": "ASR 低召回时不再给掉分字符清单，G12 的返工线索消失（只剩一个分数）；#69 必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "69"
+   }
+  },
+  {
+   "id": "m-g13-role-exempt",
+   "group": "gamma",
+   "targets": [
+    "sc:98",
+    "ledger:G13"
+   ],
+   "file": "skills/video-studio/scripts/qatext.py",
+   "find": "body = [b for b in rows if b[6] not in ROLE_EXEMPT]",
+   "replace": "body = list(rows)",
+   "why": "hud/number/decor 的角色豁免被取消，设计允许的 HUD 压正文会被 G13 误报成压盖；#98 的 hud 豁免断言必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "98"
+   }
+  },
+  {
+   "id": "m-g14-beat-anchors",
+   "group": "gamma",
+   "targets": [
+    "sc:112",
+    "ledger:G14"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "if str(c.get(\"at\") or \"\").startswith((\"beat:\", \"bar:\"))]",
+   "replace": "if str(c.get(\"at\") or \"\").startswith((\"beat:\",))]",
+   "why": "bar: 锚点不再被视为卡点判定对象，纯 bar 卡点片会让 G14 直接 skipped（判据失效）；#112 的源码级回归必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "112"
+   }
+  },
+  {
+   "id": "m-g15-duration-failclosed",
+   "group": "gamma",
+   "targets": [
+    "sc:115",
+    "ledger:G15"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "        lg.fail(\"G15\", \"时长下限（brief 的「不少于」）\",\n                \"design.structure.target_sec 不是数字：%r（改掉它或删掉这个字段）\"",
+   "replace": "        lg.ok(\"G15\", \"时长下限（brief 的「不少于」）\",\n                \"design.structure.target_sec 非法：%r（改掉它或删掉这个字段）\"",
+   "why": "坏 target_sec（非数字）从 fail 改成 ok：G15 的 fail-closed 丢失、交付凭据写成通过；#115 的「坏值必须报红」断言必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "115"
+   }
+  },
+  {
+   "id": "m-g16-rule-calls",
+   "group": "gamma",
+   "targets": [
+    "sc:122",
+    "ledger:G16"
+   ],
+   "file": "skills/video-studio/scripts/llmroute.py",
+   "find": "fails.append(\"本应规则处理的阶段调用了模型：%s\" % names)",
+   "replace": "warnings.append(\"本应规则处理的阶段调用了模型：%s\" % names)",
+   "why": "规则优先阶段调模型从 fail 降级成 warning，G16 最核心的成本判据失效；#122 的 advisory 判据断言必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "122"
+   }
+  },
+  {
+   "id": "m-r1-expect-frames",
+   "group": "gamma",
+   "targets": [
+    "sc:106",
+    "ledger:R1"
+   ],
+   "file": "skills/video-studio/scripts/reviewkit.py",
+   "find": "\"expect_frames\": len(marks) * 2,",
+   "replace": "\"expect_frames\": len(marks),",
+   "why": "评审包分母（每段两张）少算一半，缺帧核对永远显示齐全，R1 的完整性判据失效；#106 必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "case",
+    "value": "106"
+   }
+  }
+ ]
+}

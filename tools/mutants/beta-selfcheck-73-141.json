@@ -1,0 +1,809 @@
+{
+ "group": "beta",
+ "mutants": [
+  {
+   "id": "m-sc73-layout-h-drift",
+   "group": "beta",
+   "targets": [
+    "sc:73"
+   ],
+   "file": "skills/video-studio/scripts/layoutkit.py",
+   "find": "    \"w\": 1920,\n    \"h\": 1080,",
+   "replace": "    \"w\": 1920,\n    \"h\": 1083,",
+   "why": "画布高与历史值漂移：layoutkit 单一真源的默认值不再是 1080（verify_defaults 必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc74-critic-sheet-note",
+   "group": "beta",
+   "targets": [
+    "sc:74"
+   ],
+   "file": "skills/video-studio/scripts/critic.py",
+   "find": "        notes.append(\"联系表（多帧拼图）：跳过安全区判定\")",
+   "replace": "        notes.append(\"多帧拼图：跳过安全区判定\")",
+   "why": "联系表识别标签丢了：多帧拼图会被当成单帧继续判安全区（稳定误报）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc75-portrait-w-drift",
+   "group": "beta",
+   "targets": [
+    "sc:75"
+   ],
+   "file": "skills/video-studio/scripts/layoutkit.py",
+   "find": "    \"w\": 1080,\n    \"h\": 1920,",
+   "replace": "    \"w\": 1079,\n    \"h\": 1920,",
+   "why": "竖屏画布宽写错：profile 声称 1080x1920，实际 1079x1920（文字不出画的坐标系被破坏）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc76-mix-green-drift",
+   "group": "beta",
+   "targets": [
+    "sc:76"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    return (int(round(a[0] + (b[0] - a[0]) * q)),\n            int(round(a[1] + (b[1] - a[1]) * q)),\n            int(round(a[2] + (b[2] - a[2]) * q)))",
+   "replace": "    return (int(round(a[0] + (b[0] - a[0]) * q)),\n            int(round(a[1] + (b[1] - a[1]) * q)) + 1,\n            int(round(a[2] + (b[2] - a[2]) * q)))",
+   "why": "背景色插值偏移 1 灰阶：10 类构图逐帧像素与基线全部漂移（金帧必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc77-filmcheck-enum-code",
+   "group": "beta",
+   "targets": [
+    "sc:77"
+   ],
+   "file": "skills/video-studio/scripts/filmcheck.py",
+   "find": "                % (val, \" / \".join(str(e) for e in enum), hint), \"bad_enum\")",
+   "replace": "                % (val, \" / \".join(str(e) for e in enum), hint), \"enum_warn\")",
+   "why": "enum 校验改记另一种码：SPEC 里 10 处 enum 声明等于没有执行（非法值静默通过）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc78-sizes-drop-portrait",
+   "group": "beta",
+   "targets": [
+    "sc:78"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "SIZES = (\"1920x1080\", \"1280x720\", \"960x540\",\n         \"1080x1920\", \"720x1280\", \"540x960\")",
+   "replace": "SIZES = (\"1920x1080\", \"1280x720\", \"960x540\")",
+   "why": "尺寸枚举退回只有横屏：竖屏提案会在校验器里被判非法（入口能力被藏起来）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc79-mux-tp-default",
+   "group": "beta",
+   "targets": [
+    "sc:79"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "    tp = -1.5\n    mux_cfg = script.get(\"mux\") if isinstance(script.get(\"mux\"), dict) else {}",
+   "replace": "    tp = -2.5\n    mux_cfg = script.get(\"mux\") if isinstance(script.get(\"mux\"), dict) else {}",
+   "why": "mux 默认真峰目标被改（-1.5 -> -2.5）：override 的默认口径与文档不一致，竖屏片默认行为漂移",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc80-duration-floor",
+   "group": "beta",
+   "targets": [
+    "sc:80"
+   ],
+   "file": "skills/video-studio/scripts/propose.py",
+   "find": "        if any(w in seg for w in _FLOOR_WORDS):\n            return sec, \"at_least\"",
+   "replace": "        if any(w in seg for w in _FLOOR_WORDS):\n            return sec, \"exact\"",
+   "why": "「不少于 N 分钟」被当精确目标：下限语义丢失，差 30% 只告警不失败",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc81-portrait-pace",
+   "group": "beta",
+   "targets": [
+    "sc:81"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "PORTRAIT_PACE = 1.08",
+   "replace": "PORTRAIT_PACE = 1.0",
+   "why": "竖屏节奏系数退回 1.0：竖屏停留与横屏一样，竖屏节奏校准失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc82-statement-portrait",
+   "group": "beta",
+   "targets": [
+    "sc:82"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "def _draw_statement(scene, t, dur, tg, script, frame, plan, th):\n    lang = _lang(plan, th)",
+   "replace": "def _draw_statement(scene, t, dur, tg, script, frame, plan, th):\n    if H > W:\n        raise RuntimeError(\"竖屏 statement 纵向重排分支坏了\")\n    lang = _lang(plan, th)",
+   "why": "竖屏 statement 原生纵向重排实现坏掉：竖屏 hero/statement/list/outro 直接渲染异常",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc83-asr-straddle",
+   "group": "beta",
+   "targets": [
+    "sc:83"
+   ],
+   "file": "skills/video-studio/scripts/qaasr.py",
+   "find": "            straddle = (seg_start is not None\n                        and float(seg_start) < expected - float(offset_warn) - 1e-9)",
+   "replace": "            straddle = False",
+   "why": "跨句片段的伪偏移降级分支被删：上一句尾音被算成本段首字，每片随机冒假偏移告警",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc84-min-body-px",
+   "group": "beta",
+   "targets": [
+    "sc:84"
+   ],
+   "file": "skills/video-studio/scripts/layoutkit.py",
+   "find": "MIN_BODY_PX = 30.0",
+   "replace": "MIN_BODY_PX = 120.0",
+   "why": "竖屏正文字号可读下限被抬到 120px：竖屏档位无论怎么调都判「不可读」",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc85-asr-uncertain",
+   "group": "beta",
+   "targets": [
+    "sc:85"
+   ],
+   "file": "skills/video-studio/scripts/qaasr.py",
+   "find": "                          <= float(offset_warn) * 3.0 + 1e-9)",
+   "replace": "                          <= float(offset_warn) * 0.5 + 1e-9)",
+   "why": "弱起被切的范围收窄到半阈值：真实的弱起缺口被当成真错位报超差（真错位阈值判据被破坏）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc87-loudnorm-tp",
+   "group": "beta",
+   "targets": [
+    "sc:87"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "def loudnorm_two_pass(src, target_i=-16.0, target_tp=-2.2, target_lra=11.0):",
+   "replace": "def loudnorm_two_pass(src, target_i=-16.0, target_tp=-1.5, target_lra=11.0):",
+   "why": "loudnorm 默认真峰目标回到 -1.5：AAC 编码后必压 -1.0 门禁线，G5 永远临界",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc88-shot-win",
+   "group": "beta",
+   "targets": [
+    "sc:88"
+   ],
+   "file": "skills/video-studio/scripts/qa_frames.py",
+   "find": "SHOT_WIN = 0.12",
+   "replace": "SHOT_WIN = 0.0",
+   "why": "切点白名单窗口归零：硬切点的孤立尖峰重新被当成单帧闪烁误报",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc89-compose-at-window",
+   "group": "beta",
+   "targets": [
+    "sc:89"
+   ],
+   "file": "skills/video-studio/scripts/compose.py",
+   "find": "                end = min(nxt) if nxt else total",
+   "replace": "                end = total",
+   "why": "at 没给 dur 时不再挂到下一句起点：叠加层窗口一直延伸到片尾（时间窗解析错）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc90-template-cache-copy",
+   "group": "beta",
+   "targets": [
+    "sc:90"
+   ],
+   "file": "skills/video-studio/assets/scenes_hybrid_template.py",
+   "find": "    if not MEDIA:\n        _PLATE[key] = base\n        return base.copy()",
+   "replace": "    if not MEDIA:\n        _PLATE[key] = base\n        return base",
+   "why": "缓存未命中时把缓存对象本身交出去：内置绘制器在它上面画字，下一帧拿到带字的缓存（帧依赖渲染历史）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc91-hybrid-route-label",
+   "group": "beta",
+   "targets": [
+    "sc:91"
+   ],
+   "file": "skills/video-studio/scripts/intake.py",
+   "find": "    MODE_HYBRID: (\"素材打底 + 小面积叠加（形态 3，默认）\",",
+   "replace": "    MODE_HYBRID: (\"图文打底 + 小面积叠加（形态 3，默认）\",",
+   "why": "hybrid 默认形态文案退回「图文」：默认路由与文档承诺的「素材打底」不一致（退回整屏图文卡）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc92-source-budget",
+   "group": "beta",
+   "targets": [
+    "sc:92"
+   ],
+   "file": "skills/video-studio/scripts/footagekit.py",
+   "find": "SOURCE_PER_MIN_RECOMMENDED = 3",
+   "replace": "SOURCE_PER_MIN_RECOMMENDED = 2",
+   "why": "素材预算推荐值降档：6 分半片只推 13 个来源（F8 多样性的推荐口径被悄悄放宽）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc93-palette-tone",
+   "group": "beta",
+   "targets": [
+    "sc:93"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "    want = must.get(\"palette\")\n    if want is None or want[0] not in _PALETTE_ANCHOR:\n        return None",
+   "replace": "    want = must.get(\"palette\")\n    if True:\n        return None",
+   "why": "配色锚点与气质的互斥检测被短路：深蓝+明亮活泼不再采样前点名，改成重采样后报通用错",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc94-content-hash-scenes",
+   "group": "beta",
+   "targets": [
+    "sc:94"
+   ],
+   "file": "skills/video-studio/scripts/gates.py",
+   "find": "        \"scenes\": _sha1_file(scenes_path) if scenes_path else \"\",",
+   "replace": "        \"scenes\": \"missing\",",
+   "why": "contentHash 不再含场景代码：改画面代码旧签核继续有效（假 stale）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc95-g7-empty-skip",
+   "group": "beta",
+   "targets": [
+    "sc:95"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "        lg.fail(\"G7\", \"字幕条数 = 剧本句数\", \"sub.srt 存在但为空：0 / %d 条字幕\" % want)",
+   "replace": "        lg.skip(\"G7\", \"字幕条数 = 剧本句数\", \"sub.srt 存在但为空：0 / %d 条字幕\" % want)",
+   "why": "空 sub.srt 退回 skipped：字幕全丢被写成「没查」，三态语义塌成两态",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc96-g8-branch",
+   "group": "beta",
+   "targets": [
+    "sc:96"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "    if \"black_segments\" not in rep:\n        black_n = None",
+   "replace": "    if True:\n        black_n = None",
+   "why": "G8 只看 warning 字面、不读结构化 black_segments：真检测到黑帧也只记 skipped",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc97-intake-check-save",
+   "group": "beta",
+   "targets": [
+    "sc:97"
+   ],
+   "file": "skills/video-studio/scripts/intake.py",
+   "find": "        if not a.check or a.set or a.defaults:",
+   "replace": "        if True:",
+   "why": "--check 恢复成先落盘再校验：只读语义被打穿（CI 跑一次就改盘）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc98-qatext-hud",
+   "group": "beta",
+   "targets": [
+    "sc:98"
+   ],
+   "file": "skills/video-studio/scripts/qatext.py",
+   "find": "ROLE_EXEMPT = (\"hud\", \"number\", \"decor\")",
+   "replace": "ROLE_EXEMPT = (\"number\", \"decor\")",
+   "why": "hud 角色不再豁免两两相交：品牌名按设计压正文，G13 变成稳定误报",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc99-capture-role",
+   "group": "beta",
+   "targets": [
+    "sc:99"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "_TEXT_QA_ROLE = \"body\"",
+   "replace": "_TEXT_QA_ROLE = \"decor\"",
+   "why": "文字框采集默认角色从 body 变 decor：G13 把正文字框当装饰放过（唯一数据源失效）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc100-chapter-num-overlap",
+   "group": "beta",
+   "targets": [
+    "sc:100"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    row_h = min(118.0, max(56.0, row_h - 6.0))",
+   "replace": "    row_h = min(12.0, max(6.0, row_h - 6.0))",
+   "why": "要点列表行高压到 12px（低于字号）：条目框互相压盖，章节卡/列表压字回归",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc101-merge-ledger",
+   "group": "beta",
+   "targets": [
+    "sc:101"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "            _rel = _reload_ledger_from_disk(a.work, lg)",
+   "replace": "            _rel = 0",
+   "why": "局部 stage 收尾不再合并上一轮账本：QC 报告从 15 条缩成 2 条半成品",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc104-persona-code",
+   "group": "beta",
+   "targets": [
+    "sc:104"
+   ],
+   "file": "skills/video-studio/scripts/filmcheck.py",
+   "find": "                \"removed_persona\")",
+   "replace": "                \"deprecated_persona\")",
+   "why": "persona 废弃的错误码变了：下游按 removed_persona 识别废弃字段的判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc105-fit-px-landscape",
+   "group": "beta",
+   "targets": [
+    "sc:105"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "    x0, x1 = float(SAFE[0]), float(SAFE[2])",
+   "replace": "    if W == 1920:\n        return int(round(px))\n    x0, x1 = float(SAFE[0]), float(SAFE[2])",
+   "why": "横屏越界钳位退回「原样返回」：越界文字照旧画出去，G13 报门禁对的、渲染器没兜住",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc102-validate-label",
+   "group": "beta",
+   "targets": [
+    "sc:102"
+   ],
+   "file": "schemas/design.schema.json",
+   "find": " \"required\": [\n  \"schema\",\n  \"id\",\n  \"label\",\n  \"pitch\",\n  \"structure\",",
+   "replace": " \"required\": [\n  \"schema\",\n  \"id\",\n  \"pitch\",\n  \"structure\",",
+   "why": "schema 顶层 required 漏掉 label：契约文档与 validate_design 分叉（照 schema 写会被校验器拒）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc103-wav-voice-map",
+   "group": "beta",
+   "targets": [
+    "sc:103"
+   ],
+   "file": "skills/video-studio/scripts/designkit.py",
+   "find": "            vmap = {k: vid for k in VOICE_KINDS}",
+   "replace": "            vmap = {}",
+   "why": "空 map 的兜底被删：wav 声线转计划后 voice.map 为空（合法 design 到渲染计划丢声线）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc106-offset-frames-fps",
+   "group": "beta",
+   "targets": [
+    "sc:106"
+   ],
+   "file": "skills/video-studio/scripts/reviewkit.py",
+   "find": "        f = int(fps or 30)\n        return float(frames) / float(f)",
+   "replace": "        f = int(fps or 30)\n        return float(frames) / float(f) / 2.0",
+   "why": "帧偏移换算被折半：audio_offset_frames 的方向与量纲都错（验收凭据给出错的偏移）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc107-cue-bar",
+   "group": "beta",
+   "targets": [
+    "sc:107"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "            base = float(beat_data.get(\"t0\") or 0.0) + float(idx) * 4.0 * float(beat_data[\"T\"])",
+   "replace": "            base = float(beat_data.get(\"t0\") or 0.0) + float(idx) * 3.0 * float(beat_data[\"T\"])",
+   "why": "bar 锚点按 3 拍一小节解析：小节锚点全部对不上 t0+4T",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc108-shotcard-min-dur",
+   "group": "beta",
+   "targets": [
+    "sc:108"
+   ],
+   "file": "skills/video-studio/scripts/shotcards.py",
+   "find": "    return dict(wrote=wrote, advice=dict(",
+   "replace": "    target[\"min_dur\"] = c[\"dur\"][1]\n    return dict(wrote=wrote, advice=dict(",
+   "why": "apply 无条件把 min_dur 写进 scene：非 lines 字段进剧本，filmcheck 会报未知键",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc109-st-cues-rename",
+   "group": "beta",
+   "targets": [
+    "sc:109"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "def st_cues(script, work, tl, engine=\"pil\", deterministic=False):",
+   "replace": "def st_cues_impl(script, work, tl, engine=\"pil\", deterministic=False):",
+   "why": "st_cues 的定义被改名：dispatch 还在调 st_cues（NameError），\"注释吞掉 def\" 型结构损坏回归",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc110-ffmpeg-order",
+   "group": "beta",
+   "targets": [
+    "sc:110"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    add(shutil.which(\"ffmpeg\"), \"path\")",
+   "replace": "    add(shutil.which(\"ffmpeg\"), \"path_fallback\")",
+   "why": "PATH 候选来源键被改名：优先级链里缺 path，硬编码会先命中（装了 libvmaf 也用不上）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc111-visual-fields",
+   "group": "beta",
+   "targets": [
+    "sc:111"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "VISUAL_LINE_FIELDS = (\"type\", \"items\", \"stats\", \"steps\", \"series\", \"sides\",\n                      \"big\", \"kicker\", \"sub\", \"chapter\", \"quote\", \"by\", \"subtitle\")",
+   "replace": "VISUAL_LINE_FIELDS = (\"items\", \"stats\", \"steps\", \"series\", \"sides\",\n                      \"big\", \"kicker\", \"sub\", \"chapter\", \"quote\", \"by\", \"subtitle\")",
+   "why": "画面字段白名单漏了 type：改 type 不再触发合并/失效，stills 照出旧图",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc112-beat-musicfp-gate",
+   "group": "beta",
+   "targets": [
+    "sc:112"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "        if abs(t - want) > 1.0 / fps:",
+   "replace": "        if abs(t - want) > 8.0:",
+   "why": "G14 锚点容差从 1 帧退回 8 秒：换 BGM 后旧网格几乎永远判 pass",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc113-preflight-na",
+   "group": "beta",
+   "targets": [
+    "sc:113"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "                skip_items.remove(k)",
+   "replace": "                skip_items.pop(k, None)",
+   "why": "N/A 项没有从 skipped 里摘出去：pil 片在 --strict-gates 下永远过不了",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc114-process-lbl-base",
+   "group": "beta",
+   "targets": [
+    "sc:114"
+   ],
+   "file": "skills/video-studio/assets/scenes.py",
+   "find": "        total_w = num_w + gap_n + _text_w(lbl, lsize, \"bold\", th)\n        x_num = cx - total_w * 0.5\n        _lbl_base = float(ay) - 24.0 - lsize * 1.28",
+   "replace": "        x_num = cx - (num_w + _text_w(lbl, lsize, \"bold\", th)) * 0.5\n        _lbl_base = float(ay) - 24.0 - lsize * 1.28",
+   "why": "同一行排布不再把序号宽度与标签宽度当整体居中，且 total_w 被删：序号压到标签上（G13 恒 fail 的根因）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc115-duration-gate-wire",
+   "group": "beta",
+   "targets": [
+    "sc:115"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "def _qa_duration_gate(lg, tl, script):",
+   "replace": "def _qa_duration_gate_impl(lg, tl, script):",
+   "why": "G15 时长下限门禁函数被改名：接线处仍调旧名，删台词掉到 2 分钟不会有任何门禁红",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc116-brief-q5",
+   "group": "beta",
+   "targets": [
+    "sc:116"
+   ],
+   "file": "skills/video-studio/scripts/reviewbrief.py",
+   "find": "def brief_markdown(manifest=None):",
+   "replace": "def brief_markdown_v2(manifest=None):",
+   "why": "REVIEWER-BRIEF.md 的唯一真源入口被改名：评审任务单生成链断掉（要素检查随之失效）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc117-frame-bounds",
+   "group": "beta",
+   "targets": [
+    "sc:117"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "        f1 = total if i == len(scenes) - 1 else int(round(float(s.get(\"end\") or 0.0) * fps))\n        # 相邻段必须首尾相接：时间轴有 min_dur 夹持时，个别段可能算成 0 帧或倒挂。\n        if out and f0 != out[-1][2]:\n            f0 = out[-1][2]\n        f1 = max(f0, min(f1, total))\n        if f0 >= total:\n            break\n        out.append((i, f0, f1))\n    if not out:\n        return [(0, 0, total)]\n    # 兜底：最后一段必须收到 total\n    i, f0, f1 = out[-1]\n    out[-1] = (i, f0, total)",
+   "replace": "        f1 = int(round(float(s.get(\"end\") or 0.0) * fps)) - 1\n        # 相邻段必须首尾相接：时间轴有 min_dur 夹持时，个别段可能算成 0 帧或倒挂。\n        if out and f0 != out[-1][2]:\n            f0 = out[-1][2]\n        f1 = max(f0, min(f1, total))\n        if f0 >= total:\n            break\n        out.append((i, f0, f1))\n    if not out:\n        return [(0, 0, total)]\n    # 兜底：最后一段必须收到 total\n    i, f0, f1 = out[-1]\n    out[-1] = (i, f0, f1)",
+   "why": "分块边界取整错一帧且末段不兜底：分块覆盖不满 frames，拼接后重复帧/缺帧",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc118-chunk-f0",
+   "group": "beta",
+   "targets": [
+    "sc:118"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "    payload = dict(f0=int(f0), f1=int(f1), fps=int(tl[\"fps\"]), frames=int(tl[\"frames\"]),",
+   "replace": "    payload = dict(fps=int(tl[\"fps\"]), frames=int(tl[\"frames\"]),",
+   "why": "分块指纹不含本段帧区间 f0/f1：换了位置仍复用旧段（--resume 拿到错位帧）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc119-hybrid-range",
+   "group": "beta",
+   "targets": [
+    "sc:119"
+   ],
+   "file": "skills/video-studio/scripts/hybrid.py",
+   "find": "          \"pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,format=yuv420p\"",
+   "replace": "          \"pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,format=yuvj420p\"",
+   "why": "统一规格退回 yuvj420p（full range）：拼接后黑位偏移、深色背景发灰",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc120-midcap-fallback",
+   "group": "beta",
+   "targets": [
+    "sc:120"
+   ],
+   "file": "skills/video-studio/scripts/filmcheck.py",
+   "find": "        \"midcap\": {\"t\": \"str\"},",
+   "replace": "        \"midcapx\": {\"t\": \"str\"},",
+   "why": "LINE_SPEC 不再登记 midcap：写 midcap 的剧本被判未知键，契约与绘制器分叉",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc121-asr-skip-branch",
+   "group": "beta",
+   "targets": [
+    "sc:121"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "    if skip:\n        # --qa-quick / --no-asr：迭代期跳过。**必须记 skipped 并写明原因**——",
+   "replace": "    if skip and False:\n        # --qa-quick / --no-asr：迭代期跳过。**必须记 skipped 并写明原因**——",
+   "why": "--qa-quick 的 ASR 跳过分支失效：G12 在快速档仍跑（或没有跳过文案），跳过语义不成立",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc122-g16-advisory",
+   "group": "beta",
+   "targets": [
+    "sc:122"
+   ],
+   "file": "skills/video-studio/scripts/gates.py",
+   "find": "ADVISORY_GATES = (\"G16\",)",
+   "replace": "ADVISORY_GATES = ()",
+   "why": "G16 不再是 advisory：成本超支会阻断成片交付（与「不改变退出码」的承诺相反）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc123-report-fixes",
+   "group": "beta",
+   "targets": [
+    "sc:123"
+   ],
+   "file": "skills/video-studio/scripts/gates.py",
+   "find": "            L.append(\"**可执行修复建议**（G16 fail 不阻断交付，但下一条片前必须处理）：\")",
+   "replace": "            L.append(\"**修复建议**（G16 fail 不阻断交付，但下一条片前必须处理）：\")",
+   "why": "QC 报告把修复建议降级成普通提示：交付凭据里读不到「下一条片该怎么改」",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc124-stage-prefix-impl",
+   "group": "beta",
+   "targets": [
+    "sc:124"
+   ],
+   "file": "skills/video-studio/scripts/llmroute.py",
+   "find": "    return _sha1_text(\"%s\\n%s\\n%s\" % (pf.get(\"sha\", \"\"), contract, impl))[:16]",
+   "replace": "    return _sha1_text(\"%s\\n%s\" % (pf.get(\"sha\", \"\"), contract))[:16]",
+   "why": "阶段前缀 id 不把实现算进去：换模型后旧前缀命中记录继续有效（缓存假账）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc125-brief-duration",
+   "group": "beta",
+   "targets": [
+    "sc:125"
+   ],
+   "file": "skills/video-studio/scripts/make.py",
+   "find": "        return IT.duration_answer_text(brief)",
+   "replace": "        return \"\"",
+   "why": "brief 里的时长不再识别：写「30 秒科普」仍按默认 3 分钟下限出片（G15 必挂）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc126-statement-code",
+   "group": "beta",
+   "targets": [
+    "sc:126"
+   ],
+   "file": "skills/video-studio/scripts/filmcheck.py",
+   "find": "                        % (_cap, len(disp), disp[:20], _cap), \"statement_too_long\")",
+   "replace": "                        % (_cap, len(disp), disp[:20], _cap), \"statement_cap\")",
+   "why": "statement 超容量的错误码改名：下游按 statement_too_long 拦截的判据失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc127-design-absent",
+   "group": "beta",
+   "targets": [
+    "sc:127"
+   ],
+   "file": "skills/video-studio/scripts/precheck.py",
+   "find": "\"（propose --confirm 之后带 --design work/design.json 重跑）\", \"design_absent\")",
+   "replace": "\"（propose --confirm 之后带 --design work/design.json 重跑）\", \"design_missing\")",
+   "why": "没有 design.json 时记的码变了：转场三项「没查」不再可机读识别（没查当通过）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc128-statement-cap-source",
+   "group": "beta",
+   "targets": [
+    "sc:128"
+   ],
+   "file": "skills/video-studio/scripts/filmcheck.py",
+   "find": "    except OSError:\n        return STATEMENT_MAX_CHARS, False\n    m = re.search(r\"^STATEMENT_MAX_CHARS\\s*=\\s*(\\d+)\", body, re.M)",
+   "replace": "    except OSError:\n        return STATEMENT_MAX_CHARS, False\n    m = None",
+   "why": "filmcheck 不再从 scenes.py 读容量：单一真源断了，容量漂移无人发现（known=False）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc129-make-whitelist",
+   "group": "beta",
+   "targets": [
+    "sc:129"
+   ],
+   "file": "skills/video-studio/scripts/make.py",
+   "find": "                if flag not in RENDER_ARG_ALLOW:",
+   "replace": "                if False and flag not in RENDER_ARG_ALLOW:",
+   "why": "透传白名单不再拦截：拼错/越权参数静默传给 render，报错发生在远处",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc130-probe-checked",
+   "group": "beta",
+   "targets": [
+    "sc:130"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    if not pr:\n        why = probe_error(path) or \"ffprobe 没有返回可解析的信息\"",
+   "replace": "    if False and not pr:\n        why = probe_error(path) or \"ffprobe 没有返回可解析的信息\"",
+   "why": "probe_checked 对坏文件退回 {} 而不抛：门禁在 {} 上做真值判断（没读到=没检查）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc131-guard-output",
+   "group": "beta",
+   "targets": [
+    "sc:131"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        if same:\n            raise RuntimeError(",
+   "replace": "        if False and same:\n            raise RuntimeError(",
+   "why": "输出覆盖源文件的守卫失效：ffmpeg 先截断再读，成片 0 字节而返回码仍是 0",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc132-filter-escape-colon",
+   "group": "beta",
+   "targets": [
+    "sc:132"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "_FILTER_ESCAPE_CHARS = (\":\", \"'\", \"[\", \"]\", \",\", \";\")",
+   "replace": "_FILTER_ESCAPE_CHARS = (\"'\", \"[\", \"]\", \",\", \";\")",
+   "why": "盘符冒号不再转义：Windows 绝对路径字幕烧录必崩（滤镜串被拆坏）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc133-deadline-expired",
+   "group": "beta",
+   "targets": [
+    "sc:133"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "    def expired(self):\n        return self.remaining() <= 0.0",
+   "replace": "    def expired(self):\n        return False",
+   "why": "Deadline 永不 expired：多步共享总时限形同虚设（每步都不超时、整链超时）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc134-filmcheck-badjson",
+   "group": "beta",
+   "targets": [
+    "sc:134"
+   ],
+   "file": "skills/video-studio/scripts/filmcheck.py",
+   "find": "    failed = bool(rep.errors) or (bool(args.strict) and bool(rep.warnings))",
+   "replace": "    failed = False",
+   "why": "坏剧本的 errors 不再让命令失败：坏输入退 0，等于把非法当合法",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc135-platform-inferred",
+   "group": "beta",
+   "targets": [
+    "sc:135"
+   ],
+   "file": "skills/video-studio/scripts/platforms.py",
+   "find": "    return \"⚠️inferred\" if source == SOURCE_INFERRED else source",
+   "replace": "    return \"inferred\" if source == SOURCE_INFERRED else source",
+   "why": "inferred 不再带 ⚠️：声明与实测分离在 --list 里看不出来（推测被当官方规格）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc136-sublint-cps",
+   "group": "beta",
+   "targets": [
+    "sc:136"
+   ],
+   "file": "skills/video-studio/scripts/sublint.py",
+   "find": "MAX_CPS = 17.0",
+   "replace": "MAX_CPS = 170.0",
+   "why": "CPS 阅读上限放大 10 倍：16 字 0.9 秒的条目不再报 cps_too_high（观众读不完没人管）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc137-review-claim",
+   "group": "beta",
+   "targets": [
+    "sc:137"
+   ],
+   "file": "skills/video-studio/scripts/reviewscore.py",
+   "find": "    \"weighted_score\": \"REVIEW_SCORE_MISMATCH\",",
+   "replace": "    \"weighted_score\": \"REVIEW_SCORE_DIFF\",",
+   "why": "自填分与复算分不符的 mismatch 码变了：复核判据按 REVIEW_SCORE_MISMATCH 识别时失效",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc138-lockfile-acquire",
+   "group": "beta",
+   "targets": [
+    "sc:138"
+   ],
+   "file": "skills/video-studio/scripts/lockfile.py",
+   "find": "    token = uuid.uuid4().hex\n    payload = json.dumps(",
+   "replace": "    token = uuid.uuid4().hex\n    if os.path.exists(p):\n        return token\n    payload = json.dumps(",
+   "why": "活着的锁也能抢到：两窗口同跑会互相覆盖分块（跨进程锁失效）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc139-segments-dedupe",
+   "group": "beta",
+   "targets": [
+    "sc:139"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "        if n not in out:\n            out.append(n)",
+   "replace": "        if True:\n            out.append(n)",
+   "why": "段号去重被删：--segments 3,1,3 解析成 [3,1,3]，分块选择与拼接顺序失控",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc141-module-selftest-cache",
+   "group": "beta",
+   "targets": [
+    "sc:141"
+   ],
+   "file": "skills/video-studio/scripts/footagekit.py",
+   "find": "    blob = json.dumps({\"ns\": namespace, \"payload\": payload},\n                      ensure_ascii=False, sort_keys=True, default=str)",
+   "replace": "    blob = json.dumps({\"ns\": namespace, \"payload\": payload},\n                      ensure_ascii=False, sort_keys=False, default=str)",
+   "why": "cache_key 对字段顺序敏感：同内容不同 key 顺序得到不同键，跨进程缓存全废（footagekit --selftest 必红）",
+   "equivalent": false
+  }
+ ]
+}

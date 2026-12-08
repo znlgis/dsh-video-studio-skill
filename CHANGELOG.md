@@ -1,3 +1,80 @@
+## 3.9.3 — 门禁证伪矩阵：从"全绿"到"每条检查都能变红"
+
+> 来源：对 141/141 + 18/18 全绿基线做的一次质量复核。changelog 里 3.8.0 / 3.9.1 / 3.9.2
+> 连续三个版本都在修同一句话——"看着过了、其实没查"。全绿只证明判据没在被测输入上报错，
+> 证明不了判据**会失败**：v3.9.1 全绿时仍挖出 16 个真缺陷（含 G5 判据比文档宽 4 LU、
+> 评审两个核心维度整块缺席仍 passed）。所以这一版不加第 142 条断言，而是让每条现有检查
+> 当着你的面失败一次。
+
+### 新增：`tools/falsify.py` 门禁证伪矩阵
+
+- **目标从代码枚举，不认手写清单**：selfcheck 的 `CASES`（141）、`ci_check` 的 `checks`
+  （18）、账本判据 id（`lg.ok/fail/skip("G…")`，15）共 **174** 个目标，由 `--enumerate`
+  用 ast/正则从源码抽出来写进 `tools/mutants/targets.json`。
+- **每个目标 ≥1 个 mutant**，mutant 只准改生产代码（`selfcheck.py` / `ci_check.py` 在
+  `PROTECTED` 里，改了直接 DIRTY）；`find` 必须在目标文件里恰好出现 1 次。
+- **三重防自欺**：① 补丁后必须能编译，语法炸记 DIRTY 而不是 KILLED；② 目标用例必须
+  **自己**报 FAIL（按汇总行的 PASS/FAIL 数字判，不搜 "FAIL" 子串——汇总行本身就含 "FAIL 0"）；
+  ③ 每次另跑哨兵用例 `--case 1`，它必须仍然 PASS，否则说明你把 import 环境弄炸了，同样记 DIRTY。
+- **测试文件指纹**：补丁前后对 `selfcheck.py` / `ci_check.py` 做 sha256，变了即 DIRTY。
+- **benched 单列**：证明不了的写进 `tools/mutants/benched.json`（理由 + 证据位置），
+  报告里单列并打印数量——**benched != pass**；`--strict` 只对"说得出却没做到"的
+  幸存/MISMATCH/DIRTY/ERROR 报错（benched 已显式承认，不再重复计失败）。
+- **工具自己也要被证伪**：`--self-test` 五条负例（no-op 必须 SURVIVED、改测试必须 DIRTY、
+  语法炸必须 DIRTY、伪造 FAIL 行 + 汇总 FAIL 0 不算 killed、真 FAIL 行 + 汇总 FAIL 1 才算
+  killed），CI 里先跑自证再跑矩阵。
+- **对抗组默认不并入主矩阵**：`group=review` 的三条 mutant 用 `expect` 声明"预期就是
+  SURVIVED/DIRTY"，它们证明的是工具能识破伪造，不该参与"每条检查都能被杀死"的结算
+  （`--include-review` 才并入）。
+
+### `selfcheck.py` 加 `--case` 子集选择
+
+- `--case 3,30,t_gates`：编号全等 / 函数名 / 名字子串。纯数字只做**编号全等**——写前缀会让
+  `--case 1` 顺带跑 10~19 与 100~141，变异测试就会把"目标用例没跑"错记成"跳过/通过"。
+- 未知选择器 `exit 2`，`--case` 一条都没选中也 `exit 2`（按"没查"处理）。
+- 用途：注入 mutant 后只跑该红的那一条，整轮耗时从 40s 降到亚秒级，矩阵才可能在 CI 里跑。
+
+### 被矩阵逼出来的补口
+
+- **`gates.merge_status` 一直是"不可能失败"的绿**：它的口径（fail > skipped > pass）
+  只写在 docstring 里，把 SKIP 分支提到 FAIL 前面（旧 bug 原样复活）时 #30 照样 PASS。
+  #30 补外部契约断言：7 种非空组合的最坏档 + 未知状态 fail-closed，不绑实现细节。
+  实测：该 mutant 注入后 #30 立刻变红。
+
+### 基线（口径不变）
+
+- `selfcheck.py` **141 条**（新增断言并入 #30，条数不变）；`ci_check.py` **18 项**；
+  `ruff check .` 0 告警；Python 3.9 语法兼容；金帧基线未变。
+- CI 按 job 拆分矩阵：skill job 跑 `--group alpha,beta,gamma`（有 ffmpeg + 中文字体），
+  repo job 跑 `--group lead,gamma`（github runner 没有 ffmpeg，跑 ci_check 的 18 项）。
+  两边都带 `--env-skip --scope`：
+  - **ENV_SKIP**：基线探针在本机就 SKIP 的目标（缺 ffmpeg / npm / 字体）单列，
+    **不算被杀掉、也不算通过**——不装依赖的 job 不该声称"杀掉了这条判据"；
+  - **`--scope`**：UNCOVERED 只按本次选中 mutant 的责任范围结算，否则 repo job 会因
+    "没跑 selfcheck 的 125 条"永远红，那不是漏网而是另一个 job 在跑。
+  本地全量跑（不带 scope）语义仍是"174 个一个都不能少"。
+
+### 证伪矩阵实测（174 个目标 / 175 条 mutant）
+
+| 指标 | 数字 |
+|---|---|
+| 目标（selfcheck 141 + ci_check 18 + 账本 15） | **174** |
+| mutant 总数 | **175** |
+| KILLED | **172** |
+| SURVIVED（仅对抗组，按 expect 声明） | 2 |
+| DIRTY（仅对抗组，改测试本体被拒） | 1 |
+| 已证伪目标 | **168** |
+| benched（证不了，附理由 + 证据行号） | **6** |
+| UNCOVERED | **0** |
+| 全矩阵耗时（jobs=2） | ≈ 233 s |
+
+benched 六项各带理由：`sc:9` / `sc:47` / `sc:86`（用例纯内联复刻，不经过生产代码）、
+`ledger:G4` / `ledger:G6`（判据写成条件表达式，falsify 的 ledger 正则抓不到，且没有用例
+观测那条 verdict）、`ci:17`（实测删掉结构块里的一行后 t_surface_complete 仍 PASS——
+这是被判据自身的缺口，先记账）。
+
+分组结果：alpha 70/70、beta 67/67、gamma 13/13（ledger 13/15）、lead 18/18（ci 检查）。
+
 ## 3.9.2 — 渲染与会话复盘：逐字显现的两个排版错位 + 五处"门禁看不见"的补口
 
 > 来源：一次真实成片会话（7 分 54 秒，73 句）。用户的反馈只有一句——"某一帧最后两个字
