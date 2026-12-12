@@ -2,8 +2,8 @@
  * compat_report.mjs — 生成 docs/compatibility.md（`npm run compat:report`）。
  *
  * 契约（plugin-analysis/改造契约 §3–§4）：
- *   - 内容必须来自**真实执行**：跑 tools/plugin_entry_check.mjs 与 tools/ci_check.py，
- *     记录退出码与耗时，不手写"已验证"；
+ *   - 内容必须来自**真实执行**：跑 tools/plugin_entry_check.mjs、tools/host_contract_check.mjs
+ *     与 tools/ci_check.py，记录退出码与耗时，不手写"已验证"；
  *   - 缺 DSH 运行时/缺 node/python 导致跑不了时，必须写 `not-run` 与原因，**不得伪造 pass**；
  *   - package.json 的 dsh.compatibility.verified[].evidence 必须是真实存在的脚本路径。
  *
@@ -26,6 +26,8 @@ import { diagnose } from "../index.js";
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 /** 报告输出路径。 */
 const OUT = join(ROOT, "docs", "compatibility.md");
+/** 未执行的退出码（与 tools/host_contract_check.mjs 同口径：3 = 没条件真跑）。 */
+const EXIT_NOT_RUN = 3;
 
 /**
  * 跑一条命令并记录退出码 / 耗时 / 输出尾行。
@@ -53,6 +55,12 @@ function runCheck(command, args, timeoutMs) {
   if (result.error) {
     const notRun = result.error.code === "ENOENT";
     return { ok: false, notRun, reason: notRun ? "找不到 " + command + "（这台机器没装）" : "执行失败：" + result.error.message, exitCode: null, seconds, tail };
+  }
+  // 退出码 3 = 「这台机器没条件真跑」（tools/host_contract_check.mjs 的口径：没设
+  // DSH_INSTALL_DIR / 读不到宿主的模块）。它必须记成 not-run 而不是 fail，也不能是 pass——
+  // "没查"和"查了没事"混在一起，这份报告就不再是证据了。
+  if (result.status === EXIT_NOT_RUN) {
+    return { ok: false, notRun: true, reason: "这台机器没有可用的 DSH 运行时（" + tail + "）", exitCode: EXIT_NOT_RUN, seconds, tail };
   }
   return { ok: result.status === 0, notRun: false, reason: result.status === 0 ? "" : "退出码 " + result.status, exitCode: result.status, seconds, tail };
 }
@@ -192,6 +200,7 @@ function render(data) {
   lines.push("```bash");
   lines.push("npm run compat:report                # 重新生成本文件（覆盖）");
   lines.push("node tools/plugin_entry_check.mjs    # 只跑入口/配置面/诊断冒烟");
+  lines.push("node tools/host_contract_check.mjs   # 真实宿主：兼容判据 + 真 SkillRegistry 上的 list/get");
   // 项数从本轮真实输出里取（解析不到就不写数字）：写死 18 会在检查表增长时变谎话。
   lines.push("python tools/ci_check.py -v          # "
     + (data.ciTotal === null || data.ciTotal === undefined
@@ -213,6 +222,12 @@ async function main() {
 
   const entry = runCheck(process.execPath, [join(ROOT, "tools", "plugin_entry_check.mjs")], 180000);
   checks.push({ name: "插件入口 / 配置面 / 诊断冒烟", command: "node tools/plugin_entry_check.mjs", ...entry });
+
+  // 真实宿主契约：用**正在运行的** DSH 自己的兼容性判定（dsh-app-boot 的
+  // evaluatePluginCompatibility）与真 SkillRegistry 验候选/定义契约。没装 DSH 的机器上
+  // 这里会是 not-run（退出码 3），报告里单列——绝不折算成 pass。
+  const host = runCheck(process.execPath, [join(ROOT, "tools", "host_contract_check.mjs")], 180000);
+  checks.push({ name: "真实宿主契约（兼容判据 + SkillRegistry）", command: "node tools/host_contract_check.mjs", ...host });
 
   const python = resolvePython([
     process.env.PYTHON,
@@ -283,7 +298,3 @@ main().then((code) => {
   console.error("FAIL 兼容性报告：" + (error && error.message ? error.message : String(error)));
   process.exitCode = 1;
 });
-
-
-
-

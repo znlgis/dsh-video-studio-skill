@@ -1,6 +1,6 @@
 {
   "name": "@dsh-gis/dsh-video-studio-skill",
-  "version": "3.9.3",
+  "version": "3.10.0",
   "description": "Video Studio skill plugin for DeepSeek Harness: proposal-first, zero-template code-generated Chinese videos — run the skill's scripts in place (no copying) and keep only a film.json in your project; each brief is sampled into several distinct design candidates (no built-in style packs) and frozen into a design DSL after user confirmation; visual.subtitle / visual.layout_cycle make caption style and per-chapter layout adjustable; a cross-film design ledger keeps delivered videos from repeating; measured TTS timeline, deterministic PIL/browser rendering, programmatic SFX and score, cue-driven sound sync, sample-level mixing, ffmpeg encoding, batch production and multi-layer QA gates (preflight, full-film VMAF/SSIM, ASR readback).",
   "type": "module",
   "main": "index.js",
@@ -18,6 +18,12 @@
     "compatibility": {
       "verified": [
         {
+          "version": "0.3.0-rc.1",
+          "date": "2026-12-12",
+          "result": "pass",
+          "evidence": "tools/host_contract_check.mjs"
+        },
+        {
           "version": "0.2.2-rc.5",
           "date": "2026-11-24",
           "result": "pass",
@@ -30,8 +36,12 @@
           "reason": "engines.dsh 声明范围内的旧版本，未逐一实测；0.1.x 走 filesystem provider 回退路径"
         },
         {
-          "range": ">=0.2.2-rc.5 <0.3.0-0",
-          "reason": "engines.dsh 声明范围内的更新版本，未逐一实测；升级前先跑 node tools/plugin_entry_check.mjs"
+          "range": ">0.2.2-rc.5 <0.3.0-rc.1",
+          "reason": "engines.dsh 声明范围内、未逐一实测的 0.2.x 版本；升级前先跑 node tools/plugin_entry_check.mjs"
+        },
+        {
+          "range": ">0.3.0-rc.1 <0.4.0-0",
+          "reason": "engines.dsh 声明范围内、未逐一实测的 0.3.x 版本；升级前先跑 node tools/host_contract_check.mjs（有宿主时）"
         }
       ]
     }
@@ -39,6 +49,7 @@
   "icon": "./icon.svg",
   "scripts": {
     "diagnose": "node tools/diagnose.mjs",
+    "host:contract": "node tools/host_contract_check.mjs",
     "compat:report": "node tools/compat_report.mjs"
   },
   "files": [
@@ -70,7 +81,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.1.0-rc.6 <0.3.0-0"
+    "dsh": ">=0.1.0-rc.6 <0.4.0-0"
   },
   "homepage": "https://github.com/znlgis/dsh-video-studio-skill#readme",
   "bugs": {
@@ -101,13 +112,13 @@
     "url": "git+https://github.com/znlgis/dsh-video-studio-skill.git"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-skill-filesystem": ">=0.1.0-rc.6 <0.3.0-0"
+    "@deepseek-ai/dsh-skill-filesystem": ">=0.1.0-rc.6 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-skill-filesystem": {
       "optional": true
     }
   },
-  "_compatibilityNote": "engines.dsh = DSH 插件兼容性判据（含预发布版）；dsh.compatibility = 证据侧（实测版本 + 真实存在的校验脚本），两者不合并。peerDependencies 中的 dsh-skill-filesystem 只服务 0.1.x 回退路径，0.2.x 走自带 provider、不 import 任何 @deepseek-ai/* 包。跑 npm run compat:report 生成 docs/compatibility.md；详见 README「兼容性」。",
+  "_compatibilityNote": "engines.dsh = DSH 插件兼容性判据（含预发布版）；dsh.compatibility = 证据侧（实测版本 + 真实存在的校验脚本），两者不合并。两个 evidence 分工不同：plugin_entry_check.mjs 用最小 ctx 桩验入口与配置面（任何机器可跑），host_contract_check.mjs 用正在运行的 DSH 自己的 evaluatePluginCompatibility 与真实 SkillRegistry 验兼容判据与候选/定义契约（没装 DSH 时记未执行，不算通过）。peerDependencies 中的 dsh-skill-filesystem 只服务 0.1.x 回退路径，主路径走自带 provider、不 import 任何 @deepseek-ai/* 包。跑 npm run compat:report 生成 docs/compatibility.md；详见 README「兼容性」。",
   "license": "MIT"
 }

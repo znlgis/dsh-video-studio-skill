@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.9.3-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.10.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -320,9 +320,10 @@ tools/footage_selftest.py    素材线自检（自己造带烧录字幕/水印�
 tools/matchstyle_selftest.py hybrid 风格对齐自检（素材画像 -> 图文段配色，含左右黑带回归）
 tools/scenes_hybrid_selftest.py 包装内置渲染器的真回归（留原件 / 返回副本 / 缓存键三坑）
 tools/plugin_entry_check.mjs 插件入口冒烟（apply() 必须真的注册 provider / 配置面真的注入 / 非法配置真的报错，防 DSH 换接口后静默降级）
+tools/host_contract_check.mjs 真实宿主契约（用正在运行的 DSH 自己的兼容性判定 + 真 SkillRegistry 验 list/get；没装 DSH 记未执行，不算通过）
 tools/diagnose.mjs           一行诊断入口（npm run diagnose：技能数 / 可见数 / 降级原因 / 悬空引用 / 目录 token 估算，healthy=false 退 1）
 tools/diagnose_selftest.mjs  诊断入口的坏包回归（好包全绿 / 删除 references 报 danglingRefs / frontmatter 非法与 name 不一致报 degraded / 缺失与 IO 降级）
-tools/compat_report.mjs      兼容性报告生成器（npm run compat:report -> docs/compatibility.md；真跑入口冒烟 + 仓库体检，跑不了写 not-run）
+tools/compat_report.mjs      兼容性报告生成器（npm run compat:report -> docs/compatibility.md；真跑入口冒烟 + 真实宿主契约 + 仓库体检，跑不了写 not-run）
 docs/compatibility.md        兼容性证据报告（生成物：DSH 版本 + 证据脚本 + 本轮真实执行结果）
 docs/OPEN-SOURCE-BENCHMARK.md 开源对标：20 个同类项目的优劣分析、8 项已落地增强的出处与未做清单（v3.9.0 的依据）
 .github/workflows/ci.yml     CI：repo 体检（ubuntu+windows）+ 技能自检（ubuntu，含 VMAF/素材线/hybrid/web）+ py39 + Windows advisory
@@ -382,15 +383,26 @@ ffmpeg 路径可用环境变量 `FILMKIT_FFMPEG` 覆盖，字体候选在 `filmk
 
 ## 兼容性
 
-**判据是 `package.json` 的 `engines.dsh`：`>=0.1.0-rc.6 <0.3.0-0`（含预发布版）。**
-DSH 0.2.x 的加载器读 `engines.dsh` 判插件能否跑；写这个字段时**只按它判**、忽略 `peerDependencies`，
-所以 0.2.2-rc.5 这类预发布版也在范围内（DSH 内部用 `semver.satisfies(..., {includePrerelease:true})`）。
+**判据是 `package.json` 的 `engines.dsh`：`>=0.1.0-rc.6 <0.4.0-0`（含预发布版）。**
+DSH 的加载器读 `engines.dsh` 判插件能否跑；写这个字段时**只按它判**、忽略 `peerDependencies`，
+所以 0.3.0-rc.1 这类预发布版也在范围内（DSH 内部用 `semver.satisfies(..., {includePrerelease:true})`）。
 
-**已实测**：DSH Desktop **0.2.2-rc.5**（nightly 通道）上技能正常挂载——本会话里 `skill` 工具能列出
-`video-studio` 就是证据；`node tools/plugin_entry_check.mjs` 断言 `apply()` 注册了 1 个 provider、
-`list()` 返回 `rank=600 / source=bundled / resourceBase=技能目录` 的候选、`get()` 能读出 SKILL.md。
-**上界为什么钉在 0.3.0**：0.3 若改 `SkillProvider` 契约（`list/get` 签名或候选字段），插件会静默降级；
-升级 DSH 大版本前先跑一次 `plugin_entry_check.mjs`，它绿了再改 `engines.dsh` 上界。
+**已实测**：
+
+- DSH Desktop **0.3.0-rc.1** —— `node tools/host_contract_check.mjs` 跑在**宿主自己的判据**上：
+  `dsh-app-boot` 的 `evaluatePluginCompatibility()` 判本包兼容；再把本插件挂到**真的** `ctx.skills`
+  注册表上（真 `cordis.Context` + 真 `SkillRegistry`），`list()` 列出 `video-studio`
+  （`provider=video-studio / source=bundled / resourceBase=技能目录`），`get()` 读出的正文与磁盘
+  `SKILL.md` 逐字节一致。宿主版本由 `getDshRuntimeVersion()` 取，与 `@deepseek-ai/dsh` 的
+  `package.json` 对不上时当场报错（不猜"哪份在跑"）。
+- DSH Desktop **0.2.2-rc.5** —— `node tools/plugin_entry_check.mjs`（最小 ctx 桩）断言 `apply()`
+  注册 1 个 provider、`list()`/`get()` 形状与配置面注入都正确。
+
+**上界为什么是 0.4.0**：0.3.0 没有改 `SkillProvider` 契约（`registerProvider(create)` 的形参、
+候选的 `name/description/invocation/source/provider/rank/locator/path/resourceBase`、`list()` 的
+`{candidates, complete}`、`get()` 的返回形状都没变），上面那条实测就是按它验的；0.4 若再改，
+`engines.dsh` 上界必须重新验一遍——升级 DSH 大版本前先跑 `host_contract_check.mjs`（装了 DSH）
+与 `plugin_entry_check.mjs`（没装也能跑），绿了再改上界。
 
 **机器可读的证据侧**在 `package.json` 的 `dsh.compatibility`：`verified[]` 里的每个版本都指向一个
 **真实存在的校验脚本**（`evidence`），`assumed[]` 写明未逐一实测的范围与原因。它与 `engines.dsh` 分工不同、
@@ -398,7 +410,7 @@ DSH 0.2.x 的加载器读 `engines.dsh` 判插件能否跑；写这个字段时*
 重新生成证据报告：
 
 ```bash
-npm run compat:report     # -> docs/compatibility.md（真跑 plugin_entry_check + ci_check，跑不了写 not-run）
+npm run compat:report     # -> docs/compatibility.md（真跑 plugin_entry_check + host_contract_check + ci_check，跑不了写 not-run）
 ```
 
 **装好之后技能为什么没出现？** 跑一行诊断，不用翻日志：
@@ -420,7 +432,7 @@ npm run diagnose -- --human         # 人读版
 
 | DSH | 技能注册接口 | 本插件怎么走 |
 |---|---|---|
-| 0.2.x | `ctx.skills.registerProvider(create)` | **主路径**：插件自带 provider（只读 SKILL.md 的 frontmatter，`rank=600`，`resourceBase`=技能目录），**不 import 任何 `@deepseek-ai/*` 包**，所以装到哪种 DSH 里都能自己跑起来 |
+| 0.2.x / 0.3.x | `ctx.skills.registerProvider(create)` | **主路径**：插件自带 provider（只读 SKILL.md 的 frontmatter，`rank=600`，`resourceBase`=技能目录），**不 import 任何 `@deepseek-ai/*` 包**，所以装到哪种 DSH 里都能自己跑起来 |
 | 0.1.x | `@deepseek-ai/dsh-skill-filesystem` 的 `apply(ctx, config)` | 回退路径：仅当 `ctx.skills.registerProvider` 不存在时才用；此时那个包仍是可选 peer（`optional`），缺了只打日志降级 |
 
 > 为什么不再只用 peer：v2.1.1 及更早只走 0.1.x 那条路，在 DSH **0.2.2-rc.5** 上实测——插件目录解析不到
@@ -458,14 +470,18 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 python tools/footage_selftest.py      # 素材线：自己造带烧录字幕/水印的片子，跑 F1–F9 全链路
 python tools/matchstyle_selftest.py   # hybrid：素材画像 -> 图文段配色，含"左右黑带"回归
 node tools/plugin_entry_check.mjs   # 插件入口：apply 必须真的注册 provider（0.2.x 契约）
+node tools/host_contract_check.mjs # 真实宿主：宿主自己的兼容性判据 + 真 SkillRegistry 上的 list/get（没装 DSH 退 3，未执行）
 node tools/diagnose_selftest.mjs    # 诊断入口：好包全绿 + 五类坏包必须报出来（不写工作树）
 node tools/diagnose.mjs             # 一行诊断：真包必须 healthy=true
 python tools/ci_dirty_stat.py       # 推送前必跑：抓同长度改动被 stat 缓存漏提交（本地绿/远程红的元凶）
-npm run compat:report               # 兼容性报告：真跑入口冒烟 + 仓库体检，生成 docs/compatibility.md
+npm run compat:report               # 兼容性报告：真跑入口冒烟 + 真实宿主契约 + 仓库体检，生成 docs/compatibility.md
 ```
 
-`plugin_entry_check.mjs` 是**DSH 兼容性的哨兵**：DSH 换技能注册接口时，插件会静默降级成"一行空插件"，
-语法检查、selfcheck 全绿，只有真的把 `apply()` 跑一遍才发现技能没挂上。
+`plugin_entry_check.mjs` 与 `host_contract_check.mjs` 是**DSH 兼容性的两半哨兵**：
+前者用最小 ctx 桩证明入口跑得通（任何装了 node 的机器可跑），后者用**正在运行的 DSH 自己的**
+兼容性判据与 `SkillRegistry` 证明宿主的校验器接受这些返回值（没装 DSH 时记"未执行"，不算通过）。
+DSH 换技能注册接口或改候选/定义契约时，插件会静默降级成"一行空插件"，语法检查、selfcheck 全绿，
+只有这两条真的跑一遍才发现技能没挂上。
 
 **3.9.0 新增能力的模块自测**（都不联网，`ci.yml` 的 skill job 各有一条独立 step）：
 

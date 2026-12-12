@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.9.3-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-3.10.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -182,13 +182,21 @@ On Windows, `FILMKIT_FFMPEG` overrides the ffmpeg path; font candidates live in
 
 ## Compatibility
 
-The criterion is `engines.dsh` in `package.json`: `>=0.1.0-rc.6 <0.3.0-0` (prereleases included).
-The DSH 0.2.x loader reads `engines.dsh` and ignores `peerDependencies`.
+The criterion is `engines.dsh` in `package.json`: `>=0.1.0-rc.6 <0.4.0-0` (prereleases included).
+The DSH loader reads `engines.dsh` and ignores `peerDependencies`.
 
-Verified on DSH Desktop **0.2.2-rc.5**: `node tools/plugin_entry_check.mjs` asserts that `apply()`
-registers one provider and `list()` returns a candidate with `rank=600 / source=bundled`.
-The upper bound is pinned at 0.3.0 because a changed `SkillProvider` contract would make the plugin
-degrade silently — run `plugin_entry_check.mjs` before bumping it.
+Verified on DSH Desktop **0.3.0-rc.1**: `node tools/host_contract_check.mjs` asks the running
+installation itself — `dsh-app-boot`'s `evaluatePluginCompatibility()` accepts this package, and on a
+real `ctx.skills` registry (real `cordis.Context` + real `SkillRegistry`) `list()` returns
+`video-studio` and `get()` returns a body byte-identical to the on-disk `SKILL.md`. It exits 3 when no
+DSH runtime is installed, which is recorded as not-run, never as a pass.
+
+Also verified on DSH Desktop **0.2.2-rc.5** with `node tools/plugin_entry_check.mjs` (minimal ctx stub:
+one provider registered, `list()`/`get()` shapes correct).
+
+The upper bound is 0.4.0 because 0.3.0 kept the `SkillProvider` contract (registration signature,
+candidate fields, `list()` observation shape, `get()` return shape). Bump it only after
+`host_contract_check.mjs` is green on the new host.
 
 If the skill does not show up after installing, run one diagnostic instead of reading logs:
 
@@ -212,4 +220,3 @@ fonts, actually exercises the encoders, and checks whether the skill can still p
 See [CHANGELOG.md](CHANGELOG.md). MIT — the algorithm ideas behind four modules (sfxkit / scorekit /
 webengine / qa_frames) are adapted from [ai-history-film](https://github.com/Re-Summer75/ai-history-film)
 (MIT) without copying files or pulling in its dependencies; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-

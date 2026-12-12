@@ -1,3 +1,77 @@
+## 3.10.0 — 适配 DSH 0.3.0：兼容判据改在真实宿主上验
+
+> 来源：本机 DSH Desktop 升级到 **0.3.0-rc.1** 后，插件被整行禁用，界面上只显示
+> "已安装但未启用"。`list_bundles` 给的是 `incompatible-version`：
+> `engines.dsh` 写的是 `>=0.1.0-rc.6 <0.3.0-0`，而 0.3.0-rc.1 在范围外。
+> 关键判断是：这到底是**声明过期**还是**接口真变了**——两者的处置完全不同。
+
+### 结论：0.3.0 没改 `SkillProvider` 契约，所以是声明过期
+
+- 逐条比对了 0.3.0-rc.1 的 `dsh-skill` 源码与升级指南里与技能相关的条目：
+  `ctx.skills.registerProvider(create)` 的形参（`{ signal, invalidate }`）没变；候选字段
+  （`name/description/invocation/source/provider/rank/locator/path/resourceBase`）没变，
+  `invocation` 仍是 `{ modelInvocable, userInvocable }` 布尔对象；`list()` 仍接受
+  `{ candidates, complete }`；`get()` 仍返回 `SkillDefinition | undefined`；`BUNDLED_SKILL_RANK`
+  仍是 600。插件主路径不 import 任何 `@deepseek-ai/*` 包，所以版本升级也带不进新的依赖面。
+- 因此 `index.js` **一行没改**（只把头部注释里的 "0.2.x" 补成 "0.2.x / 0.3.x"），
+  改的是声明与证据：`engines.dsh` → `>=0.1.0-rc.6 <0.4.0-0`。
+- 上界没有直接开到 `0.5.0`：0.3.0 是实测过的，0.4 的契约没人验过，留着这条线才有意义
+  （下次大版本升级会像这次一样先被拒，再按实测结果放宽）。
+
+### 新增：`tools/host_contract_check.mjs`（兼容判据不再只靠桩）
+
+> 上一版把 `plugin_entry_check.mjs` 当兼容性哨兵，但它用的是**自造的 ctx 桩**——
+> 只证明"入口跑得通"，证明不了"宿主的校验器收得下这些返回值"。这次被拒的正是后者。
+
+- **判据只有一份，就是宿主里那份**：从 `DSH_INSTALL_DIR` 指向的**正在运行的**安装里 import
+  真实的 `dsh-app-boot` / `dsh-skill` / `cordis`，先调宿主的 `evaluatePluginCompatibility()`
+  判本包 `package.json`，再 `new cordis.Context()` + 挂真 `SkillRegistry` + 调本包 `apply()`，
+  走真注册表的 `list()`/`get()`，断言 `video-studio` 能被列出、正文与磁盘 `SKILL.md` 逐字节一致。
+  脚本里没有第二份 semver 判定、也没有第二份候选校验——复刻判据等于承认判据不可信。
+- **asar 自动换运行时**：DSH 装在 `app.asar` 里时普通 node 连 `package.json` 都读不到，
+  脚本检测到路径含 `.asar` 就用 `DSH_NODE_EXECUTABLE` + `ELECTRON_RUN_AS_NODE=1` 重跑自己
+  （带 `DSH_HOST_CONTRACT_REEXEC` 标记防递归），用户不需要手工拼这串环境变量。
+- **三档退出码**：`0` 真跑且通过 / `1` 真跑但契约不成立 / `3` 没条件真跑（没设
+  `DSH_INSTALL_DIR`、拿不到宿主模块）。`compat_report.mjs` 认这个口径：退出码 3 记 `not-run`，
+  **不折算成 pass**。
+- 同时进 `dsh.compatibility.verified`（`0.3.0-rc.1`，evidence 指向本脚本），`assumed` 按
+  实测点重新切段；新增 `npm run host:contract`。
+
+### 修：`ci_check` 第 17 项一直是空转的（新增工具时被抓个正着）
+
+- 加完 `tools/host_contract_check.mjs` 后，README 的「文件结构」块里没有它，第 17 项
+  （包面清单完整）**照旧 PASS**。根因是 `groups` 里存的是 `glob()` 生成器：
+  `empty_groups = [... if not list(files)]` 先把它耗尽，随后 `for files, pat in groups`
+  遍历到的四个生成器全是空的——脚本、工具、契约三组的登记检查一条都没跑过。
+- 修法：建表时就 `sorted(...)` 落成 list，`empty_groups` 与计数都从同一份数据取。
+  修完之后本项立刻红了（"README 文件结构块漏列 1 项：tools/host_contract_check.mjs"），
+  补上 README 条目才转绿——这才是它应有的行为。
+- 判据一修好，`tools/mutants/benched.json` 里给 `ci:17` 的那条"证明不了"就该退休：补上
+  mutant `m-ci17-surface-missing-tool`（把 README 结构块里的 `tools/golden_frames.py` 改成不存在的
+  名字），`falsify --run --only m-ci17-surface-missing-tool --scope` 实测 **KILLED**。
+  benched 从 6 条降到 5 条——"证明不了"的清单变短，才算真修好。
+
+### 验收（0.3.0-rc.1 的真实运行时上）
+
+| 项 | 结果 |
+|---|---|
+| `node tools/host_contract_check.mjs` | PASS：宿主判本包兼容；真 `SkillRegistry` 上 `list()` 1 个技能、`get()` 8619 字与磁盘一致 |
+| 同一个脚本在 `engines.dsh` 未放宽时 | FAIL（正是被拒的那条：`requirements: {engines.dsh: ">=0.1.0-rc.6 <0.3.0-0"}`），证明它不是"永远绿" |
+| 同一个脚本在无 `DSH_INSTALL_DIR` 时 | 退出码 3 + "未执行，不等于通过"，`compat_report` 记 not-run |
+| `node tools/plugin_entry_check.mjs` | PASS（入口 / 配置面 / 诊断 / 契约回归全过，行为与 3.9.3 一致） |
+| `python tools/ci_check.py` | PASS 18 / FAIL 0 / SKIP 0（第 17 项修好后重跑） |
+| `npm run compat:report` | 三行执行记录：入口 pass / 真实宿主 pass / 仓库体检 pass |
+| selfcheck | **141 条不变**（本版不碰产线代码，只动插件声明与仓库工具） |
+
+### 没做的事（写清楚，免得下次又猜）
+
+- **没改 `engines.node`**：DSH 0.3.0 自身要求 Node `^24.22.3 || >=26.13.1`，而本插件的
+  `engines.node: ">=20"` 描述的是"插件自己的 mjs 要能跑"。跟着宿主抬到 24 会让
+  Node 20/22 上的 `npm i` 直接报错，而插件那部分代码根本不依赖 24。README「环境前提」已写明
+  真正的约束来自宿主。
+- **没把 0.2.3 ~ 0.3.0 的每个预发布版都装一遍**：`assumed` 里按实测点切了段，
+  没有实跑过的范围就写"未逐一实测"，不假装验过。
+
 ## 3.9.3 — 门禁证伪矩阵：从"全绿"到"每条检查都能变红"
 
 > 来源：对 141/141 + 18/18 全绿基线做的一次质量复核。changelog 里 3.8.0 / 3.9.1 / 3.9.2

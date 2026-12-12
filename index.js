@@ -9,8 +9,9 @@
  *
  * ## 为什么自带 provider，而不是复用 @deepseek-ai/dsh-skill-filesystem
  *
- * DSH 0.2.x 的技能注册接口是 ctx.skills.registerProvider(create)：create 收到
- * { signal, invalidate }，同步返回一个 { name, list, get } 形式的 provider。
+ * DSH 0.2.x / 0.3.x 的技能注册接口是 ctx.skills.registerProvider(create)：create 收到
+ * { signal, invalidate }，同步返回一个 { name, list, get } 形式的 provider。0.3.0 没改这个
+ * 契约（实测见 tools/host_contract_check.mjs），所以同一个 provider 在两代宿主上都直接可用。
  * 老版本（0.1.x）才提供 dsh-skill-filesystem 的 apply(ctx, config) 形态。
  *
  * 以前这里只走老形态，而且是拿一个可选 peer 去调它。在 DSH 0.2.2-rc.5 上实测：
@@ -19,7 +20,7 @@
  * registerProvider 调用次数 0、技能一个都没挂上，而插件行看上去完全正常。
  *
  * 所以现在：
- *   1) 有 ctx.skills.registerProvider 就注册自带 provider（0.2.x，主路径）；
+ *   1) 有 ctx.skills.registerProvider 就注册自带 provider（0.2.x / 0.3.x，主路径）；
  *   2) 没有才回退到老的 filesystem provider（0.1.x，兼容路径）。
  * 主路径不 import 任何 @deepseek-ai/* 运行时包，装到哪种 DSH 都能自己跑起来。
  *
@@ -134,7 +135,7 @@ export function apply(ctx, config) {
     }
     return;
   }
-  // 0.1.x 形态：没有 registerProvider 时才走老的 filesystem provider。
+ // 0.1.x 形态：没有 registerProvider 时才走老的 filesystem provider。
   // apply 必须同步返回，所以异步工作挂到浮空 Promise 上，并保证 reject 不会变成
   // unhandledRejection（Node >=15 默认让进程退出，"挂不上技能只是降级"就变成崩进程）。
   if (normalized !== undefined) {
@@ -707,7 +708,7 @@ function parseInvocation(data) {
 /**
  * 0.1.x 兼容路径：交给老的 filesystem provider 挂 bundled 根。
  *
- * 只有 ctx.skills.registerProvider 不存在时才走到这里；0.2.x 永不执行。
+ * 只有 ctx.skills.registerProvider 不存在时才走到这里；0.2.x / 0.3.x 永不执行。
  *
  * @param ctx - Cordis 上下文。
  */

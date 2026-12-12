@@ -112,4 +112,5 @@
 仓库工具（在 `<REPO>/tools/`）：`estimate.py` 开渲前预演、`golden_frames.py` 金帧像素回归、
 `silhouette_qa.py` 剪影可区分（S13，离线检查，不进账本）、`ci_check.py` 仓库级体检、`audio_similarity.py` 音频相似度、
 `selftest_noscipy.py` 无 scipy 兜底路径、`plugin_entry_check.mjs` 插件入口冒烟（技能要不要真的挂上）、
+`host_contract_check.mjs` 真实宿主契约（用正在运行的 DSH 自己的兼容性判据与 SkillRegistry）、
 `matchstyle_selftest.py` hybrid 风格对齐自检、`footage_selftest.py` 素材线自检。
