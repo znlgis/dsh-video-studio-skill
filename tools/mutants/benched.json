@@ -21,11 +21,6 @@
    "evidence": "skills/video-studio/scripts/render.py:2382-2389；skills/video-studio/scripts/filmkit.py:3202"
   },
   {
-   "target": "ci:17",
-   "reason": "README 文件结构块漏列检查：在本夹具上移除块内唯一一行 tools/falsify.py 后 t_surface_complete 仍 PASS（已用 scratch 副本直接调用该函数复现），说明该检查对“工具行缺失”不敏感——这与它 docstring 宣称的“每个受管文件名字必须出现”不一致。属被测判据自身缺口，不是 mutant 写错；先记为矩阵盲区，等判据修好再补证伪。",
-   "evidence": "tools/ci_check.py:1068-1129；复现：删除 README 围栏块内 tools/falsify.py 行后 t_surface_complete() 仍返回 PASS"
-  },
-  {
    "target": "sc:86",
    "reason": "t_cut_frame_alignment 在用例内部用局部循环复刻了 cut_shots 的帧分配算法（shots/cum 都是本函数自造），全程不 import 也不调用任何生产渲染函数；只改生产代码的 mutant 不可能让它变红，改 selfcheck.py 又违反契约。",
    "evidence": "skills/video-studio/scripts/selfcheck.py:3466-3486"

@@ -270,6 +270,21 @@
     "kind": "ci",
     "value": "16"
    }
+  },
+  {
+   "id": "m-ci17-surface-missing-tool",
+   "group": "lead",
+   "targets": [
+    "ci:17"
+   ],
+   "file": "README.md",
+   "find": "tools/golden_frames.py",
+   "replace": "tools/golden_frames_renamed.py",
+   "why": "README 文件结构块里的工具名改错：包面清单必须当场变红（这一条曾因生成器被耗尽而整项空转，被 benched）",
+   "probe": {
+    "kind": "ci",
+    "value": "17"
+   }
   }
  ]
 }

@@ -1090,20 +1090,25 @@ def t_surface_complete():
     assert "scripts/" in block, "README 的代码块里找不到文件结构块（scripts/ 一处都没有）"
     bad = []
     groups = [
-        (SCRIPTS.glob("*.py"), "scripts/%s"),
-        ((ROOT / "tools").glob("*.py"), "tools/%s"),
-        ((ROOT / "tools").glob("*.mjs"), "tools/%s"),
-        ((ROOT / "schemas").glob("*.json"), "schemas/%s"),
+        # 必须**先落成 list**：glob 返回的是生成器，下面 empty_groups 里一次 list(files)
+        # 就把它耗尽，随后 `for files, pat in groups` 遍历到的是四个空生成器——本项会打印
+        # "文件结构块覆盖 59 个脚本 / 23 个工具…"却一个文件都没核（实测：新增
+        # tools/host_contract_check.mjs 后 README 结构块里没有它，本项照旧 PASS）。
+        # 这是本仓库最怕的"看着在查、其实没查"，四个目录的登记检查全靠它。
+        (sorted(SCRIPTS.glob("*.py")), "scripts/%s"),
+        (sorted((ROOT / "tools").glob("*.py")), "tools/%s"),
+        (sorted((ROOT / "tools").glob("*.mjs")), "tools/%s"),
+        (sorted((ROOT / "schemas").glob("*.json")), "schemas/%s"),
     ]
     # 同型的"扫不到就过"：四个 glob 各自为空时，for 一次都不进，bad 恒为空，本项会打印
     # "覆盖 0 个脚本 / 0 个工具 / 0 份契约"却 PASS——目录被改名或整目录被删时，
     # 这项门禁就静默失效了。每组至少 1 个文件，否则直接 FAIL（空扫描不算通过）。
-    empty_groups = [pat.split("/")[0] + "/" for files, pat in groups if not list(files)]
+    empty_groups = [pat.split("/")[0] + "/" for files, pat in groups if not files]
     assert not empty_groups, (
         "README 文件结构检查在 %s 下没扫到任何文件：受管目录缺失/被改名时本项等于没查"
         % "、".join(empty_groups))
     for files, pat in groups:
-        for f in sorted(files):
+        for f in files:
             if (pat % f.name) not in block:
                 bad.append(pat % f.name)
     # references 在结构块里是「一行连排」写法（proposal · scene-grammar · …），
@@ -1125,8 +1130,8 @@ def t_surface_complete():
     assert not bad, ("README 文件结构块漏列 %d 项：%s"
                      % (len(bad), "、".join(bad[:10])))
     return "文件结构块覆盖 %d 个脚本 / %d 个工具 / %d 份契约 / %d 篇参考文档" % (
-        len(list(SCRIPTS.glob("*.py"))), len(list((ROOT / "tools").glob("*"))),
-        len(list((ROOT / "schemas").glob("*.json"))), covered_refs)
+        len(groups[0][0]), len(groups[1][0]) + len(groups[2][0]),
+        len(groups[3][0]), covered_refs)
 
 
 _ORDINAL_RE = re.compile(r"第\s*\d+(?:\s*[、,，/]\s*\d+)*(?:\s*[–\-~至]\s*\d+)?\s*(?:条|项)")
