@@ -8,9 +8,9 @@
     "ci:3"
    ],
    "file": "README.md",
-   "find": "badge/version-3.9.3-blue",
-   "replace": "badge/version-3.9.2-blue",
-   "why": "README 徽章版本与 package.json 漂移",
+   "find": "shields.io/badge/version-",
+   "replace": "shields.io/badge/ver-",
+   "why": "README 的 version 徽章整段消失（ci_check 第 3 项 assert badges 必须报错）。锚点不动版本号：写死 3.x.y 的 find 会在每次发版后出现 0 次，记 ERROR 而不是 KILLED，等于自废一条证伪",
    "probe": {
     "kind": "ci",
     "value": "3"
