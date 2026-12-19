@@ -2,6 +2,20 @@
 
 > 仍只使用 DSH 已配置的模型通道；不新增直调模型 API 适配器，不锁定模型。渲染、混音、门禁底座不更换。
 
+### 全面复审补丁（2026-12-19，见 docs/REVIEW-2026-12-19.md）
+
+- **Windows 子进程文本解码**：11 处 `subprocess(..., text=True)` 补 `encoding="utf-8", errors="replace"`；原实现在 GBK locale 下遇到非 GBK 字节会让 reader 线程抛 `UnicodeDecodeError`、`p.stdout=None` 而 returncode 仍是 0。`ci_check` 第 5 项加 AST 守卫，`selfcheck` #141 加真实非 UTF-8 字节探针。
+- **受控修改沙盒 TOCTOU**：`changekit.run` 将 `runId/revision/candidateSha256/designSha256/filmSha256` 写入 `META.tested`；`patch` 清除旧 tested；`apply` 逐项核对，篡改 candidate 或测试后改设计/剧本一律拒绝；写回与备份改临时文件 + `os.replace`。`changekit_selftest` 3→5 项。
+- **静默复用与转义**：`compose.st_silent` 改为 `silent.json` 指纹 sidecar（每段 resolved 路径、fps、帧数、size/mtime），换素材/改 cut 必重拼；concat 清单复用 `filmkit._concat_quote`（路径含单引号可拼接）。
+- **sfx.enabled=false 全局生效**：`st_cues` 不再登记 film.json / scenes.py / 页面导出去向提示点；`st_sfx` 清理旧 `sfx.wav`；`st_audio` 不混入旧 wav、不走 whoosh。
+- **证据包截断计数**：`evidencepack._push` 只把超限被拒绝的行计入 `dropped`，per-source 上限按“已接受 + 已丢弃”判定；正常工程不再被标记 `truncated.evidence=True`，超限时 `dropped` 精确。`reviewloop_selftest` 修恒真断言并新增 `test_07_truncation_counts_only_dropped_rows`（17→18 项）。
+- **编排与入口**：`make.py` 缺题提示正则从双反斜杠改回单反斜杠（`--json.missing` 能解析出题名）；`native-entry` 显式相对 `project` 锚定会话 workingDirectory（不再静默用 `config.projectRoot`；省略 project 仍用 config）；`changekit` design 实验 precheck 传真实 `--work`；`ci_check` 的 JS 语法/包面/README 结构检查纳入 `providers/` 与 `clients/`（19 个 JS、5 个插件模块）；`README.en.md` 同步 30 篇参考文档与 rc.4。
+- **契约如实**：`film.json` 顶层 `voice` 的 `auto/jitter/max_distinct/rate_range/cps_band` 当前无消费者，`filmcheck` 改标 `inert_key` WARN（保留类型/长度校验）并指向 `design.audio.voice`；schema 描述同步更正。
+- **漂移守卫**：`tools/drift_check.py` 豁免 DSH 运行时服务/事件名（`tools/commands`、`tools/result`、`tools/section/getSectionOrder`、`tools/fs/agents/workingDirectory`），消除 7 处误报并加自测（12→13 项）。
+- **第二轮补完（用户确认执行原待决项 1–3）**：① `review.schema.json` 的 `dimension.required` 去掉 `score`（可省略=未评/null，仍要求 `evidence`）；`reviewscore` 对缺 id / 空白 / 非字符串的 issue 报 `ISSUE_ID_REQUIRED:issues[i]` 且 `ok=false`（不再用 `issues[i]` 兜底放行）。② `reviewloop.score()` 幂等重放优先用 `history.archive` 记录的目录（相对 root），修复带 `-xxxx` 后缀归档目录读错；旧记录无该字段回退 `round-%04d`。③ 回执绑定新增 `gatesStateSha256`（`gates.json` items 的 id/status/detail + bypassed 规范化摘要）与 `qcReportSha256`（QC-REPORT 内容摘要），写入 `binding` 与 `issued`；同 contentHash 下门禁状态或 QC 报告变化 → `GATES_STATE_CHANGED` / `QC_REPORT_CHANGED` + stale，不写台账；`prepare` 保留条件纳入两摘要；时间戳变化不影响摘要。`reviewloop_selftest` 18→22 项，`references/review-loop.md` 同步。
+- **未修/待决**（不冒充已解决；用户确认第 4 项暂不做）：多阶段入口子进程统一超时（`render.py --stage a,b` 重入、`make.py`/`compose.py`）；`design.audio.voice.max_distinct` 与 `cps_band` 仍只是被携带未消费；film schema 未做 jsonschema↔filmcheck 自动一致性校验；`video_experiment` 的桩自测覆盖不足。
+- **自检口径不变**：`selfcheck` 仍为 141 条（新断言并入 #65/#125/#141）；`ci_check` 仍为 18 项。
+- **最终验证**：ruff 0 告警；`ci_check` 18/18；`selfcheck` PASS 139 / FAIL 0 / SKIP 2（#51/#76 金帧像素基线在本机 SKIP，≠ 通过）且日志 0 条 `UnicodeDecodeError`；`drift_check` 0 漂移 + selftest 13/13；reviewloop 22、integration 6、changekit 5、platform 27、native 173 断言、workbench 16 均通过。
 ### 受控修改与前后对照（阶段 2 补齐）
 
 - 新增 `skills/video-studio/scripts/changekit.py` 与 Host 工具 `video_experiment`：对 `film.json` 或 `work/design.json` 的候选改动只在 `work/experiments/<id>/` 副本应用（JSON Pointer `set/delete`，禁止内部/保留键与越界路径）；`run` 用真实 `previewkit.py` 出前后静帧与联系表并对比 `filmcheck`/`precheck`；`apply` 必须用户明确同意并 `confirm:true`，且候选 `tested`、正式文件未被外部改动，写前备份。不修改正式文件直到显式应用。
