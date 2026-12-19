@@ -199,6 +199,8 @@ def collect_bundle(work="work", film=None, review_dir=None, out=None, ledger_pat
         "visualAvailable": bool(frames or sheet_exists),
         "packetComplete": bool(expected > 0 and len(frames) >= expected and sheet_exists and not missing),
         "missingMaterials": missing,
+        "gatesStateSha256": _gates_state_sha256(paths["work"]),
+        "qcReportSha256": _qc_report_sha256(paths),
         "frameSource": str(packet.get("frameSource") or ""),
         "title": str(packet.get("title") or ""),
         "shotCount": packet.get("shotCount"),
@@ -210,13 +212,76 @@ def collect_bundle(work="work", film=None, review_dir=None, out=None, ledger_pat
     }
 
 
+def _gates_state_sha256(work_abs):
+    """门禁**结论状态**的规范化摘要（不含时间戳等易变字段）。
+
+    只哈希 contentHash（内容指纹）挡不住“同一版内容重跑 QA 后门禁从 pass 变 fail”：
+    contentHash 是剧本/场景/引擎的函数，不随门禁结论变。这里把 items 的
+    id/status/detail 与 bypassed 规范化后哈希；读不到返回空串（=当时不存在）。
+    """
+    p = os.path.join(work_abs, "gates.json")
+    if not os.path.isfile(p):
+        return ""
+    data, status, _err = EP._read_json_file(p)
+    if status != "ok":
+        try:
+            return _sha256_bytes(_read_bytes(p))
+        except OSError:
+            return ""
+    if not isinstance(data, dict):
+        return _sha256_bytes(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    norm_items = []
+    for it in items:
+        if isinstance(it, dict):
+            norm_items.append({"id": str(it.get("id") or ""), "status": str(it.get("status") or ""),
+                               "detail": str(it.get("detail") or "")})
+        else:
+            norm_items.append(it)
+    bypassed = data.get("bypassed")
+    canonical = json.dumps({"items": norm_items,
+                            "bypassed": bypassed if isinstance(bypassed, list) else []},
+                           ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _qc_report_sha256(paths):
+    """QC-REPORT.md 当前内容的 sha256；不存在返回空串（=当时不存在）。"""
+    p = EP._qc_report_path(paths)
+    if not p or not os.path.isfile(p):
+        return ""
+    try:
+        return _sha256_bytes(_read_bytes(p))
+    except OSError:
+        return ""
+
+
 def _public_binding(bundle):
     """写进回执/输出的绑定摘要（不含 root 等运行期路径）。"""
     keys = ("schema", "bundleSha256", "contentHash", "packetSha256", "materials",
             "expectedFrames", "foundFrames", "sheet", "visualAvailable", "packetComplete",
-            "missingMaterials", "frameSource")
+            "missingMaterials", "frameSource", "gatesStateSha256", "qcReportSha256")
     return dict((k, bundle.get(k)) for k in keys)
 
+
+def _qa_binding_codes(issued, meta_binding, bundle):
+    """gates 状态摘要 / QC-REPORT 摘要是否仍与发放时一致。返回闭环 codes 列表。
+
+    只对发放记录里存在的字段做比对（旧版发放记录没有这两个字段时不判 stale，
+    兼容旧模板）；回执 loop.binding 里的对应值若存在且与发放记录不一致 → 判绑定被改。
+    """
+    codes = []
+    for key, code in (("gatesStateSha256", "GATES_STATE_CHANGED"),
+                      ("qcReportSha256", "QC_REPORT_CHANGED")):
+        if not isinstance(issued, dict) or key not in issued:
+            continue
+        want = issued.get(key)
+        mb = meta_binding.get(key) if isinstance(meta_binding, dict) else None
+        if bundle.get(key) != want:
+            codes.append(code)
+        if mb is not None and mb != want:
+            codes.append("RECEIPT_BINDING_MISMATCH")
+    return codes
 
 def _gates_hash(work_abs):
     p = os.path.join(work_abs, "gates.json")
@@ -452,7 +517,9 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None)
         same_bundle = (isinstance(meta, dict)
                        and isinstance(meta.get("binding"), dict)
                        and meta["binding"].get("bundleSha256") == bundle["bundleSha256"]
-                       and meta.get("bundleSha256", meta["binding"].get("bundleSha256")) == bundle["bundleSha256"])
+                       and meta.get("bundleSha256", meta["binding"].get("bundleSha256")) == bundle["bundleSha256"]
+                       and meta["binding"].get("gatesStateSha256") == bundle["gatesStateSha256"]
+                       and meta["binding"].get("qcReportSha256") == bundle["qcReportSha256"])
         unscored = rec is None
         issued = _find_issued(state, rid) if rid else None
         fresh = bool(meta and rid and issued and same_bundle and issued.get("bundleSha256") == bundle["bundleSha256"]
@@ -507,7 +574,9 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None)
     }
     _write_json(files["receipt"], template)
     state["issued"].append({"receiptId": rid, "round": round_no, "issuedAt": issued_at,
-                            "bundleSha256": binding["bundleSha256"], "contentHash": binding["contentHash"]})
+                            "bundleSha256": binding["bundleSha256"], "contentHash": binding["contentHash"],
+                            "gatesStateSha256": binding["gatesStateSha256"],
+                            "qcReportSha256": binding["qcReportSha256"]})
     _save_state(files["loop"], state)
     return {
         "ok": True, "created": True, "kept": False, "round": round_no,
@@ -607,7 +676,15 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
     prior = _find_history(state, receiptId=rid)
     if prior is not None:
         if prior.get("receiptSha256") == receipt_sha:
-            archived = os.path.join(review_abs, "history", "round-%04d" % int(prior.get("round") or 0), "SCORE.json")
+            # 归档目录可能因 round-NNNN 已存在而带 -xxxx 后缀（评分时写入 history.archive）；
+            # 重放必须优先按记录里的 archive 找，硬拼 round-%04d 会读到旧轮或报归档丢失。
+            # 旧记录没有 archive 字段时才回退 round-%04d。
+            archived_rel = prior.get("archive")
+            if isinstance(archived_rel, str) and archived_rel.strip():
+                archived_base = archived_rel if os.path.isabs(archived_rel) else os.path.join(root, archived_rel)
+            else:
+                archived_base = os.path.join(review_abs, "history", "round-%04d" % int(prior.get("round") or 0))
+            archived = os.path.join(archived_base, "SCORE.json")
             old, st, _err = EP._read_json_file(archived)
             if st == "ok" and isinstance(old, dict):
                 old = dict(old)
@@ -648,6 +725,10 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
     ghash = _gates_hash(paths["work"])
     if ghash and bundle.get("contentHash") and ghash != bundle["contentHash"]:
         codes.append("CONTENT_HASH_MISMATCH")
+        stale = True
+    qa_codes = _qa_binding_codes(issued, meta_binding, bundle)
+    if qa_codes:
+        codes.extend(qa_codes)
         stale = True
     codes.extend(_visual_codes(body, bundle))
     warnings = []
@@ -938,6 +1019,10 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
             stale = True
         if meta_binding.get("contentHash") != bundle["contentHash"] or meta.get("contentHash") != bundle["contentHash"]:
             codes.append("RECEIPT_CONTENT_HASH_MISMATCH")
+            stale = True
+        qa_codes = _qa_binding_codes(issued, meta_binding, bundle)
+        if qa_codes:
+            codes.extend(qa_codes)
             stale = True
         res["binding"]["matches"] = not stale
     if not bundle.get("contentHash"):

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/znlgis/dsh-video-studio-skill/schemas/review.schema.json",
   "title": "video-studio REVIEW.json（独立审片回执契约）",
-  "description": "审片回执 REVIEW.json 的字段契约（draft-07 现行风格，$schema 为 http 方言）。真正的判定器只有一份：skills/video-studio/scripts/reviewscore.py 的 evaluate()；闭环扩展（材料绑定、过期、视觉证据、跨轮台账）的判定器是 scripts/reviewloop.py，本文件只是给人与编辑器看的字段说明，不是执行器。schema 层不重写加权/门槛/自证一致性这些跨字段规则——它们只有 reviewscore 能查。兼容口径：只把 reviewscore 会判为 error 的结构写成硬约束（dimensions 必填且为对象；issues 每项 severity/status 合法、RESOLVED 要 fix_revision；claimed 为对象时四项类型要对）；reviewscore 只是 warning 的（claimed 缺失/字段不全、阻断问题缺 evidence）不在此判死。额外的 loop / _instructions 等扩展键允许存在：reviewscore 忽略它们，reviewloop 用 loop 块验证回执由本工具发放、绑定的是当前材料。",
+  "description": "审片回执 REVIEW.json 的字段契约（draft-07 现行风格，$schema 为 http 方言）。真正的判定器只有一份：skills/video-studio/scripts/reviewscore.py 的 evaluate()；闭环扩展（材料绑定、过期、视觉证据、跨轮台账）的判定器是 scripts/reviewloop.py，本文件只是给人与编辑器看的字段说明，不是执行器。schema 层不重写加权/门槛/自证一致性这些跨字段规则——它们只有 reviewscore 能查。兼容口径：只把 reviewscore 会判为 error 的结构写成硬约束（dimensions 必填且为对象；issues 每项 severity/status 合法、RESOLVED 要 fix_revision；claimed 为对象时四项类型要对）；reviewscore 只是 warning 的（claimed 缺失/字段不全、阻断问题缺 evidence）不在此判死。dimension 的 score 可省略（等价于 null/未评，由 reviewscore 记入 skipped_dimensions 并照常判核心维度）；issue.id 必须是非空字符串——缺 id 时 reviewscore 报 ISSUE_ID_REQUIRED，不再用 issues[i] 兜底放行。额外的 loop / _instructions 等扩展键允许存在：reviewscore 忽略它们，reviewloop 用 loop 块验证回执由本工具发放、绑定的是当前材料。",
   "type": "object",
   "required": [
     "dimensions"
@@ -166,7 +166,6 @@
     "dimension": {
       "type": "object",
       "required": [
-        "score",
         "evidence"
       ],
       "properties": {
@@ -176,7 +175,8 @@
             "null"
           ],
           "minimum": 0,
-          "maximum": 100
+          "maximum": 100,
+          "description": "0–100 的数字或 null；**可省略**（等价于 null/未评，执行器按跳过该维处理并记入 skipped_dimensions）。全维度都未评或核心维度 story/visual 未评仍会报错，不能靠省略绕过。"
         },
         "evidence": {
           "description": "评分依据（帧文件名、时间码、报告行、原文摘录）。score 非 null 时必须非空（字符串去空白/数组/对象非空），否则 reviewscore 报 MISSING_EVIDENCE:<dim>。"

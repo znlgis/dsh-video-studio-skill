@@ -1014,6 +1014,88 @@ class ReviewLoopTests(unittest.TestCase):
         finally:
             os.chdir(old)
 
+    def test_11_replay_uses_recorded_archive_with_suffix(self):
+        """归档目录带 -xxxx 后缀时，同字节重放必须读 history.archive 指向的那份，
+        而不是硬拼 round-%04d 读到旧文件或报归档丢失。"""
+        self.fx.prepare()
+        self.fx.submit()
+        first = self.fx.score()
+        self.assertTrue(first["passed"], first)
+        hist_dir = os.path.join(self.fx.review, "history")
+        suffixed = os.path.join(hist_dir, "round-0001-abcd")
+        os.rename(os.path.join(hist_dir, "round-0001"), suffixed)
+        # 在同一编号目录里放一份伪旧结果：读错目录就会返回它
+        os.makedirs(os.path.join(hist_dir, "round-0001"))
+        _wj(os.path.join(hist_dir, "round-0001", "SCORE.json"),
+            {"passed": False, "stale": True, "codes": ["WRONG_ARCHIVE"], "weighted_score": 1.0})
+        loop_path = os.path.join(self.fx.review, "LOOP.json")
+        loop = _rj(loop_path)
+        self.assertEqual(loop["history"][0]["archive"], "work/review/history/round-0001")
+        loop["history"][0]["archive"] = "work/review/history/round-0001-abcd"
+        _wj(loop_path, loop)
+        replay = self.fx.score()
+        self.assertTrue(replay.get("replay"), "应走幂等重放而不是重新评分")
+        self.assertTrue(replay["passed"], replay)
+        self.assertEqual(replay["weighted_score"], 90.0)
+        self.assertNotIn("WRONG_ARCHIVE", replay.get("codes") or [])
+        # 把后缀目录里的归档删掉：重放必须报 SCORE_ARCHIVE_MISSING，不能回落读伪旧文件
+        os.remove(os.path.join(suffixed, "SCORE.json"))
+        missing = self.fx.score()
+        self.assertIn("SCORE_ARCHIVE_MISSING", missing.get("codes") or [], missing)
+        self.assertFalse(missing.get("passed"))
+
+    def test_12_gates_state_and_qc_report_are_bound(self):
+        """同一 contentHash 下重跑 QA 改变门禁结论/QC 报告，旧回执必须判 stale 且不写台账。"""
+        self.fx.prepare()
+        self.fx.submit()
+        # 只改顶层易变时间字段，不改 items -> 绑定摘要不变，应照常通过
+        gates_path = os.path.join(self.fx.work, "gates.json")
+        gates = _rj(gates_path)
+        gates["at"] = "2099-01-01T00:00:00"
+        _wj(gates_path, gates)
+        self.assertTrue(self.fx.score()["passed"], "仅时间戳变化不应让回执过期")
+
+        # 新 fixture：同 contentHash，gates 的 G9 从 fail 变 pass + 改 QC-REPORT 文本
+        fx = self._new_fixture()
+        r = fx.prepare()
+        self.assertTrue(r["binding"].get("gatesStateSha256"), "绑定必须包含 gates 状态摘要")
+        self.assertTrue(r["binding"].get("qcReportSha256"), "绑定必须包含 QC 报告摘要")
+        fx.submit()
+        gates = _rj(os.path.join(fx.work, "gates.json"))
+        for it in gates["items"]:
+            if it["id"] == "G9":
+                it["status"] = "pass"
+        _wj(os.path.join(fx.work, "gates.json"), gates)
+        res = fx.score()
+        self.assertFalse(res["passed"], res)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["stale"])
+        self.assertIn("GATES_STATE_CHANGED", res["codes"])
+        self.assertNotIn("CONTENT_HASH_MISMATCH", res["codes"], "contentHash 没变，命中的应是状态摘要")
+        self.assertFalse(res["ledger"]["written"], "stale 不得写台账")
+        self.assertFalse(os.path.exists(fx.ledger_path()))
+        st = fx.status()
+        self.assertEqual(st["state"], "stale")
+        self.assertIn("GATES_STATE_CHANGED", st["codes"])
+        # prepare 必须重发新模板（旧模板绑定已过期）
+        r2 = fx.prepare()
+        self.assertTrue(r2["created"])
+        self.assertNotEqual(r2["receiptId"], r["receiptId"])
+
+        # QC-REPORT 文本变化（不碰 gates）-> 只报 QC_REPORT_CHANGED
+        fx2 = self._new_fixture()
+        fx2.prepare()
+        fx2.submit()
+        with open(os.path.join(fx2.out, "QC-REPORT.md"), "a", encoding="utf-8") as fh:
+            fh.write("\n- **通过**：人工改写后的结论行（伪造）\n")
+        res2 = fx2.score()
+        self.assertFalse(res2["passed"])
+        self.assertTrue(res2["stale"])
+        self.assertIn("QC_REPORT_CHANGED", res2["codes"])
+        self.assertNotIn("GATES_STATE_CHANGED", res2["codes"])
+        self.assertFalse(os.path.exists(fx2.ledger_path()))
+        self.assertIn("QC_REPORT_CHANGED", fx2.status()["codes"])
+
 
 # ================================================================ schema
 class SchemaTests(unittest.TestCase):
@@ -1074,6 +1156,62 @@ class SchemaTests(unittest.TestCase):
         bad = {"dimensions": {"story": {"score": 90, "evidence": "x"}},
                "issues": [{"id": "R", "severity": "MAJOR", "status": "RESOLVED", "evidence": "e"}]}
         self.assertTrue(list(v.iter_errors(bad)), "RESOLVED 缺 fix_revision 应被 schema 拒绝")
+
+    def _validator(self, schema):
+        try:
+            import jsonschema  # type: ignore
+        except Exception:                                # noqa: BLE001
+            return None
+        cls = (jsonschema.Draft7Validator if hasattr(jsonschema, "Draft7Validator")
+               else jsonschema.validators.validator_for(schema))
+        return cls(schema)
+
+    def test_dimension_score_may_be_omitted(self):
+        """schema 的 dimension 允许省略 score（等价 null/未评），执行器不报 INVALID_SCORE。"""
+        with open(SCHEMA_PATH, encoding="utf-8") as fh:
+            schema = json.load(fh)
+        self.assertNotIn("score", schema["definitions"]["dimension"]["required"])
+        self.assertIn("evidence", schema["definitions"]["dimension"]["required"])
+        ex = json.loads(json.dumps(schema["examples"][1]))
+        del ex["dimensions"]["audio"]["score"]
+        ex["claimed"] = None
+        # 不依赖 jsonschema 也能验证执行器语义：该维度按未评跳过，不算非法分数
+        res = RS.evaluate(ex)
+        self.assertNotIn("INVALID_SCORE:audio", res["errors"])
+        self.assertIn("audio", res["skipped_dimensions"])
+        self.assertEqual([c for c in res["errors"] if c.startswith("INVALID_SCORE")], [])
+        v = self._validator(schema)
+        if v is not None:
+            self.assertEqual(list(v.iter_errors(ex)), [], "省略 score 应被 schema 接受")
+            # 整个维度只写 evidence 也合法（未评，由执行器决定是否阻断）
+            ex2 = json.loads(json.dumps(ex))
+            ex2["dimensions"]["subtitle"] = {"evidence": "没看到字幕，无法评分"}
+            self.assertEqual(list(v.iter_errors(ex2)), [])
+
+    def test_issue_id_missing_rejected_by_both(self):
+        """缺 issue.id：schema 与 reviewscore 都必须拒绝，不再用 issues[i] 兜底放行。"""
+        with open(SCHEMA_PATH, encoding="utf-8") as fh:
+            schema = json.load(fh)
+        ex = json.loads(json.dumps(schema["examples"][1]))
+        del ex["issues"][0]["id"]
+        ex["claimed"] = None
+        res = RS.evaluate(ex)
+        self.assertFalse(res["ok"], "缺 id 的回执不应被判可信")
+        self.assertFalse(res["passed"])
+        self.assertTrue(any("ISSUE_ID_REQUIRED" in e for e in res["errors"]), res["errors"])
+        v = self._validator(schema)
+        if v is not None:
+            self.assertTrue(list(v.iter_errors(ex)), "schema 必须仍要求 issue.id")
+        for bad_id in ("", "   ", 7, None):
+            bad = json.loads(json.dumps(ex))
+            bad["issues"][0]["id"] = bad_id
+            res = RS.evaluate(bad)
+            self.assertFalse(res["ok"], "id=%r 不应放行" % (bad_id,))
+            self.assertTrue(any("ISSUE_ID_REQUIRED" in e for e in res["errors"]))
+        # 合法字符串 id 不受影响：full pass fixture 仍 ok/passed
+        ok = RS.evaluate({"dimensions": dict((d, {"score": 90, "evidence": "e"}) for d in RS.DIMENSION_IDS),
+                          "issues": [], "claimed": None})
+        self.assertTrue(ok["ok"] and ok["passed"])
 
 
 if __name__ == "__main__":

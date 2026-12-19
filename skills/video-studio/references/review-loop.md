@@ -1,7 +1,7 @@
 # 审片回执闭环与只读证据包（review-loop）
 
 > 适用：`skills/video-studio/scripts/reviewloop.py`、`scripts/evidencepack.py`、`schemas/review.schema.json`。
-> 定位：在**不改** `reviewscore.py` / `issueledger.py` 任何规则的前提下，把「评审包 → 回执 → 复算 → 问题台账 → 下一轮」接成可复核闭环，并给后续 DSH 只读工具提供有界证据索引。
+> 定位：**不改** `reviewscore.py` 的评分/加权/阈值规则与 `issueledger.py` 的台账迁移规则，只在它们外面把「评审包 → 回执 → 复算 → 问题台账 → 下一轮」接成可复核闭环，并给后续 DSH 只读工具提供有界证据索引；reviewscore 只补齐了与 schema 对齐的 `issue.id` 必填校验。
 > 纯标准库、Python 3.9 语法兼容、兼容 Windows 路径；**不调用任何模型 API、不读取密钥**；评审仍由调用方派独立评审者（人或另一个 agent）完成。
 
 ## 1. 为什么需要
@@ -47,7 +47,7 @@ history --work work [--review-dir DIR] [--json]                      # 只读
 
 #### prepare —— 发/刷新模板
 
-- 读取 `packet.json` 与评审目录内**实际存在**的材料（`packet.json`、`PACKET.md`、`REVIEWER-BRIEF.md`、`_source.json`、`_sheet.png`、`frames/` 下图像文件），逐个 sha256，合成 `bundleSha256`；再叠加 `contentHash`。
+- 读取 `packet.json` 与评审目录内**实际存在**的材料（`packet.json`、`PACKET.md`、`REVIEWER-BRIEF.md`、`_source.json`、`_sheet.png`、`frames/` 下图像文件），逐个 sha256，合成 `bundleSha256`；再叠加 `contentHash`，以及两个 QA 状态摘要：`gatesStateSha256`（`work/gates.json` 的 items `id/status/detail` + `bypassed` 规范化后的 sha256，不含时间戳等易变字段）与 `qcReportSha256`（实际 `QC-REPORT.md` 的字节 sha256）；文件当时不存在记空串。三者都写进回执 `loop.binding` 与发放记录。
 - 先调用 `evidencepack.build` 刷新 `EVIDENCE.json` / `EVIDENCE.md`（失败写入 `evidence.error`，不阻断发模板）。
 - 已有 `REVIEW.json` 且：是本工具发放的、绑定仍等于当前材料、未评分、轮次 = `lastRound+1` → **原样保留**（`created=false, kept=true`，不覆盖评审者正在写的内容）。
 - 否则（已评分、已过期、旧式/损坏、或当前没有回执）→ 把现有 `REVIEW.json`/`SCORE.json` 归档到 `history/superseded/`，发放新 `receiptId`、新轮次 `lastRound+1` 的模板。
@@ -60,7 +60,7 @@ history --work work [--review-dir DIR] [--json]                      # 只读
 
 1. 严格读 `LOOP.json` 与 `work/issues.json`（结构不对 → 退出 2，不写任何东西）。
 2. 校验回执身份：没有 `loop` 块 → `RECEIPT_BINDING_MISSING`；`receiptId` 不是本工具发放 → `RECEIPT_NOT_ISSUED`；同一回执已评过且字节相同 → **幂等重放**返回归档结果（`replay=true`，不改台账/状态）；同一 `receiptId` 但内容已改 → `RECEIPT_ALREADY_SCORED`（不复评、不消耗新轮次）；轮次不是当前应评轮 → `RECEIPT_ROUND_STALE`。以上都 `passed=false`、不写台账、不归档。
-3. 绑定校验：`issued.bundleSha256` 与当前材料不一致 → `RECEIPT_STALE`；回执 `loop` 的 `bundleSha256`/`contentHash` 被改 → `RECEIPT_BINDING_MISMATCH` / `RECEIPT_CONTENT_HASH_MISMATCH`；`gates.json` 的 `contentHash` 与 `packet.json` 不一致 → `CONTENT_HASH_MISMATCH`；`packet.contentHash` 为空 → `CONTENT_HASH_MISSING`。
+3. 绑定校验：`issued.bundleSha256` 与当前材料不一致 → `RECEIPT_STALE`；回执 `loop` 的 `bundleSha256`/`contentHash` 被改 → `RECEIPT_BINDING_MISMATCH` / `RECEIPT_CONTENT_HASH_MISMATCH`；`gates.json` 的 `contentHash` 与 `packet.json` 不一致 → `CONTENT_HASH_MISMATCH`；`packet.contentHash` 为空 → `CONTENT_HASH_MISSING`；**同一 contentHash 下门禁条目状态/详情或 `bypassed` 变了**（`gates.json` 重跑 QA）→ `GATES_STATE_CHANGED`；QC-REPORT.md 内容变了 → `QC_REPORT_CHANGED`；回执 `loop.binding` 里的这两个摘要与发放记录被改 → `RECEIPT_BINDING_MISMATCH`。三者均置 `stale=true`、不写台账。旧版发放记录没有这两个摘要字段时跳过对应比对（兼容旧模板）。仅时间戳/统计汇总变化不让摘要变，避免 QA 重跑虚报过期。
 4. 视觉证据：`packet.reviewFrameCount`（缺失时 `shotCount*2`）必须 > 0 且实际帧数不少于它 → 否则 `PACKET_FRAME_COUNT_INVALID` / `REVIEW_FRAMES_INCOMPLETE`；`frames/` 无图且无 `_sheet.png` → `VISUAL_EVIDENCE_UNAVAILABLE`；此时若回执还给 visual 打了分 → 追加 `VISUAL_CLAIM_WITHOUT_EVIDENCE`。缺 `_sheet.png` 只记 `warnings: ["REVIEW_SHEET_MISSING"]`（不阻断）；缺 `PACKET.md` 等只入 `warnings`。
 5. `reviewscore.evaluate(body)` **原样复算**（不改规则、不改字段）。`errors`（如 `MISSING_EVIDENCE:<dim>`、`REVIEW_CORE_DIMENSION_UNSCORED`）与 `mismatches`（如 `REVIEW_SCORE_MISMATCH`）使 `score.ok=false`。
 6. 台账适配 `apply_review_to_ledger`（见 §4）。任何 `violations` 都不写回。
@@ -79,7 +79,7 @@ delivery_allowed= reviewscore.delivery_allowed 且 trusted 且 ledger_compliant 
 
 `SCORE.json` 顶层字段：`schema, kind, generatedAt, round, receiptId, receiptSha256, bundleSha256, contentHash, ok, passed, delivery_allowed, weighted_score, threshold, blocking, stale, codes, warnings, score, binding, visual, ledger, replay, message`。`score` 为 reviewscore 原始结果（`errors/mismatches/blocking_issue_ids/dimension_rows/...`）；`ledger` 为 `{written, path?, violations, violationDetails, summary, openBlocking, carriedForward, reason}`。`codes` 是闭环级阻断代码（台账违规码如 `UNRESOLVED_ISSUE_OMITTED:C1` 也会并入）。
 
-闭环 codes 速查：`RECEIPT_BINDING_MISSING`、`RECEIPT_NOT_ISSUED`、`RECEIPT_ALREADY_SCORED`、`RECEIPT_ROUND_STALE`、`RECEIPT_STALE`、`RECEIPT_BINDING_MISMATCH`、`RECEIPT_CONTENT_HASH_MISMATCH`、`CONTENT_HASH_MISMATCH`、`CONTENT_HASH_MISSING`、`REVIEW_FRAMES_INCOMPLETE`、`PACKET_FRAME_COUNT_INVALID`、`VISUAL_EVIDENCE_UNAVAILABLE`、`VISUAL_CLAIM_WITHOUT_EVIDENCE`、`LEDGER_OPEN_BLOCKERS`、`LEDGER_INPUT_INVALID`、`LEDGER_WRITE_REJECTED`、`RECEIPT_INVALID_PAYLOAD`。
+闭环 codes 速查：`RECEIPT_BINDING_MISSING`、`RECEIPT_NOT_ISSUED`、`RECEIPT_ALREADY_SCORED`、`RECEIPT_ROUND_STALE`、`RECEIPT_STALE`、`RECEIPT_BINDING_MISMATCH`、`RECEIPT_CONTENT_HASH_MISMATCH`、`CONTENT_HASH_MISMATCH`、`CONTENT_HASH_MISSING`、`GATES_STATE_CHANGED`、`QC_REPORT_CHANGED`、`REVIEW_FRAMES_INCOMPLETE`、`PACKET_FRAME_COUNT_INVALID`、`VISUAL_EVIDENCE_UNAVAILABLE`、`VISUAL_CLAIM_WITHOUT_EVIDENCE`、`LEDGER_OPEN_BLOCKERS`、`LEDGER_INPUT_INVALID`、`LEDGER_WRITE_REJECTED`、`RECEIPT_INVALID_PAYLOAD`。
 
 #### status —— 只读状态（供 native 工具）
 
@@ -221,7 +221,7 @@ main(argv=None) -> int
 
 - 不是独立评审本身：评审质量仍取决于干净上下文评审者是否真的看了证据；本工具只保证“没证据/过期/自相矛盾/台账违规不能放行”。`--json` 返回中的所有 `ok` 都不等于作品通过。
 - 每份发放的回执**只评一次**：篡改后想重评必须 `prepare` 发新轮；同字节重放幂等。这是为了防止“同轮改口 VERIFIED”的自证。多评审者并行时请用不同的 `--review-dir`，或串行由主线程合并回执。
-- 闭环只绑定评审目录内的材料（packet/PACKET/brief/_source/帧/联系表）与 `gates.json` 的 contentHash；`work/qa/deep.json` 等外部证据的实时新鲜度看 `evidencepack.query` 的 `stale`。若希望回执随它们失效，可扩展 `collect_bundle` 的材料清单（当前未纳入以避免 qa 重跑令回执无谓失效）。
+- 闭环绑定评审目录内的材料（packet/PACKET/brief/_source/帧/联系表）、`gates.json` 的 contentHash 与**门禁结论摘要**（items 的 id/status/detail + bypassed），以及 `QC-REPORT.md` 的内容摘要；同内容指纹下重跑 QA 改结论或改 QC 报告都会令回执 stale。`work/qa/deep.json`、`qa/text_layout.json` 等外部证据的实时新鲜度仍看 `evidencepack.query` 的 `stale`（未纳入绑定以避免无关细节变化令回执无谓失效）。
 - 台账 `revision` 只比较值；阶段版本由调用方通过 `fix_revision` 或 `--revisions` 如实提供。默认 `owner_stage` 是角色默认，老问题换角色会被判违规，请在新问题里直接写 `owner_stage`。
 - Windows 下 JSON 输出用 UTF-8；重定向/管道时脚本会切 stdout/stderr 编码（与仓库其它脚本同口径）；终端显示乱码时加 `-X utf8`。路径用 `os.path.join` 与正斜杠输出。
 - Python 3.9 语法（用 `from __future__ import annotations`，未用 3.10+ 语法）。
@@ -229,3 +229,5 @@ main(argv=None) -> int
 ## 9. `schemas/review.schema.json`
 
 draft-07（http 方言）；`examples` 内含模板态与最小已填回执两个用例（后者 `claimed.weighted_score=87.41` 与 reviewscore 复算一致）。schema 只写结构硬约束与字段说明，加权/阈值/自证一致性/台账迁移仍分别以 `reviewscore.py` 与 `reviewloop.py` 为准。
+
+口径（与执行器一致）：`definitions.dimension.required` 只有 `evidence`；**`score` 可省略**（等价于 `null`/未评，执行器记入 `skipped_dimensions`；全维未评或核心维 `story`/`visual` 未评仍报错）。`issues[].id` 必须是非空字符串——缺 id / 空白 / 非字符串时 `reviewscore` 报 `ISSUE_ID_REQUIRED:issues[i]` 且 `ok=false`，不再用 `issues[i]` 兜底放行。
