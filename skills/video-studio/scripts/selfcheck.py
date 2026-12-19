@@ -5209,12 +5209,13 @@ def t_hybrid_normalize_spec():
 
 
 def t_midcap_fallback():
-    """120 midcap 中部标签：写了画中部、sub 仍走字幕带；不写回退 sub（老剧本不变）。"""
+    """120 midcap 中部标签：写了画中部、sub 仍走字幕带；不写**不再**回退 sub（防同屏两遍）。"""
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "..", "assets", "scenes.py"), encoding="utf-8").read()
     assert 'scene.get("midcap")' in src, "scenes.py 没读 midcap"
-    assert src.count('scene.get("midcap") or scene.get("sub")') >= 2, \
-        "midcap 回退 sub 的分支数不对"
+    assert not __import__("re").search(r'get\("midcap"\)\s+or\s+scene\.get\("sub"\)', src), \
+        "midcap 缺省仍回退 sub：同一句会在中部与底部字幕各画一遍"
+    assert src.count('scene.get("midcap") or') >= 4, "midcap 读取点少于 4 处"
     import importlib.util as _ilu
     p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "filmcheck.py")
     spec = _ilu.spec_from_file_location("filmcheck_probe", p)
@@ -5273,7 +5274,7 @@ def t_midcap_fallback():
     assert _base > 0, "_text_advance 返回 0：推进量函数没生效"
     assert abs((_tracked - _base) - 7.0 * 4) < 0.01, \
         "字距没进推进量：推进量必须逐字累加（字宽 + tracking），否则淡入字会压前一个字"
-    return "midcap 可画、可回退、契约认识；重复文字报警；显现期不重排/不压盖"
+    return "midcap 可画、缺省不回退 sub（不重复）、契约认识；重复文字报警；显现期不重排/不压盖"
 
 
 def t_qa_quick_skips():
