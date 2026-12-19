@@ -1,3 +1,14 @@
+## Unreleased — 修补审片闭环回执绑定与 G9 披露（2026-12-20）
+
+> 来源：用本仓库 v4.0.0 生成 4.0.0 版本介绍片的实际全过程复盘；不改变版本号。
+
+### 修复
+
+- **P1 · 审片回执被正常流程自己判过期**（`scripts/reviewloop.py`）：`gatesStateSha256` 排除 `signoff`（人工签核）、`R1`（由本回执的评分结果派生，要等 score 通过后重跑 review 才刷新）、`stale`/`proposal`（随阶段重跑变化）；机器质检门禁（G0、G4..G17）仍逐条绑定。`qcReportSha256` 改为规范化摘要：去掉生成时间 / 运行编号 / 门禁合计 / 人工签核行、整节人工签核与耗时台账、R1/signoff 派生行与「用时 xx.xs」计时，把自动生成的结论行归一为占位但逐行保留（手工追加伪造结论仍改变摘要）。修复前：签一次 review/release 或刷新 R1 都会让旧回执变 `GATES_STATE_CHANGED / QC_REPORT_CHANGED`，本次会话因此多跑了两轮评审。
+- **P1 · `render.py --stage review` 的续跑与自动发放**：无 `REVIEW.json` 时自动调用 `reviewloop.prepare` 发放带 loop 绑定的模板；已发放但尚未填写的模板不再被 `reviewloop.score` 当空答卷归档消耗（`RECEIPT_TEMPLATE_UNSCORED`，不写盘、不计轮次）。`st_review` 生成的 manifest 排除 R1/signoff 派生门禁，且内容未变时复用已有 `packet.json / PACKET.md / REVIEWER-BRIEF.md`（不再因仅 `generatedAt` 变化改写包，导致刚通过的回执 `RECEIPT_STALE`）。
+- **P1 · 深检告警与「同步未判」在 QC 报告里看不见**（`scripts/render.py`）：G9 detail 现在写入 `deep.json` 的 warnings 条数与摘要（完整清单在 `work/qa/deep.json`）；有 cue 但 0 条可判定（缺 `visual_at` / events）时不再记 plain pass，改记 `skipped`（`QA_REQUIRE_SYNC=1` 仍升级为 fail），detail 明写「同步未判」。
+- `tools/reviewloop_selftest.py` 22→24 项：新增签订/R1/stale 派生行不使回执 stale（`test_13`）与未填模板不被评分消耗（`test_14`）。
+
 ## Unreleased — 修补渲染重复与审片闭环，移除审片工作台（2026-12-20）
 
 > 来源：用本仓库 v4.0.0 生成 4.0.0 版本介绍片的实际全过程复盘。以下为工作树修复，不改变版本号。

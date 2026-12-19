@@ -2469,23 +2469,39 @@ def _qa_gates(lg, rep, deep, tl, work):
         nf = len(deep.get("flicker") or [])
         nb = len(deep.get("black_windows") or [])
         ns = len(deep.get("sync") or [])
-        judged = (deep.get("sync_info") or {}).get("judged")
-        # 子项状态要如实进 detail：同步"没判"时整行仍是 pass（闪烁/空窗确实查了），
-        # 但报告读者必须一眼看出这一项没查过——旧文案与 pass 并列时容易被读成"都查了"。
-        sync_note = ("同步查了 %s 条" % judged) if judged is not None else "同步 n/a（没写 visual_at）"
-        # 门禁要按 **deep.errors** 判，而不是按 flicker 条数。
-        # qa_frames 会把"块内像素有增有减"（文字入场/母题动画/镜头缓推）的候选从
-        # flicker 降级进 warnings（见 FLICKER_AGREE_MIN），此时 flicker 仍非空但已不成问题；
-        # 按条数判会让降级形同虚设（零拷贝首片实测：降级后仍判 fail）。
-        # errors 里同时也包含空窗与同步超差，所以只看 errors 不会漏判。
+        si = deep.get("sync_info") if isinstance(deep.get("sync_info"), dict) else {}
+        judged = si.get("judged")
+        n_cues = int(si.get("cues") or 0)
+        # 子项状态要如实进 detail：同步一条都没判时绝不能写成「同步超差 0」冒充通过。
+        if judged is None:
+            sync_note = "同步未判（没有 sync_info）"
+        elif n_cues > 0 and int(judged or 0) <= 0:
+            sync_note = "同步未判（%d 条 cue 中 0 条可判定：缺 visual_at/events）" % n_cues
+        else:
+            sync_note = "同步实判 %s/%s 条" % (judged, n_cues) if n_cues else ("同步查了 %s 条" % judged)
+        # 门禁要按 **deep.errors** 判（空窗/同步超差都在 errors 里）；flicker 候选按符号一致度降级。
         n_err = len([e for e in (deep.get("errors") or []) if e])
+        w_list = [str(w) for w in (deep.get("warnings") or []) if w]
+        warn_note = ""
+        if w_list:
+            # R-04 的教训：warnings 只 print 在终端、G9 detail / QC 报告不写 -> 交付凭据里看不到
+            # 六段长静止与同步 0 条判定。这里把告警条数与摘要写进账本（完整清单见 deep.json）。
+            brief = "；".join(w[:90] for w in w_list[:3])
+            warn_note = "；deep 告警 %d 条（逐条见 work/qa/deep.json）：%s%s" % (
+                len(w_list), brief, "…" if len(w_list) > 3 else "")
         ok9 = n_err == 0
         detail9 = "问题 %d 条（闪烁候选 %d 已按符号一致度分档）· 空窗 %d · 同步超差 %d（%s）" % (
-            n_err, nf, nb, ns, sync_note)
-        if ok9 and not judged and os.environ.get("QA_REQUIRE_SYNC"):
+            n_err, nf, nb, ns, sync_note) + warn_note
+        sync_unjudged = (n_cues > 0 and int(judged or 0) <= 0) or judged is None
+        if ok9 and sync_unjudged and os.environ.get("QA_REQUIRE_SYNC"):
             # 与 SKILL 的 QA_REQUIRE_SYNC 同义：要求"真的查过"，而不是"没报错"
             lg.fail("G9", "帧级深检（闪烁/空窗/同步超差）",
                     detail9 + "；QA_REQUIRE_SYNC=1 要求同步必须被判过")
+        elif ok9 and sync_unjudged:
+            # 没判不等于通过：深检的其余子项（闪烁/空窗）跑了，但同步没查 -> 整个 G9 记 skipped，
+            # 不冒充 pass。要它 pass：给 cue 写数值 visual_at，或页面导出同名 events。
+            lg.skip("G9", "帧级深检（闪烁/空窗/同步超差）",
+                    detail9 + "；音画同步未判定 -> 本项按未查计（skipped != 通过）")
         else:
             (lg.ok if ok9 else lg.fail)("G9", "帧级深检（闪烁/空窗/同步超差）", detail9)
 
@@ -3426,7 +3442,11 @@ def st_review(tl, work, script, out_mp4, report_path=""):
     except Exception as e:                                  # noqa: BLE001
         gjd = {}
         print("   [WARN] gates.json 读不了（门禁摘要会缺）：%s" % e)
-    items = [x for x in (gjd.get("items") or []) if isinstance(x, dict)]
+    # 评审包的门禁摘要只列**机器质检门禁**：R1 由本回执的评分结果派生、signoff 是后续
+    # 人工签核、stale/proposal 随阶段重跑变化，把它们写进包的快照会在刷新 R1 后自相矛盾
+    # （PACKET 记「R1 fail 83.0」而权威 QC 已 pass 85.6），也会让包内容随签核漂移使回执过期。
+    items = [x for x in (gjd.get("items") or [])
+             if isinstance(x, dict) and str(x.get("id") or "") not in ("R1", "signoff", "stale", "proposal")]
     if items:
         cnt = {"pass": 0, "fail": 0, "skipped": 0}
         for x in items:
@@ -3454,23 +3474,37 @@ def st_review(tl, work, script, out_mp4, report_path=""):
         generated_at=time.strftime("%Y-%m-%d %H:%M:%S"),
     )
     pj = os.path.join(outdir, "packet.json")
-    with open(pj, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, ensure_ascii=False, indent=1)
     md = os.path.join(outdir, "PACKET.md")
     brief = os.path.join(outdir, "REVIEWER-BRIEF.md")
-    with open(md, "w", encoding="utf-8") as fh:
-        fh.write(RP.packet_markdown(
-            manifest,
-            report_path=(os.path.relpath(rep, outdir) if os.path.exists(rep) else ""),
-            sheet_path=(os.path.relpath(sheet, outdir) if sheet else ""),
-            frames_dir="frames"))
-    try:
-        import reviewbrief as RB
-        with open(brief, "w", encoding="utf-8") as fh:
-            fh.write(RB.brief_markdown(manifest))
-        print("   任务单:", brief, "（评审范围 + 5 问 + 时限，派评审时直接发它）")
-    except Exception as e:                              # noqa: BLE001
-        print("   [WARN] REVIEWER-BRIEF.md 写不出来：%s" % e)
+    # 幂等：同一份成片 + 同一机器门禁状态重跑 review 阶段（例如评分通过后刷新 R1）时，
+    # 不再重写 packet/PACKET/BRIEF（否则仅一个 generatedAt 时间戳就让评审回执的
+    # bundleSha256 失效，刚通过的回执又变 stale，被迫多评一轮）。已有包与本次内容一致
+    # 就沿用旧的 generatedAt/字节。
+    prev_packet = _read_json_quiet(pj) or {}
+    same_core = False
+    if isinstance(prev_packet, dict):
+        _a = dict(manifest); _b = dict(prev_packet)
+        _a.pop("generatedAt", None); _b.pop("generatedAt", None)
+        same_core = (_a == _b)
+    if same_core:
+        manifest = prev_packet
+        print("   [review] 评审包内容未变：复用 packet.json / PACKET.md（不重写时间戳）")
+    else:
+        with open(pj, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, ensure_ascii=False, indent=1)
+        with open(md, "w", encoding="utf-8") as fh:
+            fh.write(RP.packet_markdown(
+                manifest,
+                report_path=(os.path.relpath(rep, outdir) if os.path.exists(rep) else ""),
+                sheet_path=(os.path.relpath(sheet, outdir) if sheet else ""),
+                frames_dir="frames"))
+        try:
+            import reviewbrief as RB
+            with open(brief, "w", encoding="utf-8") as fh:
+                fh.write(RB.brief_markdown(manifest))
+            print("   任务单:", brief, "（评审范围 + 5 问 + 时限，派评审时直接发它）")
+        except Exception as e:                              # noqa: BLE001
+            print("   [WARN] REVIEWER-BRIEF.md 写不出来：%s" % e)
     print("   评审包:", md)
     print("   清单  :", pj)
     # 结构化审片证据包（只读收集原产物，仅新增 work/review/EVIDENCE.json/.md）；失败不阻断评审包生成。
@@ -3490,14 +3524,41 @@ def st_review(tl, work, script, out_mp4, report_path=""):
     receipt = os.path.join(outdir, "REVIEW.json")
     score_note = "未评审（没有 work/review/REVIEW.json）：复算本次 skipped"
     score_payload = None
-    if os.path.exists(receipt):
+    auto_prepared = False
+    if not os.path.exists(receipt):
+        # 评审包刚生成/刷新完就顺手发放带 loop 绑定的回执模板：以前要人工补跑 reviewloop prepare，
+        # 漏掉后各个 native/main 工具只能看到 no-receipt。prepare 只写模板与证据包，不评分。
+        try:
+            import reviewloop as RL
+            _prep = RL.prepare(work=work, out=out_mp4)
+            auto_prepared = bool(_prep.get("ok"))
+            if auto_prepared:
+                score_note = ("第 %s 轮回执模板已发放（%s）：待独立评审填写后运行 reviewloop.py score"
+                              % (_prep.get("round"), os.path.join(work, "review", "REVIEW.json")))
+                print("   回执模板:", os.path.join(work, "review", "REVIEW.json"),
+                      "（round %s，待评审填写）" % _prep.get("round"))
+            else:
+                score_note = "回执模板发放失败：%s" % _prep.get("message")
+                print("   [WARN]", score_note)
+        except Exception as e:                              # noqa: BLE001
+            score_note = "回执模板发放失败：%s" % e
+            print("   [WARN]", score_note)
+    if (not auto_prepared) and os.path.exists(receipt):
         try:
             import reviewscore as RS
             with open(receipt, encoding="utf-8") as fh:
                 payload = json.load(fh)
+            _dims0 = payload.get("dimensions") if isinstance(payload, dict) and isinstance(payload.get("dimensions"), dict) else {}
+            _is_template = (isinstance(payload, dict) and not isinstance(payload.get("claimed"), dict)
+                            and not (payload.get("issues") or [])
+                            and all((not isinstance(v, dict)) or v.get("score") is None for v in _dims0.values()))
             use_loop = os.path.exists(os.path.join(outdir, "LOOP.json")) \
                 or (isinstance(payload, dict) and isinstance(payload.get("loop"), dict))
-            if use_loop:
+            if _is_template:
+                score_note = "回执模板已发放、尚未评分（评审者填写 dimensions/claimed 后再运行 score）"
+                print("   [note]", score_note)
+                score_payload = None
+            elif use_loop:
                 # 闭环回执经由 reviewloop 复算/归档/更新台账；SCORE.json 也由它写，防止这里用裸分数覆盖。
                 # 若它拒绝（过期/未发放/已评后篡改），返回 passed=false；status 会提示 prepare 新一轮。
                 import reviewloop as RL
@@ -3514,15 +3575,16 @@ def st_review(tl, work, script, out_mp4, report_path=""):
                 score_payload = RS.evaluate(payload)
                 with open(score_json, "w", encoding="utf-8") as fh:
                     json.dump(score_payload, fh, ensure_ascii=False, indent=1)
-            if score_payload.get("passed"):
-                score_note = "复算通过（%s 分，阻断 %d 条）-> %s" % (
-                    score_payload.get("weighted_score"), len(score_payload.get("blocking") or []),
-                    score_json)
-            else:
-                score_note = "复算**不通过**（%s 分，阻断 %s）-> %s" % (
-                    score_payload.get("weighted_score"),
-                    (score_payload.get("blocking") or ["无"])[:3], score_json)
-            print("   评审复算:", score_note)
+            if score_payload is not None:
+                if score_payload.get("passed"):
+                    score_note = "复算通过（%s 分，阻断 %d 条）-> %s" % (
+                        score_payload.get("weighted_score"), len(score_payload.get("blocking") or []),
+                        score_json)
+                else:
+                    score_note = "复算**不通过**（%s 分，阻断 %s）-> %s" % (
+                        score_payload.get("weighted_score"),
+                        (score_payload.get("blocking") or ["无"])[:3], score_json)
+                print("   评审复算:", score_note)
         except Exception as e:                              # noqa: BLE001
             score_note = "评审回执读不了/复算失败：%s" % e
             print("   [WARN]", score_note)

@@ -1096,6 +1096,59 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertFalse(os.path.exists(fx2.ledger_path()))
         self.assertIn("QC_REPORT_CHANGED", fx2.status()["codes"])
 
+    def test_13_signoff_and_review_derived_rows_do_not_stale_receipt(self):
+        """签核 review 或 record R1 后重写 QC 报告的派生噪声，不应把刚评完的回执判过期。
+
+        G9 等机器门禁仍受 gatesStateSha256 约束（test_12 已证）。这里只追加 signoff/R1/stale
+        行、把结论从「未通过」翻成「通过」并加耗时台账与人工签核表，摘要应保持不变。
+        """
+        self.fx.prepare()
+        self.fx.submit()
+        gates_path = os.path.join(self.fx.work, "gates.json")
+        gates = _rj(gates_path)
+        gates["items"] = list(gates.get("items") or []) + [
+            {"id": "signoff", "title": "人工签核", "status": "skipped", "detail": "未签"},
+            {"id": "R1", "title": "独立终检评审包", "status": "fail", "detail": "评审复算不通过"},
+            {"id": "stale", "title": "阶段新鲜度", "status": "pass", "detail": "输入变了"},
+        ]
+        _wj(gates_path, gates)
+        qc = os.path.join(self.fx.out, "QC-REPORT.md")
+        with open(qc, encoding="utf-8") as fh:
+            text = fh.read()
+        text = text.replace("- **未通过**：按上表逐条修。",
+                            "- **通过**：所有门禁本次都执行且通过。")
+        text = text.replace("| `G14` | 节拍网格 | **skipped** | 没有音乐 |",
+                            "| `G14` | 节拍网格 | **skipped** | 没有音乐 |\n"
+                            "| `R1` | 独立终检评审包 | **pass** | 评审通过（85.6 分） |\n"
+                            "| `signoff` | 人工签核 | **pass** | 5/5 已签 |")
+        text = text.replace("## 二、人工签核\n",
+                            "## 二、人工签核\n\n| 闸 | 结果 |\n|---|---|\n| `review` | **pass** |\n")
+        text = text.replace("## 四、本次绕过的门禁",
+                            "## 三、耗时台账\n\n| stage | 墙钟 |\n|---|---|\n| frames | 42.9s |\n\n## 四、本次绕过的门禁")
+        text = text.replace("# QC 报告（成片交付凭据）\n",
+                            "# QC 报告（成片交付凭据）\n\n| 项 | 值 |\n|---|---|\n"
+                            "| 生成时间 | 2099-01-01 00:00:01 |\n| 运行编号 | r20990101-000000-000 |\n"
+                            "| 门禁合计 | pass 9 · fail 0 · skipped 2 |\n| 人工签核 | 5/5 有效 |\n")
+        with open(qc, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        res = self.fx.score()
+        self.assertTrue(res["passed"], res)
+        self.assertNotIn("GATES_STATE_CHANGED", res.get("codes") or [])
+        self.assertNotIn("QC_REPORT_CHANGED", res.get("codes") or [])
+
+    def test_14_unfilled_template_is_not_scored_or_consumed(self):
+        """render 阶段自动发放的模板不能在本轮被 score 当空答卷归档掉。"""
+        self.fx.prepare()
+        res = self.fx.score()
+        self.assertFalse(res.get("passed"))
+        self.assertIn("RECEIPT_TEMPLATE_UNSCORED", res.get("codes") or [])
+        self.assertFalse(os.path.exists(self.fx.score_path()))
+        # 评审填好之后仍在同一轮正常评分通过
+        self.fx.submit()
+        again = self.fx.score()
+        self.assertTrue(again["passed"], again)
+        self.assertEqual(again.get("round"), 1)
+
 
 # ================================================================ schema
 class SchemaTests(unittest.TestCase):

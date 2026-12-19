@@ -234,7 +234,14 @@ def _gates_state_sha256(work_abs):
     norm_items = []
     for it in items:
         if isinstance(it, dict):
-            norm_items.append({"id": str(it.get("id") or ""), "status": str(it.get("status") or ""),
+            # signoff 是独立人工动作；R1 由 render --stage review 按本回执 score 结果派生
+            # （score 通过后还要重跑 review 才刷成 pass），proposal/stale 随阶段重跑变化。
+            # 把它们算进回执绑定会让正常流程 prepare->评审->签核->刷新R1 自己把回执判过期。
+            # 机器质检门禁（G0/G4..G17 等）仍逐条绑定，结论或细节变化照样判 GATES_STATE_CHANGED。
+            gid = str(it.get("id") or "")
+            if gid in ("signoff", "R1", "stale", "proposal"):
+                continue
+            norm_items.append({"id": gid, "status": str(it.get("status") or ""),
                                "detail": str(it.get("detail") or "")})
         else:
             norm_items.append(it)
@@ -245,15 +252,57 @@ def _gates_state_sha256(work_abs):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _normalize_qc_report(text):
+    """QC 报告里与评审结论有关的稳定内容：去掉流程噪声后再做摘要。
+
+    为什么不是整文件 sha256：重生成时「生成时间 / 运行编号 / 耗时台账 / 人工签核计数 /
+    R1 派生行」都会变；签一次 review 或重跑 --stage review 刷新 R1，整文件就变了，刚通过
+    的回执会被自己判成 QC_REPORT_CHANGED。这里保留门禁矩阵与结论正文（手工追加或改写
+    正文仍改变摘要），剔除由签核/计时/R1 派生的行与整节人工签核、耗时台账。
+    """
+    import re
+    out = []
+    skip_section = False
+    bt = chr(96)
+    drop_line = re.compile(
+        r"^(?:\| (?:项|闸|stage) \| (?:值|要求|结果|墙钟) \||\|---\|(?:---\|)+|" +
+        r"\| (?:生成时间|运行编号|门禁合计|人工签核) \||" +
+        r"\| " + bt + r"(?:stale|proposal|R1|signoff)" + bt + r" \||" +
+        r"- 快照时刻：|" +
+        r"> 本文件由 " + bt + r"render\.py --stage qa" + bt + ")")
+    concl_re = re.compile(
+        r"^- (?:\*\*)?(?:有条件通过|通过|未通过|未判定)(?:\*\*)?：")
+    for raw in str(text or "").splitlines():
+        s = raw.strip()
+        if s.startswith("## "):
+            skip_section = bool(re.match(r"^## (?:二、人工签核|三、耗时台账)", s))
+        if skip_section:
+            continue
+        if drop_line.match(s):
+            continue
+        s = re.sub(r"(用时|耗时)\s*[0-9.]+\s*s", r"\1 <t>s", s)
+        if not s:
+            # 空行只是排版：折叠掉（插入/删除表头块带来的空行不改变语义摘要）。
+            continue
+        if concl_re.match(s):
+            # 自动生成的结论行随 R1/签核状态翻转（通过/未通过/有条件通过）；只保留占位，
+            # 但**每一行都留一个占位**：手工追加一行伪造结论会多出占位 -> 摘要改变。
+            s = "<auto-conclusion>"
+        out.append(s)
+    return "\n".join(out).strip()
+
+
 def _qc_report_sha256(paths):
-    """QC-REPORT.md 当前内容的 sha256；不存在返回空串（=当时不存在）。"""
+    """QC-REPORT.md 的稳定内容摘要；不存在返回空串（=当时不存在）。"""
     p = EP._qc_report_path(paths)
     if not p or not os.path.isfile(p):
         return ""
     try:
-        return _sha256_bytes(_read_bytes(p))
+        text = _read_bytes(p).decode("utf-8", "replace")
     except OSError:
         return ""
+    norm = _normalize_qc_report(text)
+    return _sha256_bytes((norm if norm else text).encode("utf-8"))
 
 
 def _public_binding(bundle):
@@ -662,6 +711,17 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                                receipt_sha=receipt_sha)
     rid = meta.get("receiptId") if isinstance(meta, dict) else None
     raw_round = meta.get("round") if isinstance(meta, dict) else None
+
+    # 尚未填写的已发放模板（全部维度 score=null、无 issues、claimed=null）：score 只做
+    # 复算与归档，绝不能把一份空模板当成"评分不通过"去归档——那会白白消耗这一轮，
+    # 评审者随后填好的内容反而被判 RECEIPT_ALREADY_SCORED。直接拒绝，不写盘。
+    _dims = raw.get("dimensions") if isinstance(raw.get("dimensions"), dict) else {}
+    _scored = any(isinstance(v, dict) and v.get("score") is not None for v in _dims.values())
+    if (not _scored and raw.get("claimed") is None
+            and not (raw.get("issues") or [])):
+        return _invalid_result(["RECEIPT_TEMPLATE_UNSCORED"],
+                               "这份 REVIEW.json 仍是尚未填写的回执模板（没有维度评分）：由独立评审填写后再 score；本次不归档、不消耗轮次",
+                               receipt_sha=receipt_sha, round_no=raw_round, receipt_id=rid, stale=False)
 
     # ---- 发放记录 / 已评分记录 / 轮次 ----
     if not isinstance(meta, dict) or meta.get("schema") != 1 or not rid:
