@@ -54,10 +54,18 @@ class ChangekitTests(unittest.TestCase):
             self.assertIn("baseline", comp["checks"])
             self.assertIn("candidate", comp["checks"])
             self.assertTrue(r["verdict"]["filmcheckOk"], comp["checks"])
-            self.assertTrue(r["verdict"].get("previewBaselineOk"), "基线预览应有真实帧与联系表")
-            self.assertTrue(r["verdict"].get("previewCandidateOk"), "候选预览应有真实帧与联系表")
-            self.assertTrue(r["previews"]["baseline"]["frames"] and r["previews"]["candidate"]["frames"], "前后预览帧不能为空")
-            self.assertTrue(os.path.isfile(r["previews"]["candidate"]["sheet"]), "候选联系表实际存在")
+            # 预览依赖系统中文字体（filmkit.FONT_CANDIDATES）。CI 的 repo 任务只装 Python 依赖、
+            # 不装中文字体（该定位让 repo 保持裸环境，字体相关的真实渲染由 skill job 覆盖）。
+            # 仅对“找不到中文字体”这一环境原因显式 SKIP 预览断言；其它预览失败仍必须 FAIL。
+            prev_errors = " | ".join(str((comp.get("previews") or {}).get(k, {}).get("error") or "") for k in ("baseline", "candidate"))
+            preview_env_skipped = (not r["verdict"].get("previewBaselineOk")) and "找不到中文字体" in prev_errors
+            if preview_env_skipped:
+                print("  SKIP preview assertions（本环境无中文字体；不等于预览通过）：" + prev_errors[:100], flush=True)
+            else:
+                self.assertTrue(r["verdict"].get("previewBaselineOk"), "基线预览应有真实帧与联系表（非字体环境原因）：" + prev_errors[:300])
+                self.assertTrue(r["verdict"].get("previewCandidateOk"), "候选预览应有真实帧与联系表")
+                self.assertTrue(r["previews"]["baseline"]["frames"] and r["previews"]["candidate"]["frames"], "前后预览帧不能为空")
+                self.assertTrue(os.path.isfile(r["previews"]["candidate"]["sheet"]), "候选联系表实际存在")
             bdir = os.path.join(d, "work", "experiments", eid, "backup")
             self.assertTrue(os.path.isdir(bdir))
             self.assertEqual(os.listdir(bdir), [], "run 不应写备份/正式文件")

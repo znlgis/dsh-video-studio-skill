@@ -305,7 +305,7 @@ def run(project, eid, frames=2):
     meta["runs"] = list(meta.get("runs") or []) + [{"runId": run_id, "at": comp["at"], "verdict": comp["verdict"]}]
     meta["status"] = "tested" if hard_ok else "failed"
     _save(meta, d)
-    return {"ok": True, "id": eid, "runId": run_id, "compare": os.path.relpath(os.path.join(rdir, "COMPARE.json"), root).replace(os.sep, "/"), "verdict": comp["verdict"], "previews": {k: {kk: vv for kk, vv in (previews.get(k) or {}).items() if kk in ("ok", "sheet", "frames")} for k in ("baseline", "candidate")}}
+    return {"ok": True, "id": eid, "runId": run_id, "compare": os.path.relpath(os.path.join(rdir, "COMPARE.json"), root).replace(os.sep, "/"), "verdict": comp["verdict"], "previews": {k: {kk: vv for kk, vv in (previews.get(k) or {}).items() if kk in ("ok", "sheet", "frames", "error")} for k in ("baseline", "candidate")}}
 
 
 def apply(project, eid, confirm=False):
