@@ -153,10 +153,9 @@ Long films: `--stage frames --jobs 4` (parallel chunks by absolute frame number)
 index.js                      Plugin entry: mounts skills/ as a bundled skill root
 cordis.patch.yml              Composition patch (insert: video-studio)
 icon.svg / locale/*.json      Plugin page metadata (en / zh)
-skills/video-studio/          SKILL.md + references/ (30 docs) + scripts/ + assets/
+skills/video-studio/          SKILL.md + references/ (29 docs) + scripts/ + assets/
 schemas/*.json                design / proposal / film / footage / review contracts
 providers/*.js                Capability-tier routing and the optional native Host tools/commands
-clients/*.js                  Read-only review workbench (Host routes + browser bundle)
 tools/                        Repo-level checks: ci_check, estimate, golden_frames, refscan, asset_license
 docs/compatibility.md         Compatibility evidence report (generated)
 ```

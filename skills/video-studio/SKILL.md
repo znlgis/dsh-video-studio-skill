@@ -82,7 +82,7 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 | 某段多长/字幕放哪/配什么音效 | [shot-cards.md](references/shot-cards.md) |
 | 交给人在剪映里改 / 用了外部素材 | [export-handoff.md](references/export-handoff.md) |
 | 音乐卡点 / 动作语言不统一 | [beat-sync.md](references/beat-sync.md) |
-| 终检/回执/原生入口/受控修改/工作台 | [final-review.md](references/final-review.md) · [review-loop.md](references/review-loop.md) · [native-entry.md](references/native-entry.md) · [change-experiment.md](references/change-experiment.md) · [workbench.md](references/workbench.md) |
+| 终检/回执/原生入口/受控修改 | [final-review.md](references/final-review.md) · [review-loop.md](references/review-loop.md) · [native-entry.md](references/native-entry.md) · [change-experiment.md](references/change-experiment.md) |
 | 字幕按词折行 / cue 打到某个词 / 词级异常 | [word-timeline.md](references/word-timeline.md) |
 | 改了字段不知道要重跑什么 | [change-impact.md](references/change-impact.md) |
 | 怪问题（抖动/音轨断/字幕丢/越跑越慢） | [pitfalls.md](references/pitfalls.md) |

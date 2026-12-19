@@ -9,15 +9,11 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
-    "./client": "./clients/workbench-client.js",
     "./package.json": "./package.json"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web"
     },
     "compatibility": {
       "verified": [
@@ -65,7 +61,6 @@
     "diagnose": "node tools/diagnose.mjs",
     "host:contract": "node tools/host_contract_check.mjs",
     "native:selftest": "node tools/native_entry_selftest.mjs",
-    "workbench:selftest": "node --test tools/workbench_host_selftest.mjs tools/workbench_client_selftest.mjs tools/workbench_client_render_selftest.mjs",
     "native:host": "node tools/native_entry_host_check.mjs",
     "review:selftest": "python tools/reviewloop_selftest.py && python tools/review_integration_selftest.py",
     "compat:report": "node tools/compat_report.mjs"
@@ -74,7 +69,6 @@
     "index.js",
     "cordis.patch.yml",
     "providers",
-    "clients",
     "icon.svg",
     "README.en.md",
     "locale/*.json",

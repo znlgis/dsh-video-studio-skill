@@ -136,8 +136,6 @@ export function apply(ctx, config) {
   }
   // 可选原生入口：只给已经提供 tools/commands 的宿主；无服务或包内缺模块时静默降级，技能照常。
   attachNative(ctx, normalized?.native);
-  // 可选只读审片工作台：只在宿主提供 webServer 时注册三条已鉴权路由，不改变技能模式。
-  attachWorkbench(ctx, normalized);
   if (typeof registry?.registerProvider === "function") return;
   // 0.1.x 形态：没有 registerProvider 时才走老的 filesystem provider。
   // apply 必须同步返回，所以异步工作挂到浮空 Promise 上，并保证 reject 不会变成
@@ -149,16 +147,6 @@ export function apply(ctx, config) {
   applyLegacy(ctx).catch((error) => {
     warn(ctx, "回退到老版 filesystem provider 失败（本次只是空行）：" + errorText(error));
   });
-}
-
-/** 动态加载可选审片工作台；异常仅告警，不阻塞技能/原生工具。 */
-function attachWorkbench(ctx, normalized) {
-  if (!ctx || (typeof ctx.inject !== "function" && typeof ctx.webServer !== "object")) return;
-  import("./clients/workbench-host.js").then((mod) => {
-    if (typeof mod.registerWorkbench !== "function") return;
-    const handle = mod.registerWorkbench(ctx, normalized);
-    for (const line of handle?.warnings || []) warn(ctx, line);
-  }).catch((error) => warn(ctx, "审片工作台不可用，已仅保留技能模式：" + errorText(error)));
 }
 
 /** 动态加载可选 native 入口；不阻塞 apply，也不把任何失败抛回宿主。 */

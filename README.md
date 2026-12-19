@@ -235,14 +235,11 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage acce
 index.js                     插件入口：把 skills/ 挂成 bundled 技能根
 providers/flash.js           能力档位（fast/balanced/quality）→ 实现的解析层（无模型名/无凭证）
 providers/native-entry.js    可选 Host 原生入口（video_status/next/evidence/preview/experiment + /video-status、/video-next）
-clients/workbench-host.js    审片工作台只读 Host 路由（复用宿主 webServer 鉴权）
-clients/workbench-client.js  免构建客户端 bundle（sidebar.panellist + main，审片工作台）
-clients/workbench-core.js    工作台纯函数（路径白名单 / 资产魔数 / 概览归一化）
 cordis.patch.yml             组合包 patch（insert: video-studio）
 icon.svg / locale/*.json     插件页展示元数据
 skills/video-studio/
   SKILL.md                   主线：零拷贝上手 / 提案 / 设计 DSL / 八阶段 / 引擎 / 画质 / 声音 / 提示点 / 质检 / 升级
-  references/                （30 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
+  references/                （29 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
                              footage · hybrid-overlay · audio · audio-variation · sfx-design
                              web-engine · frame-qa · quality-gates · delivery-gates · word-timeline · change-impact
                              portrait-and-motion · machine-facts · pitfalls · script-index
@@ -251,7 +248,7 @@ skills/video-studio/
                              beat-sync（节拍网格 / beat 锚点 / 动效预设 / 参考片逆向）
                              shot-cards（10 张镜头配方卡）· export-handoff（剪辑清单 / 剪映草稿 / 素材授权）
                              native-entry（DSH Host 工具/斜杠命令/启用与边界）· review-loop（证据包、REVIEW.json 与服务端复算）
-                             change-experiment（受控 JSON 修改 / 沙盒前后对照 / 显式确认写回）· workbench（只读审片工作台接入与边界）
+                             change-experiment（受控 JSON 修改 / 沙盒前后对照 / 显式确认写回）
   scripts/intake.py          出片前问诊（固定 8 题 -> work/intake.json -> brief；含制作方式推荐与产线路由）
   scripts/propose.py         提案器（--brief/--revise/--confirm/--diff + 片间去重台账）
   scripts/designkit.py       设计 DSL（采样/校验/转计划/设计距离/字幕参数）
@@ -362,9 +359,6 @@ tools/native_entry_host_check.mjs 原生入口真实 DSH 宿主检查（真 tool
 tools/reviewloop_selftest.py 审片证据包/回执/复算/台账闭环自测（标准库；jsonschema 可选）
 tools/review_integration_selftest.py 审片闭环与 make/render 接线回归（next 阻断优先、只读、幂等重放）
 tools/changekit_selftest.py 受控修改沙盒回归（补丁白名单、前后预览、确认/过期/备份与写回）
-tools/workbench_host_selftest.mjs 工作台 Host 路由/聚合/鉴权与资产路径白名单自测（node --test）
-tools/workbench_client_selftest.mjs 工作台客户端 bundle 注册契约与槽位自测
-tools/workbench_client_render_selftest.mjs 工作台客户端沙箱状态流与渲染降级自测
 tools/platform_delivery_selftest.py 平台交付规格接入自测（解析优先级 / pass / skipped / fail / n/a / precheck / G17 报告，纯标准库）
 docs/compatibility.md        兼容性证据报告（生成物：DSH 版本 + 证据脚本 + 本轮真实执行结果）
 docs/OPEN-SOURCE-BENCHMARK.md 开源对标：20 个同类项目的优劣分析、8 项已落地增强的出处与未做清单（v3.9.0 的依据）

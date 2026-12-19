@@ -200,7 +200,7 @@ def t_syntax_js():
     # 诊断自检），以前一个都不在语法检查里；其中 compat_report.mjs 还没有任何 job 执行，
     # 语法错误只能等有人手跑 npm run compat:report 才暴露。
     js = ([p for p in ROOT.glob("*.js")] + sorted((ASSETS / "web").glob("*.js"))
-          + sorted((ROOT / "clients").glob("*.js")) + sorted((ROOT / "providers").glob("*.js"))
+          + sorted((ROOT / "providers").glob("*.js"))
           + sorted(TOOLS.glob("*.mjs")))
     # glob 匹配为空时不能算 PASS：文件被误删/路径写错时，"0 个 .js 全部通过" 是假绿
     # （实测把全部 .js 删掉后本项仍报 PASS）。至少要有插件入口与页面示例这两类。
@@ -550,7 +550,7 @@ def t_pack():
     # 列进来是给将来放效果图用的。**加 docs/ 的那次提交必须同时把 "docs" 写进 package.json 的
     # files**，否则本项会红且提示"这些文件在仓库里但没进包"——那不是误报，是这条派生检查在
     # 提醒你"文档站资源也该随包分发"（或者你根本不该把它放进仓库）。
-    shipped_dirs = ("skills", "schemas", "locale", "tools", "docs", "clients", "providers")
+    shipped_dirs = ("skills", "schemas", "locale", "tools", "docs", "providers")
     on_disk = []
     for d in shipped_dirs:
         base = ROOT / d
@@ -1142,7 +1142,6 @@ def t_surface_complete():
         (sorted((ROOT / "tools").glob("*.py")), "tools/%s"),
         (sorted((ROOT / "tools").glob("*.mjs")), "tools/%s"),
         (sorted((ROOT / "schemas").glob("*.json")), "schemas/%s"),
-        (sorted((ROOT / "clients").glob("*.js")), "clients/%s"),
         (sorted((ROOT / "providers").glob("*.js")), "providers/%s"),
     ]
     # 同型的"扫不到就过"：四个 glob 各自为空时，for 一次都不进，bad 恒为空，本项会打印
@@ -1174,9 +1173,10 @@ def t_surface_complete():
         bad.append("references/（整节没提）")
     assert not bad, ("README 文件结构块漏列 %d 项：%s"
                      % (len(bad), "、".join(bad[:10])))
+    by_pat = {pat: files for files, pat in groups}
     return "文件结构块覆盖 %d 个脚本 / %d 个工具 / %d 份契约 / %d 篇参考文档 / %d 个插件模块" % (
-        len(groups[0][0]), len(groups[1][0]) + len(groups[2][0]),
-        len(groups[3][0]), covered_refs, len(groups[4][0]) + len(groups[5][0]))
+        len(by_pat["scripts/%s"]), len(by_pat["tools/%s"]),
+        len(by_pat["schemas/%s"]), covered_refs, len(by_pat["providers/%s"]))
 
 
 _ORDINAL_RE = re.compile(r"第\s*\d+(?:\s*[、,，/]\s*\d+)*(?:\s*[–\-~至]\s*\d+)?\s*(?:条|项)")
