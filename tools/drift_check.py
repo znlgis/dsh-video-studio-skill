@@ -67,6 +67,15 @@ _REF_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-:])((?:skills/video-studio/)?(?:scripts|tools|assets)/[A-Za-z0-9_.\-/]+)")
 _URL_RE = re.compile(r"https?://\S+")
 _PLACEHOLDER_CHARS = set("{}*<>")
+# 文档还会写 DSH 宿主的运行时服务/事件路径（例如“给 systemPrompt 桩 tools/section/getSectionOrder”、
+# “ctx 的 tools/commands 服务”“tools/result 事件”）。它们不是本仓库文件，不该被存在性检查误判为
+# 缺失实现。只豁免这些确定的 DSH API 名；真仓库路径（tools/xxx.py、scripts/xxx.py）不受影响。
+_DSH_RUNTIME_REFS = frozenset({
+    "tools/commands",
+    "tools/result",
+    "tools/fs/agents/workingDirectory",
+    "tools/section/getSectionOrder",
+})
 
 
 class DriftError(Exception):
@@ -222,6 +231,8 @@ def scan_path_refs(root, verbose=False):
                 rel = m.group(1).rstrip(".,;:!?、。；：）)】」”’'")
                 if not rel or any(ch in rel for ch in _PLACEHOLDER_CHARS):
                     continue
+                if rel in _DSH_RUNTIME_REFS:
+                    continue                       # DSH 运行时服务/事件名，不是仓库文件
                 cands = _resolve_doc_path(root, rel)
                 checked.append({"path": rel_doc, "line": line_no, "target": rel})
                 if not any(c.exists() for c in cands):
@@ -385,6 +396,15 @@ def _selftest():
         rep = check(root)
         ok("7 文档引用不存在的 tools/ghost.py 报 error",
            any("tools/ghost.py" in e["message"] for e in rep["errors"]))
+
+    # 7b) DSH 运行时服务/事件路径（tools/commands、tools/result 等）不是仓库文件，不误报
+    with tempfile.TemporaryDirectory() as td:
+        root = _fixture(td, cases=3,
+                        missing_line="调用 tools/commands 服务；订阅 tools/result 事件；"
+                                     "桩 tools/section/getSectionOrder；依赖 tools/fs/agents/workingDirectory。\n")
+        rep = check(root)
+        ok("7b DSH 运行时服务名不误报为缺失文件", not any(
+            e["code"] == "missing_referenced_file" for e in rep["errors"]))
 
     # 8) 序数（第 54 条）不当成总数
     with tempfile.TemporaryDirectory() as td:

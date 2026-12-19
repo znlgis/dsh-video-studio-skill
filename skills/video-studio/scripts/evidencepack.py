@@ -378,13 +378,17 @@ def _row(source, level, code, message, scenes=None, scene=None, at=None, **extra
 
 
 def _push(raw, dropped, row):
-    """每个 (source, level) 有上限；超出计数，保证输出有界。"""
+    """每个 (source, level) 有上限；只把超限被拒绝的行计入 dropped，保证输出有界。
+
+    dropped 记录的是「丢了多少条」，不是「尝试了多少条」。上限要按「已接受 + 已丢弃」
+    计算：曾经把接受数也写进 dropped 导致未截断的工程被标成截断；只改写成只在超限时
+    累加则 dropped.get(key) 恒为 0，上限永远不会触发（大批量会一路到全局 MAX_EVIDENCE）。
+    """
     key = (row["source"], row["level"])
-    n = dropped.get(key, 0)
-    if n >= MAX_PER_SOURCE_LEVEL:
-        dropped[key] = n + 1
+    accepted = sum(1 for r in raw if r["source"] == row["source"] and r["level"] == row["level"])
+    if accepted + dropped.get(key, 0) >= MAX_PER_SOURCE_LEVEL:
+        dropped[key] = dropped.get(key, 0) + 1
         return False
-    dropped[key] = n + 1
     raw.append(row)
     return True
 

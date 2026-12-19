@@ -97,6 +97,40 @@ class ChangekitTests(unittest.TestCase):
                 self.assertEqual(a["error"], "target_changed")
                 with open(film, encoding="utf-8") as fh: self.assertEqual(json.load(fh)["title"], original_title)
 
+    def test_candidate_changed_after_run_is_rejected(self):
+        """run 后偷偷改 candidate 不能借已通过的 status=tested 写回（TOCTOU）。"""
+        with tempfile.TemporaryDirectory() as d:
+            self._project(d)
+            film = os.path.join(d, "film.json")
+            original = _sha(film)
+            c = CK.create(d); eid = c["id"]
+            CK.patch(d, eid, [{"op": "set", "path": "/title", "value": "已验证标题"}])
+            r = CK.run(d, eid, frames=1)
+            if not r["verdict"]["hardChecksOk"]:
+                self.skipTest("本环境硬检查未通过，无法验证成功路径的篡改拒绝")
+            cand = os.path.join(d, "work", "experiments", eid, "candidate", "film.json")
+            with open(cand, encoding="utf-8") as fh: doc = json.load(fh)
+            doc["title"] = "测试后植入的未验证内容"
+            with open(cand, "w", encoding="utf-8") as fh: json.dump(doc, fh, ensure_ascii=False)
+            a = CK.apply(d, eid, confirm=True)
+            self.assertFalse(a["ok"], "被篡改的候选不应写回")
+            self.assertEqual(a["error"], "candidate_changed")
+            self.assertEqual(_sha(film), original, "拒绝后正式文件不应变化")
+            self.assertFalse(CK.apply(d, eid, confirm=True)["ok"], "失败后不能留下可重试应用状态")
+
+    def test_patch_clears_previous_test_result(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._project(d)
+            c = CK.create(d); eid = c["id"]
+            CK.patch(d, eid, [{"op": "set", "path": "/title", "value": "先测这版"}])
+            r = CK.run(d, eid, frames=1)
+            if not r["verdict"]["hardChecksOk"]:
+                self.skipTest("本环境硬检查未通过")
+            CK.patch(d, eid, [{"op": "set", "path": "/title", "value": "再改一版未测"}])
+            a = CK.apply(d, eid, confirm=True)
+            self.assertFalse(a["ok"], "patch 后旧 tested 必须失效")
+            self.assertNotEqual(_sha(os.path.join(d, "film.json")), _sha(os.path.join(d, "work", "experiments", eid, "candidate", "film.json")))
+
     def test_discard_is_marker_only(self):
         with tempfile.TemporaryDirectory() as d:
             self._project(d); eid = CK.create(d)["id"]

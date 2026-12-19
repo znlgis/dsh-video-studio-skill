@@ -2151,7 +2151,7 @@ def t_removed_apis_fail_closed():
     # ② stylekit CLI 三个动作必须非零退出（不许假绿/NameError traceback）
     for flag in ("--list", "--lint"):
         p = _sp.run([sys.executable, os.path.join(HERE, "stylekit.py"), flag],
-                    capture_output=True, text=True, timeout=60)
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         assert p.returncode == 2, "stylekit.py %s 应 exit 2（能力已移除），实际 %d" % (flag, p.returncode)
         assert "Traceback" not in (p.stderr or ""), "stylekit.py %s 不该抛 traceback" % flag
     # ③ filmkit 的静默回落必须改成明确报错
@@ -2165,7 +2165,7 @@ def t_removed_apis_fail_closed():
             raise AssertionError("%s 在无设计时静默返回了兜底主题（模板残留）" % fn.__name__)
     # ④ designkit 的配色采样示例不许崩（--list-palettes 曾 KeyError: family）
     p = _sp.run([sys.executable, os.path.join(HERE, "designkit.py"), "--list-palettes", "--json"],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert p.returncode == 0, "designkit.py --list-palettes 崩了：%s" % (p.stderr or p.stdout)[:200]
     return "resolve_script_style/CLI/filmkit 全部 fail-closed；--list-palettes 可跑"
 
@@ -2200,8 +2200,24 @@ def t_audio_overrides():
     R._apply_audio_overrides(s2, plan)
     assert s2["music"]["gain_db"] == -1.0 and s2["sfx"]["enabled"] is True, \
         "film.json 的显式值被 design 覆盖了：%r" % (s2,)
-    return "design.audio -> plan -> script 贯通；film.json 显式值优先"
-
+    # 设计说 sfx.enabled=false 时，不能只挡 film.json 的 cues：scenes.py/页面钩子与旧 sfx.wav
+    # 也都必须被拦下，否则用户关掉开关仍能听见音效（静默无效）。
+    with tempfile.TemporaryDirectory() as tmpd:
+        work = os.path.join(tmpd, "work")
+        os.makedirs(work)
+        with open(os.path.join(work, "design.json"), "w", encoding="utf-8") as fh:
+            json.dump(d, fh, ensure_ascii=False)
+        film = {"title": "停用音效", "lines": [{"id": "l01", "text": "测试旁白。", "kind": "hook"}],
+                "sfx": {"cues": [{"at": "l01", "type": "impact"}]}}
+        tl = {"total": 3.0, "fps": 30, "scenes": [{"id": "l01", "start": 0.0, "end": 3.0, "type": "statement"}]}
+        cues = R.st_cues(dict(film), work, tl, engine="pil")
+        assert not cues.get("cues"), "sfx.enabled=false 时 film.json 的 cues 仍被登记：%r" % (cues,)
+        stale = os.path.join(work, "sfx.wav")
+        with open(stale, "wb") as fh:
+            fh.write(b"stale")
+        R.st_sfx(dict(film), work, tl)
+        assert not os.path.exists(stale), "sfx.enabled=false 时旧 sfx.wav 没被清理（音频阶段会继续混入）"
+    return "design.audio -> plan -> script 贯通；film.json 显式值优先；sfx.enabled=false 不出 cues/sfx"
 
 def t_design_ledger():
     """66 片间去重台账：确认过的设计要记住，下次提案主动避开；可关可查。
@@ -4856,7 +4872,11 @@ def t_make_state_machine():
     #    换了题材也换不掉旧答案，而且报的错还是上一轮那句（用户以为改的没生效）。
     assert "本次 --brief 只作补充" in src, \
         "定稿后改了 --brief 却没有提示（静默按旧答案走）"
-    return "无剧本指 script / 有剧本指 intake / 门禁摘要保留 fail+skipped / 定稿后 --set 与产线重判"
+    # ⑦ 缺必答题的提示正则曾被双重转义（r"...\\d+" 匹配字面反斜杠），永远解析不到题名，
+    #    --json 的 missing 恒为“见日志”。上游实际输出：还没答完（2）：mode / voice。
+    m = re.search(r"还没答完（\d+）：([^\n]+)", "还没答完（2）：mode / voice")
+    assert m and m.group(1) == "mode / voice", "缺题提示正则又坏了：解析不到题名"
+    return "无剧本指 script / 有剧本指 intake / 门禁摘要保留 fail+skipped / 定稿后 --set 与产线重判 / 缺题名可解析"
 
 
 def t_ffmpeg_priority_order():
@@ -6077,6 +6097,19 @@ def t_module_selftests():
             skipped.append(name)
         else:
             passed.append(name)
+    # 141 附带：子进程文本模式必须显式 UTF-8 + errors=replace。Windows 中文 locale 的默认
+    # 编码是 GBK，读含非 GBK 字节（中文路径 ffmpeg 输出 / UTF-8 Python 错误信息）的子进程
+    # stdout 时 reader 线程会抛 UnicodeDecodeError，p.stdout 直接变 None（returncode 仍为 0，
+    # 静默丢输出，重则管道堵死）。ci_check 用 AST 扫全仓；这里真跑一次证明替换路径能读回。
+    probe = ("import sys; sys.stdout.buffer.write(b'\\xe4\\xb8\\xad\\x80\\xff')")
+    try:
+        p = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30)
+    except Exception as exc:  # noqa: BLE001
+        raise AssertionError("子进程 UTF-8 文本模式失败：%s" % exc) from None
+    assert p.returncode == 0, "子进程文本探针退出码 %r" % p.returncode
+    assert p.stdout and "中" in p.stdout, \
+        "非 UTF-8 字节把 stdout 整段吃掉了（应为 UTF-8 + errors=replace）：%r" % (p.stdout,)
     if failed:
         raise AssertionError("；".join(failed[:4]))
     detail = "%d/%d 模块自测通过（%s）" % (len(passed), len(mods), "/".join(passed))

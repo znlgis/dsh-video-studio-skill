@@ -710,7 +710,7 @@ def _ensure_intake(a, brief):
     rc, tail, out = _run("intake.py", ["--work", a.work, "--finalize"], "intake-finalize", work=a.work)
     if rc == 2:
         # 还缺必答题：把缺的题名点出来（这是"要用户回答"，不是错误）
-        m = re.search(r"还没答完（\\d+）：([^\\n]+)", out)
+        m = re.search(r"还没答完（\d+）：([^\n]+)", out)
         _missing_hint = m.group(1) if m else "见日志"
         _next = ('python <SKILL_DIR>/scripts/make.py auto --brief "<一句话>" '
                  '--set topic:<答案> [--set duration:30s ...]')

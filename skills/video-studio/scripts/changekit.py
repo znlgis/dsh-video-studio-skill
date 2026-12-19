@@ -187,6 +187,8 @@ def patch(project, eid, ops):
     _write_json(os.path.join(d, "candidate", meta["file"]), new)
     meta["revision"] = int(meta.get("revision") or 0) + 1
     meta["status"] = "patched"
+    # 改动后旧的测试结论不再对应当前候选：apply 只认最近一次 run 的摘要。
+    meta.pop("tested", None)
     _save(meta, d)
     return {"ok": True, "id": eid, "revision": meta["revision"], "status": "patched"}
 
@@ -212,10 +214,15 @@ def _check_film(film_path, cwd):
     return _cli("filmcheck.py", [film_path, "--json"], cwd, 60)
 
 
-def _check_precheck(film_path, design_path, cwd):
+def _check_precheck(film_path, design_path, cwd, work=None):
     args = [film_path, "--json"]
     if design_path and os.path.isfile(design_path):
         args += ["--design", design_path]
+    # 不传 --work 时 precheck 把 --design 的父目录当 work 目录，design 实验的副本在
+    # work/experiments/<id>/{baseline,candidate}/ 下，于是读不到真实工程的 intake/timeline，
+    # 平台 G17、实测时长等上下文全部丢失。显式指回项目的 work 目录。
+    if work:
+        args += ["--work", work]
     return _cli("precheck.py", args, cwd, 60)
 
 
@@ -271,9 +278,9 @@ def run(project, eid, frames=2):
     else:
         film_p = os.path.join(root, "film.json")
         checks["baseline"] = {"filmcheck": _check_film(film_p, root),
-                              "precheck": _check_precheck(film_p, os.path.join(bdir, fname), root)}
+                              "precheck": _check_precheck(film_p, os.path.join(bdir, fname), root, work=os.path.join(root, "work"))}
         checks["candidate"] = {"filmcheck": _check_film(film_p, root),
-                               "precheck": _check_precheck(film_p, os.path.join(cdir, fname), root)}
+                               "precheck": _check_precheck(film_p, os.path.join(cdir, fname), root, work=os.path.join(root, "work"))}
         film = _read_json(film_p) if os.path.isfile(film_p) else {}
         pre_b = _preview(base_doc, film, os.path.join(rdir, "before"), root, frames)
         pre_a = _preview(cand_doc, film, os.path.join(rdir, "after"), root, frames)
@@ -304,6 +311,14 @@ def run(project, eid, frames=2):
     _write_json(os.path.join(rdir, "COMPARE.json"), comp)
     meta["runs"] = list(meta.get("runs") or []) + [{"runId": run_id, "at": comp["at"], "verdict": comp["verdict"]}]
     meta["status"] = "tested" if hard_ok else "failed"
+    # 应用前要证明写回的正是这次检查过的字节（防止 run 之后手改 candidate / 检查用副本）。
+    meta["tested"] = {
+        "runId": run_id,
+        "revision": int(meta.get("revision") or 0),
+        "candidateSha256": _sha(os.path.join(cdir, fname)),
+        "designSha256": _sha(os.path.join(d, "design.json")),
+        "filmSha256": _sha(os.path.join(root, "film.json")),
+    }
     _save(meta, d)
     return {"ok": True, "id": eid, "runId": run_id, "compare": os.path.relpath(os.path.join(rdir, "COMPARE.json"), root).replace(os.sep, "/"), "verdict": comp["verdict"], "previews": {k: {kk: vv for kk, vv in (previews.get(k) or {}).items() if kk in ("ok", "sheet", "frames", "error")} for k in ("baseline", "candidate")}}
 
@@ -324,10 +339,29 @@ def apply(project, eid, confirm=False):
     cand = os.path.join(d, "candidate", meta["file"])
     if not os.path.isfile(cand):
         return {"ok": False, "error": "candidate_missing"}
+    tested = meta.get("tested") if isinstance(meta.get("tested"), dict) else None
+    if not tested or tested.get("runId") != ((meta.get("runs") or [{}])[-1] or {}).get("runId"):
+        return {"ok": False, "error": "candidate_not_tested",
+                "message": "缺少可核对的测试摘要（旧实验或测试后被改过），请重新 run 再 apply"}
+    if int(tested.get("revision") or -1) != int(meta.get("revision") or 0) \
+            or tested.get("candidateSha256") != _sha(cand):
+        return {"ok": False, "error": "candidate_changed",
+                "message": "候选文件在测试后被修改，与通过检查的内容不一致；请重新 run 再 apply"}
+    # film.json 预览/precheck 用的是实验目录里的 design.json 快照；design 改动和正式设计变化都必须使结论失效。
+    if tested.get("designSha256") != _sha(os.path.join(d, "design.json")) \
+            or tested.get("filmSha256") != _sha(os.path.join(root, "film.json")):
+        return {"ok": False, "error": "context_changed",
+                "message": "实验的设计快照或正式剧本在测试后发生变化，请重新 create/run"}
     os.makedirs(os.path.join(d, "backup"), exist_ok=True)
     bname = "backup-" + os.path.basename(rel)
-    shutil.copy2(target, os.path.join(d, "backup", bname))
-    shutil.copy2(cand, target)
+    bpath = os.path.join(d, "backup", bname)
+    btmp = bpath + ".tmp"
+    shutil.copy2(target, btmp)
+    os.replace(btmp, bpath)
+    # 先写同目录临时文件再原子替换，避免 copy2 中途失败把正式文件截成半截。
+    ctmp = target + ".changekit.tmp"
+    shutil.copy2(cand, ctmp)
+    os.replace(ctmp, target)
     meta["applied"] = True
     meta["status"] = "applied"
     meta["appliedAt"] = _now()

@@ -1151,7 +1151,12 @@ def st_cues(script, work, tl, engine="pil", deterministic=False):
     else:
         beat_data = None
     bus = K.CueBus(tl["scenes"], tl["total"], beat_data=beat_data)
+    # enabled=false 必须关掉全部提示点来源（film.json / scenes.py cues() / 页面导出），
+    # 否则关开关只挡住 film.json 的 cues，钩子和旧 sfx.wav 仍会出声。
+    if not isinstance(script.get("_style"), dict):
+        resolve_style(script, work, verbose=False)
     sfx_cfg = script.get("sfx") or {}
+    sfx_enabled = sfx_cfg.get("enabled", True) is not False
     skipped = []
 
     def _extend_safe(items, src):
@@ -1223,6 +1228,11 @@ def st_cues(script, work, tl, engine="pil", deterministic=False):
             n_web += 1
         events = from_web.get("events") or []
         print("   页面导出 %d 个提示点 / %d 个视觉事件" % (n_web, len(events)))
+
+    if not sfx_enabled:
+        print("   音效已关闭（sfx.enabled=false）：跳过 film.json / scenes.py / 页面导出的全部提示点")
+        payload = bus.write(os.path.join(work, "cues.json"), duration=tl["total"], events=events)
+        return payload
 
     if skipped:
         print("   [WARN] %d 条提示点被跳过（场景 id 对不上，通常是改了剧本没同步 film.json）：" % len(skipped))
@@ -1456,6 +1466,14 @@ def st_sfx(script, work, tl):
     段落边界前的转场音效自动让位（不与配乐过门撞车）。
     """
     print("== SFX")
+    if not isinstance(script.get("_style"), dict):
+        resolve_style(script, work, verbose=False)
+    if (script.get("sfx") or {}).get("enabled", True) is False:
+        stale = os.path.join(work, "sfx.wav")
+        if os.path.exists(stale):
+            os.remove(stale)
+        print("   音效已关闭（sfx.enabled=false）：不出音效轨，已清理旧 sfx.wav")
+        return None
     cues_path = os.path.join(work, "cues.json")
     if not os.path.exists(cues_path):
         print("   没有 cues.json（先跑 --stage cues），本次不出音效轨")
@@ -1567,7 +1585,10 @@ def st_audio(tl, work, script):
 
     sfx = None
     sfx_path = os.path.join(work, "sfx.wav")
-    if os.path.exists(sfx_path):
+    sfx_enabled = (script.get("sfx") or {}).get("enabled", True) is not False
+    if not sfx_enabled:
+        print("   音效: 已关闭（sfx.enabled=false），不混入 sfx.wav，也不启用旧版 whoosh")
+    elif os.path.exists(sfx_path):
         sfx, _ = K.wav_read(sfx_path)
         print("   音效: sfx.wav（按 cues.json 合成）")
     elif script.get("whoosh", True) and not os.path.exists(os.path.join(work, "cues.json")):

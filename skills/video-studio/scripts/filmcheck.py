@@ -388,11 +388,13 @@ SCRIPT_SPEC = {
             # map / default 是设备 -> edge voice id 的映射表，内容自由：
             "map": {"t": "dict", "open": "dict"},
             "default": {"t": "str"},
-            "auto": {"t": "bool"},
-            "jitter": {"t": "num", "min": 0.0},
-            "max_distinct": {"t": "int", "min": 1, "max": 8},
-            "rate_range": {"t": "list", "len": 2},
-            "cps_band": {"t": "list", "len": 2},
+            # 顶层 voice 的策略字段目前没有消费者：voice_plan 只读 style_plan.voice.policy
+            # （design.audio.voice.*）。标 inert 让「写了不生效」在预检时可见，类型/长度仍照查。
+            "auto": {"t": "bool", "inert": "顶层 voice.auto 不生效；语气策略来自 design.audio.voice（用 propose.py 提案确认）"},
+            "jitter": {"t": "num", "min": 0.0, "inert": "顶层 voice.jitter 不生效；请改 work/design.json 的 audio.voice.jitter（或重新提案）"},
+            "max_distinct": {"t": "int", "min": 1, "max": 8, "inert": "顶层 voice.max_distinct 不生效；请改 work/design.json 的 audio.voice.max_distinct"},
+            "rate_range": {"t": "list", "len": 2, "inert": "顶层 voice.rate_range 不生效；voice_plan 目前不接收该策略"},
+            "cps_band": {"t": "list", "len": 2, "inert": "顶层 voice.cps_band 不生效；voice_plan 目前不消费该字段"},
         }},
         "rate": {"t": "str", "pattern": RATE_RE, "example": "+6%"},
         "pitch": {"t": "str", "pattern": PITCH_RE, "example": "+0Hz"},

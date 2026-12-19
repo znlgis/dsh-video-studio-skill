@@ -153,8 +153,10 @@ Long films: `--stage frames --jobs 4` (parallel chunks by absolute frame number)
 index.js                      Plugin entry: mounts skills/ as a bundled skill root
 cordis.patch.yml              Composition patch (insert: video-studio)
 icon.svg / locale/*.json      Plugin page metadata (en / zh)
-skills/video-studio/          SKILL.md + references/ (26 docs) + scripts/ + assets/
-schemas/*.json                design / proposal / film / footage contracts
+skills/video-studio/          SKILL.md + references/ (30 docs) + scripts/ + assets/
+schemas/*.json                design / proposal / film / footage / review contracts
+providers/*.js                Capability-tier routing and the optional native Host tools/commands
+clients/*.js                  Read-only review workbench (Host routes + browser bundle)
 tools/                        Repo-level checks: ci_check, estimate, golden_frames, refscan, asset_license
 docs/compatibility.md         Compatibility evidence report (generated)
 ```
@@ -185,7 +187,7 @@ On Windows, `FILMKIT_FFMPEG` overrides the ffmpeg path; font candidates live in
 The criterion is `engines.dsh` in `package.json`: `>=0.1.0-rc.6 <0.4.0-0` (prereleases included).
 The DSH loader reads `engines.dsh` and ignores `peerDependencies`.
 
-Verified on DSH Desktop **0.3.0-rc.1**: `node tools/host_contract_check.mjs` asks the running
+Latest verified on DSH Desktop **0.3.0-rc.4**; earlier verifications include **0.3.0-rc.1**: `node tools/host_contract_check.mjs` asks the running
 installation itself — `dsh-app-boot`'s `evaluatePluginCompatibility()` accepts this package, and on a
 real `ctx.skills` registry (real `cordis.Context` + real `SkillRegistry`) `list()` returns
 `video-studio` and `get()` returns a body byte-identical to the on-disk `SKILL.md`. It exits 3 when no

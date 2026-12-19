@@ -294,6 +294,20 @@ async function main() {
       check(typeof n.hint === "string" && n.hint.includes("SKILL_DIR"), "video_next 解释 <SKILL_DIR> 占位符");
       const rel = await getTool("video_next").execute({ project: "." }, exec);
       check(rel.ok === true && rel.project.root === project, "相对 project 按会话工作目录解析");
+      // config.projectRoot 只作「未显式传 project」时的默认项目；显式相对 project 的锚点仍是
+      // 会话 workingDirectory，与工具描述/命令口径一致，否则会静默解析到另一个项目。
+      {
+        const alt = makeStubCtx(project);
+        const altHandle = mod.applyNative(alt.ctx, { projectRoot: fixture }, { runner: standardFakeRunner() });
+        const altExec = { agent: { session: {} }, signal: new AbortController().signal };
+        const altRel = await alt.tools.get("video_next").execute({ project: "." }, altExec);
+        eq(altRel.ok, true, "有 config.projectRoot 时显式相对 project 仍成功");
+        eq(altRel.project?.root, project, "显式相对 project 锚定会话工作目录（不是 config.projectRoot）");
+        const altDefault = await alt.tools.get("video_next").execute({}, altExec);
+        eq(altDefault.ok, true, "有 config.projectRoot 时省略 project 使用配置目录");
+        eq(altDefault.project?.root, fixture, "省略 project 回退 config.projectRoot");
+        await altHandle.dispose();
+      }
       const missingProject = await getTool("video_next").execute({ project: join(fixture, "no-such-project") }, exec);
       eq(missingProject.ok, false, "不存在项目返回 ok=false");
       eq(missingProject.code, "project_not_found", "不存在项目 code=project_not_found");

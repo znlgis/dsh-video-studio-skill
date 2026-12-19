@@ -389,7 +389,8 @@ class EvidencePackTests(unittest.TestCase):
         codes = {e["code"] for e in r["evidence"]}
         self.assertIn("EXTRACTION_FAILED:deep", codes)
         self.assertIn("GATE_FAIL:G9", codes, "一个源坏了不应丢别的源")
-        self.assertIn("deep", r["truncated"]["dropped"].keys() | {"deep"})
+        self.assertNotIn("deep", r["truncated"]["dropped"], "未超限的源不该出现在 dropped 计数里")
+        self.assertFalse(r["truncated"]["evidence"], "正常证据量不应被标成截断")
         # structurally wrong deep / text_layout
         _wj(os.path.join(self.fx.work, "qa", "deep.json"), {"errors": "not-a-list", "warnings": []})
         _wj(os.path.join(self.fx.work, "qa", "text_layout.json"), ["not", "an", "object"])
@@ -456,6 +457,8 @@ class EvidencePackTests(unittest.TestCase):
             self.assertTrue(all(e["level"] == "skipped" for e in r["evidence"]))
             self.assertIn("VISUAL_EVIDENCE_UNAVAILABLE", {e["code"] for e in r["evidence"]})
             self.assertEqual(r["counts"]["error"], 0)
+            self.assertFalse(r["truncated"]["evidence"], "空工程没有丢证据，不应标记截断")
+            self.assertEqual(r["truncated"]["dropped"], {}, "空工程的 dropped 必须为 0")
         finally:
             shutil.rmtree(empty_root, ignore_errors=True)
 
@@ -472,6 +475,25 @@ class EvidencePackTests(unittest.TestCase):
             md = fh.read()
         self.assertLess(len(md), 20000)
         self.assertIn("EVIDENCE.json", md)
+
+    def test_07_truncation_counts_only_dropped_rows(self):
+        """正常工程（未超 MAX_PER_SOURCE_LEVEL）不得被标成截断；超限时 dropped 只计拒绝行。"""
+        # 5 条 warning，远小于每源上限：应全部收下，dropped 为空
+        self.fx.write_deep(warnings=["低量警告 %d t=%.2fs" % (i, i * 0.1) for i in range(5)])
+        r = EP.build(work=self.fx.work)
+        self.assertFalse(r["truncated"]["evidence"], "5 条 warning 不该触发截断标记")
+        self.assertEqual(r["truncated"]["dropped"], {}, "未丢弃任何行时 dropped 应为空")
+        self.assertNotIn("部分明细已截断", r["message"], "正常证据包的摘要不应声称截断")
+        self.assertEqual(r["counts"]["warning"], 8, "fixture 自带 3 条 warning + 本轮 5 条应全部保留")
+        # 超限 1 条：恰好只丢 1 条，而不是把接受的行也计进 dropped
+        n = EP.MAX_PER_SOURCE_LEVEL + 1
+        self.fx.write_deep(warnings=["超限警告 %d t=%.2fs" % (i, i * 0.01) for i in range(n)])
+        r = EP.build(work=self.fx.work)
+        self.assertTrue(r["truncated"]["evidence"])
+        self.assertEqual(r["truncated"]["dropped"].get("deep"), 1,
+                         "超限 1 条时 dropped 应恰为 1（实际 %r）" % (r["truncated"]["dropped"],))
+        self.assertEqual(r["truncated"]["dropped"]["deep"], n - EP.MAX_PER_SOURCE_LEVEL)
+        self.assertIn("部分明细已截断", r["message"])
 
     def test_06_cli_json_and_exit_codes(self):
         rc, out = _silent(EP.main, ["query", "--work", self.fx.work, "--json"])

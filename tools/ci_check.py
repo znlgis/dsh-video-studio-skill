@@ -200,12 +200,14 @@ def t_syntax_js():
     # 诊断自检），以前一个都不在语法检查里；其中 compat_report.mjs 还没有任何 job 执行，
     # 语法错误只能等有人手跑 npm run compat:report 才暴露。
     js = ([p for p in ROOT.glob("*.js")] + sorted((ASSETS / "web").glob("*.js"))
-          + sorted((ROOT / "clients").glob("*.js")) + sorted(TOOLS.glob("*.mjs")))
+          + sorted((ROOT / "clients").glob("*.js")) + sorted((ROOT / "providers").glob("*.js"))
+          + sorted(TOOLS.glob("*.mjs")))
     # glob 匹配为空时不能算 PASS：文件被误删/路径写错时，"0 个 .js 全部通过" 是假绿
     # （实测把全部 .js 删掉后本项仍报 PASS）。至少要有插件入口与页面示例这两类。
     assert js, "没找到任何 .js（index.js / assets/web/*.js）：路径写错或文件被删，本项等于没查"
     for p in js:
-        r = subprocess.run([node, "--check", str(p)], capture_output=True, text=True)
+        r = subprocess.run([node, "--check", str(p)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
         assert r.returncode == 0, "%s: %s" % (p.name, (r.stderr or r.stdout).strip()[:300])
     # 语法过了不等于能挂上技能：DSH 0.2.x 换成了 ctx.skills.registerProvider，
     # 而旧入口仍只走 0.1.x 的 dsh-skill-filesystem.apply()——在 0.2.2-rc.5 上
@@ -474,8 +476,35 @@ def t_deps():
                     bad_stdio.append("%s:%d 的 %s() 没带 errors=replace（遇到不支持字符会炸）"
                                      % (p.name, call.lineno, fn.name))
     assert not bad_stdio, "；".join(sorted(set(bad_stdio))[:6])
-    return ("白名单：stdlib + %s；stdio reconfigure 都带 isatty + errors=replace"
-            % "/".join(sorted(ALLOWED_THIRD_PARTY)))
+    # 子进程文本模式必须是显式 UTF-8 + errors=replace：Windows 的默认 locale 是 GBK，
+    # 收到非 GBK 字节（中文路径的 ffmpeg/yt-dlp 输出、或 UTF-8 的 Python 错误信息）时
+    # stdout/stderr 的 reader 线程会抛 UnicodeDecodeError，p.stdout 变成 None（静默丢输出，
+    # 严重时读线程死亡后管道写满挂住），而 returncode 仍是 0。全仓 text=True 直接调用都受此约束。
+    bad_text = []
+    for p in _py_files():
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            kws = {k.arg: k.value for k in node.keywords if k.arg}
+            def _is_true(v):
+                return isinstance(v, ast.Constant) and v.value is True
+            if not (_is_true(kws.get("text")) or _is_true(kws.get("universal_newlines"))):
+                continue
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+            if name not in ("run", "Popen", "check_output", "check_call", "call"):
+                continue
+            enc = kws.get("encoding")
+            err = kws.get("errors")
+            ok_enc = isinstance(enc, ast.Constant) and isinstance(enc.value, str) and enc.value.lower().replace("_", "-") in ("utf-8", "utf8")
+            ok_err = isinstance(err, ast.Constant) and err.value == "replace"
+            if not (ok_enc and ok_err):
+                bad_text.append("%s:%d 的 subprocess.%s(text=True) 必须带 encoding='utf-8' 与 errors='replace'"
+                                 % (p.name, node.lineno, name))
+    assert not bad_text, "；".join(sorted(set(bad_text))[:6])
+    return ("白名单：stdlib + %s；stdio reconfigure 都带 isatty + errors=replace；"
+            "子进程 text=True 都显式 utf-8 + errors=replace" % "/".join(sorted(ALLOWED_THIRD_PARTY)))
 
 
 # ---------------------------------------------------------------- 5 打包卫生
@@ -484,7 +513,8 @@ def t_pack():
     if npm is None:
         return "跳过（没装 npm）"
     r = subprocess.run([npm, "pack", "--dry-run", "--json"], cwd=str(ROOT),
-                       capture_output=True, text=True, shell=(os.name == "nt"))
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       shell=(os.name == "nt"))
     assert r.returncode == 0, "npm pack --dry-run 失败：%s" % (r.stderr or r.stdout)[:300]
     try:
         meta = json.loads(r.stdout)[0]
@@ -520,7 +550,7 @@ def t_pack():
     # 列进来是给将来放效果图用的。**加 docs/ 的那次提交必须同时把 "docs" 写进 package.json 的
     # files**，否则本项会红且提示"这些文件在仓库里但没进包"——那不是误报，是这条派生检查在
     # 提醒你"文档站资源也该随包分发"（或者你根本不该把它放进仓库）。
-    shipped_dirs = ("skills", "schemas", "locale", "tools", "docs")
+    shipped_dirs = ("skills", "schemas", "locale", "tools", "docs", "clients", "providers")
     on_disk = []
     for d in shipped_dirs:
         base = ROOT / d
@@ -1112,6 +1142,8 @@ def t_surface_complete():
         (sorted((ROOT / "tools").glob("*.py")), "tools/%s"),
         (sorted((ROOT / "tools").glob("*.mjs")), "tools/%s"),
         (sorted((ROOT / "schemas").glob("*.json")), "schemas/%s"),
+        (sorted((ROOT / "clients").glob("*.js")), "clients/%s"),
+        (sorted((ROOT / "providers").glob("*.js")), "providers/%s"),
     ]
     # 同型的"扫不到就过"：四个 glob 各自为空时，for 一次都不进，bad 恒为空，本项会打印
     # "覆盖 0 个脚本 / 0 个工具 / 0 份契约"却 PASS——目录被改名或整目录被删时，
@@ -1142,9 +1174,9 @@ def t_surface_complete():
         bad.append("references/（整节没提）")
     assert not bad, ("README 文件结构块漏列 %d 项：%s"
                      % (len(bad), "、".join(bad[:10])))
-    return "文件结构块覆盖 %d 个脚本 / %d 个工具 / %d 份契约 / %d 篇参考文档" % (
+    return "文件结构块覆盖 %d 个脚本 / %d 个工具 / %d 份契约 / %d 篇参考文档 / %d 个插件模块" % (
         len(groups[0][0]), len(groups[1][0]) + len(groups[2][0]),
-        len(groups[3][0]), covered_refs)
+        len(groups[3][0]), covered_refs, len(groups[4][0]) + len(groups[5][0]))
 
 
 _ORDINAL_RE = re.compile(r"第\s*\d+(?:\s*[、,，/]\s*\d+)*(?:\s*[–\-~至]\s*\d+)?\s*(?:条|项)")

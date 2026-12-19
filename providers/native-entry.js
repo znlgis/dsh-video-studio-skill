@@ -526,11 +526,14 @@ export function resolveProjectRoot(ctx, exec, options, explicitProject) {
   if (typeof explicitProject === "string" && explicitProject.trim() !== "") {
     const raw = explicitProject.trim();
     if (isAbsolute(raw)) return { root: resolvePath(raw), source: "argument" };
+    // 显式相对 project 锚定会话工作目录（与工具描述/命令口径一致）；只有拿不到会话目录时
+    // 才退回 config.projectRoot，再退回 process.cwd()。以前 config 优先，模型按描述传相对路径
+    // 会静默落到另一个项目。
     let anchor;
-    if (typeof options.projectRoot === "string" && options.projectRoot.trim() !== "") {
+    anchor = fromWd()?.root;
+    if (!anchor && typeof options.projectRoot === "string" && options.projectRoot.trim() !== "") {
       anchor = resolvePath(options.projectRoot.trim());
     }
-    if (!anchor) anchor = fromWd()?.root;
     if (!anchor) anchor = process.cwd();
     return { root: resolvePath(anchor, raw), source: "argument" };
   }
