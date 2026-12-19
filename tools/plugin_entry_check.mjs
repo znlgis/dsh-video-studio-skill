@@ -236,6 +236,21 @@ async function main() {
     [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] },
       balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
       costGate: { cacheHitMin: "" } } }, "costGate 数值为空串"],
+    [{ routing: { schema: [1], tiers: { fast: { impls: [{ id: "x" }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } } } },
+      "routing.schema 为数组（Number([1])===1 的强转漏洞）"],
+    [{ routing: { schema: true, tiers: { fast: { impls: [{ id: "x" }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } } } },
+      "routing.schema 为布尔"],
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      stages: { "no.such.stage": { tier: "fast" } } } }, "routing.stages 未知阶段"],
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x", capabilities: [] }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } } } },
+      "routing capabilities 非对象"],
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] },
+      balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      costGate: { cacheHitMin: "inf" } } }, "costGate 数值为 inf 字符串"],
     ["footage", "config 不是对象"],
   ];
   for (const [bad, why] of badConfigs) {
@@ -291,6 +306,23 @@ async function main() {
     hashInside !== undefined && hashInside.description === "a#b",
     "引号内的 # 不是注释，必须原样保留（实际：" + JSON.stringify(hashInside && hashInside.description) + "）",
   );
+  // J7b：坏 YAML 不得被手写解析器接受（与真实 YAML 解析器同口径）：
+  // 裸标量里的撇号不是引号起点、双引号里未知转义非法、重复键有歧义、tab 缩进非法。
+  const apostrophe = mod.parseSkillFile(
+    "---\nname: video-studio\ndescription: Don't panic # trailing\n---\n\nbody\n",
+  );
+  check(
+    apostrophe !== undefined && apostrophe.description === "Don't panic",
+    "裸标量中的撇号不得被当成引号起点（实际：" + JSON.stringify(apostrophe && apostrophe.description) + "）",
+  );
+  for (const [yaml, why] of [
+    ["---\nname: video-studio\ndescription: \"bad \\q escape\"\n---\n\nbody\n", "双引号未知转义"],
+    ["---\nname: video-studio\ndescription: first\ndescription: second\n---\n\nbody\n", "重复键"],
+    ["---\nname: video-studio\n\tdescription: tab-indented\n---\n\nbody\n", "tab 缩进"],
+    ["---\nname: video-studio\ndescription: \"a\" trailing\n---\n\nbody\n", "闭合引号后有多余内容"],
+  ]) {
+    check(mod.parseSkillFile(yaml) === undefined, "非法 frontmatter 必须拒绝（" + why + "）");
+  }
 
   // J8：get() 遇到失效 frontmatter 必须返回 undefined（官方契约），不能 throw——
   // 文件头写着"frontmatter 非法只告警、绝不抛错"，抛错会让一次编辑中的中间态打掉整个技能。

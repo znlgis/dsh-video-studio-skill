@@ -232,7 +232,9 @@ function normalizeConfig(raw) {
     // 加载期就把结构性错误与凭证字样挡掉：apply 是同步的，不能 await 动态导入的
     // providers/flash.js，所以这里做一份"最小但够用"的同步校验（完整校验在 get() 里
     // 由 flash.validateRouting 再做一遍——两层都要有，配置错必须当场报错）。
-    if (Number(routing.schema) !== 1) {
+    // schema 只收数值 1：Number([1])===1、Number(true)===1 会把数组/布尔放进来，而 Python 侧
+    // 拒绝这些写法——同一份配置不能在 apply 成功、执行侧失败。
+    if (routing.schema !== 1) {
       throw new Error("video-studio: config.routing.schema 必须是 1（收到 "
         + JSON.stringify(routing.schema) + "）");
     }
@@ -249,6 +251,14 @@ function normalizeConfig(raw) {
       if (!Array.isArray(spec.impls) || spec.impls.length === 0
           || spec.impls.some((im) => !im || typeof im !== "object" || !String(im.id || "").trim())) {
         throw new Error("video-studio: config.routing 的档位 " + tid + " 至少要有一个带 id 的 impl");
+      }
+      for (const im of spec.impls) {
+        const caps = im.capabilities;
+        if (caps === undefined || caps === null) continue;
+        if (typeof caps !== "object" || Array.isArray(caps)
+            || Object.values(caps).some((v) => v !== null && typeof v !== "boolean" && typeof v !== "string")) {
+          throw new Error("video-studio: config.routing 档位 " + tid + " 的 capabilities 必须是布尔/字符串/null 字典");
+        }
       }
     }
     // stages 必须是对象：写成数组/null 时旧代码会静默跳过（配置看着"配了"，
@@ -288,7 +298,16 @@ function normalizeConfig(raw) {
         }
       }
     }
+    // 已知阶段 id（与 scripts/llmroute.py 的 STAGES 同集）：Python 执行侧拒绝未知 stage，
+    // 这里以前放行，会让 apply 成功、执行侧才失败。
+    const STAGE_IDS = ["intake.classify", "script.draft", "script.polish", "storyboard.prompts",
+      "scene.code", "timeline.replan", "qc.assertion", "qc.attribution", "review.final",
+      "delivery.report", "aesthetic.final"];
     for (const [sid, spec] of Object.entries(routing.stages || {})) {
+      if (!STAGE_IDS.includes(sid)) {
+        throw new Error("video-studio: config.routing.stages 里有未知阶段 " + JSON.stringify(sid)
+          + "（可选：" + STAGE_IDS.join(" / ") + "）");
+      }
       if (!spec || typeof spec !== "object") {
         throw new Error("video-studio: config.routing 的 stages." + sid + " 必须是对象");
       }
@@ -576,7 +595,8 @@ function unescapeDoubleQuoted(text) {
       i += 1;
       continue;
     }
-    out += ch;
+    // 未知转义（如 "\q"）在 YAML 双引号标量里是非法序列：拒绝整份 frontmatter，不猜。
+    return undefined;
   }
   return out;
 }
@@ -595,27 +615,32 @@ function unescapeDoubleQuoted(text) {
  * @returns {string} 去掉行尾注释后的文本（再 trim）。
  */
 function stripInlineComment(text) {
-  let quote = "";
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (quote === '"') {
-      if (ch === "\\") { i += 1; continue; }
-      if (ch === '"') quote = "";
-      continue;
+  // 只有**以引号开头**的标量才是引号标量。裸标量里的撇号（Don't panic # note）不是引号起点：
+  // 旧实现把中段撇号当单引号，后面的行尾注释被吞成内容。引号标量里仍逐字符跳过转义。
+  const head = text[0];
+  if (head === '"' || head === "'") {
+    const quote = head;
+    let close = -1;
+    for (let i = 1; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote === '"') {
+        if (ch === "\\") { i += 1; continue; }
+        if (ch === '"') { close = i; break; }
+      } else {
+        // 单引号里 '' 是两个字符表示一个单引号：跳过第二个。
+        if (ch === "'" && text[i + 1] === "'") { i += 1; continue; }
+        if (ch === "'") { close = i; break; }
+      }
     }
-    if (quote === "'") {
-      // 单引号里 '' 是两个字符表示一个单引号：跳过第二个，避免把闭合判成开始。
-      if (ch === "'" && text[i + 1] === "'") { i += 1; continue; }
-      if (ch === "'") quote = "";
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    // YAML 注释必须由一个空白（或行首）引导：a#b 里 # 属于标量内容。
-    if (ch === "#" && (i === 0 || text[i - 1] === " " || text[i - 1] === "\t")) {
-      return text.slice(0, i).trim();
-    }
+    if (close < 0) return text.trim();
+    // 闭合引号之后只能是空白或 " #..." 注释；quote 后面还有非注释内容（如 "a" b）是非法写法，
+    // 原样返回交给 parseScalar 的引号闭合判定拒绝（不能把它悄悄截成合法值）。
+    const tail = text.slice(close + 1);
+    if (tail.trim() === "" || /^[ \t]+#/.test(tail)) return text.slice(0, close + 1).trim();
+    return text.trim();
   }
-  return text.trim();
+  const hash = text.search(/(^|[ \t])#/);
+  return (hash >= 0 ? text.slice(0, hash) : text).trim();
 }
 
 /**
@@ -631,7 +656,8 @@ function parseScalar(value) {
   if (head === "|" || head === ">" || head === "[" || head === "{") return undefined;
   if (head === '"') {
     if (text.length < 2 || !text.endsWith('"')) return undefined;
-    return unescapeDoubleQuoted(text.slice(1, -1));
+    const out = unescapeDoubleQuoted(text.slice(1, -1));
+    return out === undefined ? undefined : out;
   }
   if (head === "'") {
     if (text.length < 2 || !text.endsWith("'")) return undefined;
@@ -656,11 +682,13 @@ function parseFrontmatterScalars(yaml) {
   for (const rawLine of yaml.split("\n")) {
     const line = rawLine.replace(/\r$/, "");
     if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
-    if (line[0] === " " || line[0] === "\t" || line[0] === "-") return undefined; // 缩进块 / 列表：不支持
+    // 缩进块、制表符缩进、列表都不在支持范围；YAML 本身也不允许 tab 用于缩进。
+    if (line[0] === " " || line[0] === "\t" || line[0] === "-") return undefined;
     const colon = line.indexOf(":");
     if (colon <= 0) return undefined;
     const key = line.slice(0, colon).trim();
     if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(key)) return undefined;
+    if (Object.hasOwn(data, key)) return undefined; // 重复键是非法/有歧义的 YAML
     const scalar = parseScalar(line.slice(colon + 1));
     if (scalar === undefined) return undefined;
     data[key] = scalar;

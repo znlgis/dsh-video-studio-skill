@@ -59,8 +59,8 @@ history --work work [--review-dir DIR] [--json]                      # 只读
 顺序与判定：
 
 1. 严格读 `LOOP.json` 与 `work/issues.json`（结构不对 → 退出 2，不写任何东西）。
-2. 校验回执身份：没有 `loop` 块 → `RECEIPT_BINDING_MISSING`；`receiptId` 不是本工具发放 → `RECEIPT_NOT_ISSUED`；同一回执已评过且字节相同 → **幂等重放**返回归档结果（`replay=true`，不改台账/状态）；同一 `receiptId` 但内容已改 → `RECEIPT_ALREADY_SCORED`（不复评、不消耗新轮次）；轮次不是当前应评轮 → `RECEIPT_ROUND_STALE`。以上都 `passed=false`、不写台账、不归档。
-3. 绑定校验：`issued.bundleSha256` 与当前材料不一致 → `RECEIPT_STALE`；回执 `loop` 的 `bundleSha256`/`contentHash` 被改 → `RECEIPT_BINDING_MISMATCH` / `RECEIPT_CONTENT_HASH_MISMATCH`；`gates.json` 的 `contentHash` 与 `packet.json` 不一致 → `CONTENT_HASH_MISMATCH`；`packet.contentHash` 为空 → `CONTENT_HASH_MISSING`；**同一 contentHash 下门禁条目状态/详情或 `bypassed` 变了**（`gates.json` 重跑 QA）→ `GATES_STATE_CHANGED`；QC-REPORT.md 内容变了 → `QC_REPORT_CHANGED`；回执 `loop.binding` 里的这两个摘要与发放记录被改 → `RECEIPT_BINDING_MISMATCH`。三者均置 `stale=true`、不写台账。旧版发放记录没有这两个摘要字段时跳过对应比对（兼容旧模板）。仅时间戳/统计汇总变化不让摘要变，避免 QA 重跑虚报过期。
+2. 校验回执身份：尚未填写的模板（全部维度 `score=null`、`claimed=null`，且 `issues` 为空或只有 `carried=true` 的带入种子——首轮与第 2 轮起同样适用）→ `RECEIPT_TEMPLATE_UNSCORED`（不归档、不消耗轮次）；没有 `loop` 块 → `RECEIPT_BINDING_MISSING`；`receiptId` 不是本工具发放 → `RECEIPT_NOT_ISSUED`；同一回执已评过且字节相同 → **幂等重放**返回归档结果（`replay=true`，不改台账/状态）；同一 `receiptId` 但内容已改 → `RECEIPT_ALREADY_SCORED`（不复评、不消耗新轮次）；轮次不是当前应评轮 → `RECEIPT_ROUND_STALE`。以上都 `passed=false`、不写台账、不归档。
+3. 绑定校验：`issued.bundleSha256` 与当前材料不一致 → `RECEIPT_STALE`；回执 `loop` 的 `bundleSha256`/`contentHash` 被改 → `RECEIPT_BINDING_MISMATCH` / `RECEIPT_CONTENT_HASH_MISMATCH`；`gates.json` 的 `contentHash` 与 `packet.json` 不一致 → `CONTENT_HASH_MISMATCH`；`packet.contentHash` 为空 → `CONTENT_HASH_MISSING`；**同一 contentHash 下门禁条目状态/详情或 `bypassed` 变了**（`gates.json` 重跑 QA）→ `GATES_STATE_CHANGED`；QC-REPORT.md 内容变了 → `QC_REPORT_CHANGED`；回执 `loop.binding` 里的这两个摘要与发放记录被改 → `RECEIPT_BINDING_MISMATCH`。三者均置 `stale=true`、不写台账。旧版发放记录没有这两个摘要字段时跳过对应比对（兼容旧模板）。仅时间戳/统计汇总变化不让摘要变，避免 QA 重跑虚报过期。QC 摘要的归一化规则：自动生成的分节/结论行只有在与当前 `gates.json` 可推导的结论类别（未通过 / 未判定 / 有条件通过 / 通过）一致时才归一为带类别的占位；把结论原地改成与账本不一致的类别会改变摘要 → `QC_REPORT_CHANGED`。
 4. 视觉证据：`packet.reviewFrameCount`（缺失时 `shotCount*2`）必须 > 0 且实际帧数不少于它 → 否则 `PACKET_FRAME_COUNT_INVALID` / `REVIEW_FRAMES_INCOMPLETE`；`frames/` 无图且无 `_sheet.png` → `VISUAL_EVIDENCE_UNAVAILABLE`；此时若回执还给 visual 打了分 → 追加 `VISUAL_CLAIM_WITHOUT_EVIDENCE`。缺 `_sheet.png` 只记 `warnings: ["REVIEW_SHEET_MISSING"]`（不阻断）；缺 `PACKET.md` 等只入 `warnings`。
 5. `reviewscore.evaluate(body)` **原样复算**（不改规则、不改字段）。`errors`（如 `MISSING_EVIDENCE:<dim>`、`REVIEW_CORE_DIMENSION_UNSCORED`）与 `mismatches`（如 `REVIEW_SCORE_MISMATCH`）使 `score.ok=false`。
 6. 台账适配 `apply_review_to_ledger`（见 §4）。任何 `violations` 都不写回。
@@ -85,7 +85,7 @@ delivery_allowed= reviewscore.delivery_allowed 且 trusted 且 ledger_compliant 
 
 顶层：`schema, kind, ok(=读取成功), state, stale, project{work,reviewDir,receipt,score,ledger}, round, binding{bundleSha256,contentHash,matches}, review{present,template,passed,weightedScore,problems}, ledger{present,total,openCritical,openMajor,openBlocking,carriedForward,error}, codes, warnings, next{step,reason,command}, message`。
 
-`state` 枚举：`no-packet`（评审包缺失/不可读）、`no-receipt`（有包无回执）、`template`（已发模板未评分）、`stale`（绑定过期/回执被改/SCORE 缺失或损坏/LOOP 损坏）、`scored-pass`、`scored-fail`。`next.step` ∈ `render-review` / `prepare` / `review` / `fix` / `signoff`。`ok` 只表示读取成功，**是否通过看 `state` 或 `review.passed`**。
+`state` 枚举：`no-packet`（评审包缺失/不可读）、`no-receipt`（有包无回执）、`template`（已发模板未评分）、`stale`（绑定过期/回执被改/SCORE 缺失、损坏或与归档原件/复算结论不一致/LOOP 损坏）、`scored-pass`、`scored-fail`。已评分时 `status` 将当前 `SCORE.json` 与 `history.archive` 归档原件逐字段核对并要求顶层判定与复算子结果自洽，不符给 `SCORE_MISMATCH` 并置 stale（不信任被改写的顶层 `passed`/`weighted_score`，与 `score()` 重放同口径）。`next.step` ∈ `render-review` / `prepare` / `review` / `fix` / `signoff`。`ok` 只表示读取成功，**是否通过看 `state` 或 `review.passed`**。
 
 #### history —— 只读历史
 

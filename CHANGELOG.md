@@ -1,4 +1,30 @@
-## Unreleased — 修补渲染重复与审片闭环，移除审片工作台（2026-12-20）
+## 4.1.0 — 全面复审补丁、素材/hybrid 路由与外部配乐契约（2026-12-20）
+
+> 两部分内容一并随 4.1.0 发布：① v4.0.0 实际出片复盘的修补（原 Unreleased，见下）；② 2026-12-20 全面复审报告（docs/REVIEW-2026-12-20.md）的补丁。证据口径：已修项均附代码与回归；未闭环的「未修/待决」单列。
+
+### 全面复审补丁（2026-12-20，见 docs/REVIEW-2026-12-20.md）
+
+- **审片闭环模板守卫**：第 2 轮模板带入上轮未闭合项（`carried: true`）后，未填写的模板不再被 `score` 当评分归档并消耗轮次；只有出现维度分数 / `claimed` / 非种子问题时才算已填写。
+- **`reviewloop.status` 不再信任可改写的顶层结论**：当前 `SCORE.json` 必须与 `history.archive` 归档原件一致且顶层 `passed/delivery_allowed` 与复算子结果自洽，否则 stale + `SCORE_MISMATCH`；`reviewloop_selftest` 24→26。
+- **QC 报告结论行与门禁账本绑定**：自动结论行只有与 `gates.json` 可推导的类别一致时才归一化；把“未通过/有条件通过”原地改成“通过”触发 `QC_REPORT_CHANGED`。合法签核/R1/耗时刷新仍不使回执过期（test_13 改用真实 `gates.render_report`）。`gates.render_report` 兼容 ISO 字符串 `at`。
+- **素材线门禁**：`--strict-qa` 计入通用质检 `errors` 与 `qa_report` 执行失败；F6 整轨静音不再判 pass；F3 坏水印声明/自相矛盾先于“可见区未知”的 skipped；`footage_selftest` 16→19。
+- **帧级质检**：`qa_frames` 的 `judged` 只认同 kind 命中（异 kind 的 near 佐证不再冲抵），`require_sync` 在“同 kind 窗外 + 异 kind 近命中”时正确报未判；`--shots` 正式支持 timeline.json（`scenes[].shot_start/start`）、`{"shots":[...]}` 与直接 dict；`qa_frames --selftest` 仍为 25 项（新增断言并入锚点用例）。
+- **渲染编排**：竖屏逐类停留触发上限时先缩放再单趟平移全部绝对时间，修复旁白/字幕越界（selfcheck #84）；`--segments` / `--only-stale` 真正隐含 `--resume`；`--batch` 始终透传 `--jobs`（显式 1 不再丢失）并给选择器补 `--resume`；多阶段重入把 `--segments` 重组为单个逗号值（#139）。
+- **voice 失败关闭**：`voicekit` 在场但解析失败时带 `[voice]` 原因失败退出，不再吞异常回退后把 dict 传入 TTS；`_voice_arg` 解 `{default,map}` 对象形态的顶层 voice（#28）。
+- **中文时长解析**：`propose._cn_number` 正确累加百位与零占位（一百二十秒=120、一百零五秒=105）；brief→intake→设计目标时长不再静默少算。
+- **低 token 编排器**：`make.py next/auto` 对已定稿 footage/hybrid 不再要求零素材线的 film.json，直接给侧线命令；hybrid 默认形态 3 给 `footage.py → compose.py`，仅 `hybridForm=1` 给 `hybrid.py`；`auto --candidate` 与已确认候选不同明确停 2 并给切换命令；无 film.json 但给了 `--brief/--set` 时先完成问诊再按产线分流（#125）。
+- **外部配乐契约闭环**：`design.audio.music.mode=file` 的 `audio.music.file`（及顶层 `music.file`）真正进入 `design_to_plan → audio_overrides → script.music`，`filmkit.music_plan` 识别并解析相对 film.json 目录的路径，`render.st_audio` / `_music_path` 与之同源；缺文件时明确报出所缺路径（#24）。显式 `work/music.wav` 兼容不变。
+- **证伪矩阵加固**：`falsify` 的 `equivalent:true` 不再免检（照常注入、编译、跑探针，坏了/变红均 DIRTY，探针绿才记 EQUIVALENT）；`_baseline_runnable` 改为三态，基线崩溃/非零退出/伪造汇总不再记 ENV_SKIP；self-test 5→10。
+- **插件配置与入口**：JS（index.js / providers/flash.js）与 Python（llmroute.py）统一 schema 严格为数值 1、stages 仅已知阶段、capabilities 仅布尔/字符串/null、costGate 仅有限十进制；plugin_entry_check 非法配置 15→20 类。手写 frontmatter 解析拒绝未知双引号转义、重复键、tab 缩进、闭合引号后多余内容，并修正裸标量中撇号被当引号起点；`ci_check` 的 `t_manifest` 增加重复键/tab 检查与可选 PyYAML 真解析。
+- **工具链边界**：`native-entry.resolveProjectFile` 用 realpath 复核项目内符号链接/ junction，指向项目外一律拒绝（native 桩自检 173→175）；`asset_license` 拒绝非布尔 `commercial`（"false"/"no" 不再被判可商用）、畸形 film/assets 结构化报错（#108）；`drift_check --json -v` 不再向 stdout 打逐条命中（selftest 13→14）；`refscan` 在全部抽帧失败时失败退出，不再输出 ok:true 的全 0 伪指标。
+
+### 未修 / 待决（如实记录）
+
+- `refscan.probe/scene_cuts` 对 ffprobe/ffmpeg 启动失败与“确实无切点”仍未区分，本轮只封住“全部抽帧失败”这一假绿出口。
+- `ci_check --strict` 下 PyYAML 真解析仍属可选强化，未加入三方依赖白名单；frontmatter 的完整 YAML 兼容性仍由官方解析器与本仓库手写解析器共同约束。
+- `tools/mutants/targets.json` 中 render.py 行号随源码位移自动刷新（`falsify --enumerate`）。完整证伪矩阵需 4 个 job 全跑，本机仅重跑 `--self-test` 与仓库级检查。
+
+### v4.0.0 出片复盘修补（原 Unreleased）
 
 > 来源：用本仓库 v4.0.0 生成 4.0.0 版本介绍片的实际全过程复盘。以下为工作树修复，不改变版本号；验证结果见本节末尾。
 

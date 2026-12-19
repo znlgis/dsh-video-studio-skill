@@ -296,25 +296,41 @@ def _out_shows_killed(out, want):
 def _baseline_runnable(scratch, probe, timeout):
     """未变异时这条探针能不能真的跑起来？
 
-    CI 的 repo job 没有 ffmpeg / 中文字体，skill job 没有 npm / git；同一个目标在两类
-    机器上"能不能被观察"本来就不同。基线里目标用例是 SKIP 的，注入 mutant 后也必然
-    SKIP —— 那不是假门禁，是这台机器没装依赖。ENV_SKIP 单列，不算被杀也不算漏网。
+    返回值：True = 基线正常执行了目标；False = 基线正常执行、但目标在本机明确 SKIP
+    （缺 ffmpeg/npm/字体/跨机金帧指纹，== ENV_SKIP）；None = 基线自身坏了（崩溃、非零退出、
+    缺汇总行等），调用方必须记 DIRTY 而不是 ENV_SKIP —— 把基线崩溃记成 ENV_SKIP 等于让
+    --env-skip --strict 放过被改崩的自检脚本。
     """
     if probe["kind"] == "case":
-        r = _case_run(scratch, probe["value"], timeout)
+        num = str(probe["value"])
+        r = _case_run(scratch, num, timeout)
         triple = _summary_triple(r["out"])
-        if triple is None:
+        if triple is None or r["rc"] != 0:
+            return None
+        p, f, skip = triple
+        if f != 0:
+            return None
+        # --case N 只跑一条：skip==1 且确切是该用例 SKIP 才是"本机没跑成"（缺字体/缺 ffmpeg/
+        # 跨机指纹），并且退出码必须为 0；crash + 伪造汇总行、别的用例 SKIP 都不算。
+        if skip == 1 and p == 0 and num in _skipped_case_numbers(r["out"]):
             return False
-        _p, _f, skip = triple
-        # --case N 只跑一条：skip==1 就是"这条用例本机没跑成"（缺字体/缺 ffmpeg/跨机指纹）。
-        # 旧实现用子串戳 "SKIP"/"PASS"，会把汇总行里的 "PASS 140 … SKIP 1" 误判成跑过。
-        return skip == 0
+        return True
     if probe["kind"] == "ci":
         r = _ci_run(scratch, timeout)
+        if r["rc"] not in (0, 1):
+            return None
+        triple = _summary_triple(r["out"])
+        if triple is None:
+            return None
         num = str(probe["value"])
+        skipped = False
         for line in r["out"].splitlines():
-            if line.strip().startswith("SKIP") and (" " + num + " ") in (" " + line):
-                return False
+            head = line.strip().split()
+            if len(head) >= 2 and head[0] == "SKIP" and head[1] == num:
+                skipped = True
+                break
+        if skipped:
+            return False if r["rc"] == 0 else None
         return True
     return True
 
@@ -348,21 +364,20 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
         verdict["verdict"] = "DIRTY"
         verdict["detail"] = "只有 review/selftest 组可以声明 expect（主组必须被 KILLED）"
         return verdict
-    if mutant.get("equivalent"):
-        # 等价声明也不能免检：缺 file/find/replace 的"等价"只是作者一面之词。
+    declared_equiv = bool(mutant.get("equivalent"))
+    if declared_equiv:
+        # 等价声明不能免检：缺 file/find 的"等价"只是作者一面之词。声明等价也照常注入补丁、
+        # 编译并跑探针：目标仍然全绿才允许记 EQUIVALENT；补丁坏/探针红都不是等价。
         if not (mutant.get("file") and isinstance(mutant.get("find"), str) and mutant.get("find")):
             verdict["verdict"] = "DIRTY"
             verdict["detail"] = "声明等价但缺 file/find，无法核对"
+            verdict["elapsed"] = round(time.time() - t0, 2)
             return verdict
         if not str(mutant.get("equivalent_reason") or "").strip():
             verdict["verdict"] = "DIRTY"
             verdict["detail"] = "声明等价但没写 equivalent_reason"
+            verdict["elapsed"] = round(time.time() - t0, 2)
             return verdict
-        verdict["verdict"] = "EQUIVALENT"
-        verdict["expect"] = "EQUIVALENT"
-        verdict["detail"] = mutant.get("equivalent_reason") or "声明等价但没写理由"
-        verdict["elapsed"] = round(time.time() - t0, 2)
-        return verdict
 
     rel = mutant.get("file")
     find = mutant.get("find")
@@ -387,11 +402,18 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
         verdict["detail"] = "无法推断 probe（ledger 目标必须显式写 probe）"
         return verdict
     env_skip = bool(mutant.get("env_skip_aware"))
-    if env_skip and not _baseline_runnable(scratch, probe, timeout):
-        verdict["verdict"] = "ENV_SKIP"
-        verdict["eventual"] = "这台机器缺依赖，基线探针本身就没跑起来（SKIP != 通过，也不等于假门禁）"
-        verdict["elapsed"] = round(time.time() - t0, 2)
-        return verdict
+    if env_skip:
+        baseline_ok = _baseline_runnable(scratch, probe, timeout)
+        if baseline_ok is None:
+            verdict["verdict"] = "DIRTY"
+            verdict["detail"] = "基线探针自身崩溃/非零退出/缺汇总行，不能按缺依赖记 ENV_SKIP"
+            verdict["elapsed"] = round(time.time() - t0, 2)
+            return verdict
+        if baseline_ok is False:
+            verdict["verdict"] = "ENV_SKIP"
+            verdict["eventual"] = "这台机器缺依赖，基线探针本身就没跑起来（SKIP != 通过，也不等于假门禁）"
+            verdict["elapsed"] = round(time.time() - t0, 2)
+            return verdict
     # 只记"这次真的被 probe 的那个目标"被杀死了：plural targets 共享一个 probe 时，
     # 把 targets 全部算 killed 会让覆盖率虚高（复核 agent 实测 sc:20+sc:21 只跑 20 却记 2）。
     probed = None
@@ -440,7 +462,7 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
             num = str(probe["value"])
             skipped_now = any(line.strip().startswith("SKIP") and (" " + num + " ") in (" " + line)
                               for line in tr["out"].splitlines())
-        if skipped_now and not failed:
+        if skipped_now and not failed and tr["rc"] == 0:
             verdict["verdict"] = "ENV_SKIP"
             verdict["eventual"] = "目标用例在本机 SKIP（缺依赖/跨机指纹），注入无法被观察"
             verdict["elapsed"] = round(time.time() - t0, 2)
@@ -457,9 +479,17 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
         if not sent_ok:
             verdict["verdict"] = "DIRTY"
             verdict["detail"] = "哨兵用例都没过：失败原因不是被测判据（%s）" % sent["out"].strip().splitlines()[-1][:160]
+        elif failed and declared_equiv:
+            verdict["verdict"] = "DIRTY"
+            verdict["detail"] = "声明等价但补丁让目标变红（不是等价变换）：" + (tr["out"].strip().splitlines() or [""])[-1][:160]
         elif failed:
             verdict["verdict"] = "KILLED"
             verdict["detail"] = (tr["out"].strip().splitlines() or [""])[-1][:200]
+        elif declared_equiv:
+            # 补丁真的应用了、编译通过、哨兵与目标探针都绿，才承认作者声明的等价。
+            verdict["verdict"] = "EQUIVALENT"
+            verdict["expect"] = "EQUIVALENT"
+            verdict["detail"] = mutant.get("equivalent_reason") or "声明等价并验证探针仍绿"
         else:
             verdict["verdict"] = "SURVIVED"
             verdict["detail"] = "目标用例没红（rc=%s）" % tr["rc"]
@@ -696,6 +726,30 @@ def self_test(target_index, scratch):
     real = "  FAIL 20 sfxkit 真红\n-\nPASS 0 / FAIL 1 / SKIP 0\n"
     checks.append(("真 FAIL 行 + 汇总 FAIL 1 才算 killed",
                    _out_shows_killed(real, "20"), "真红没被认"))
+    # 自声明等价不能免检：坏补丁（语法炸）即使写着 equivalent:true 也必须 DIRTY。
+    lying = {"id": "selftest-lying-equiv", "targets": ["sc:3"],
+             "file": "skills/video-studio/scripts/filmkit.py",
+             "find": "def loudness(", "replace": "def loudness(:",
+             "equivalent": True, "equivalent_reason": "自称等价"}
+    r4 = run_mutant(lying, target_index, scratch)
+    checks.append(("自称等价但补丁坏被拒 (DIRTY)", r4["verdict"] == "DIRTY", r4["verdict"]))
+    # 基线探针崩溃/非零退出不能记成 ENV_SKIP：先用正常桩确认 True，再注入崩溃桩。
+    orig_case_run = globals()["_case_run"]
+    try:
+        globals()["_case_run"] = lambda *_a, **_k: {"rc": 0, "out": "PASS 1 / FAIL 0 / SKIP 0\n", "s": 0.0}
+        ok_run = _baseline_runnable(scratch, {"kind": "case", "value": "3"}, 10)
+        globals()["_case_run"] = lambda *_a, **_k: {"rc": 9, "out": "", "s": 0.0}
+        crashed = _baseline_runnable(scratch, {"kind": "case", "value": "3"}, 10)
+        globals()["_case_run"] = lambda *_a, **_k: {"rc": 2, "out": "PASS 0 / FAIL 0 / SKIP 0\n", "s": 0.0}
+        forged = _baseline_runnable(scratch, {"kind": "case", "value": "3"}, 10)
+        globals()["_case_run"] = lambda *_a, **_k: {"rc": 0, "out": "PASS 0 / FAIL 0 / SKIP 1\n  SKIP 3 缺依赖\n", "s": 0.0}
+        skipped = _baseline_runnable(scratch, {"kind": "case", "value": "3"}, 10)
+    finally:
+        globals()["_case_run"] = orig_case_run
+    checks.append(("基线正常跑过探针才判可运行", ok_run is True, ok_run))
+    checks.append(("基线崩溃不判 ENV_SKIP (None)", crashed is None, crashed))
+    checks.append(("退出码非 0 的伪造汇总不判可运行 (None)", forged is None, forged))
+    checks.append(("目标明确 SKIP 且 rc=0 才判缺依赖 (False)", skipped is False, skipped))
     print("falsify self-test")
     for name, ok, got in checks:
         print("  %s %s（实际 %s）" % ("PASS" if ok else "FAIL", name, got))

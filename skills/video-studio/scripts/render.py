@@ -589,8 +589,33 @@ def _print_style(plan):
 
 
 # ---------------------------------------------------------------- TTS
+def _voice_arg(script):
+    """传给 tts_batch 的全局 voice 参数必须是字符串（schema 允许顶层 voice 为 {default,map} 对象）。
+
+    voicekit 正常时会给出逐句 plan，全局参数只在 legacy/空计划时用；解析失败时若把整个 dict
+    传给 TTS，错误会变成晦涩的 "unhashable type: 'dict'"，所以这里先解出字符串或明确报错。
+    """
+    v = script.get("voice") if isinstance(script, dict) else None
+    if isinstance(v, str) and v.strip():
+        return v.strip()
+    if isinstance(v, dict):
+        d = v.get("default")
+        if isinstance(d, str) and d.strip():
+            return d.strip()
+        raise SystemExit("[voice] script.voice 是对象但没有字符串 default，无法传给 TTS：%r"
+                         % (v,))
+    if v is None:
+        return "zh-CN-YunxiNeural"
+    raise SystemExit("[voice] script.voice 必须是字符串或 {default,map} 对象：%r" % (v,))
+
+
 def _voice_plan(script, plan):
-    """声线计划（voicekit）。缺 voicekit 时返回 None -> tts_batch 走单声线路径。"""
+    """声线计划（voicekit）。缺 voicekit 时返回 None -> tts_batch 走单声线路径。
+
+    只有**模块缺失/导入失败**才允许回退单声线；voicekit 在场但解析失败（非法声线、坏映射、
+    旧结构）是配置错误，必须带可读原因失败关闭——吞掉异常回退后会把 dict 形态的 voice 直接
+    传给 edge-tts，错误信息离真正原因很远。
+    """
     try:
         import voicekit as VK
     except Exception as e:                                  # noqa: BLE001
@@ -599,8 +624,8 @@ def _voice_plan(script, plan):
     try:
         vp = VK.voice_plan(script, plan)
     except Exception as e:                                  # noqa: BLE001
-        print("   [WARN] voicekit 解析失败，退回单声线：%s" % e)
-        return None
+        raise SystemExit("[voice] 声线计划解析失败：%s（检查 design.audio.voice / lines[].voice；"
+                         "参考 references/audio.md）" % e) from e
     return vp
 
 
@@ -609,7 +634,7 @@ def st_tts(script, work, force=False):
     plan = resolve_style(script, work)
     print("== TTS (%d 句)" % len(lines))
     if plan["legacy"]:
-        print("   声线: 兼容模式（单一声线 %s）" % script.get("voice", "zh-CN-YunxiNeural"))
+        print("   声线: 兼容模式（单一声线 %s）" % _voice_arg(script))
         vp = None
     else:
         vp = _voice_plan(script, plan)
@@ -623,7 +648,7 @@ def st_tts(script, work, force=False):
         shutil.rmtree(os.path.join(work, "tts"), ignore_errors=True)
     want_words = bool(script.get("words", True))
     done = K.tts_batch(lines, work,
-                       voice=script.get("voice", "zh-CN-YunxiNeural"),
+                       voice=_voice_arg(script),
                        rate=script.get("rate", "+0%"),
                        pitch=script.get("pitch", "+0Hz"),
                        workers=int(script.get("tts_workers", 4)),
@@ -974,43 +999,40 @@ def _apply_type_hold(tl, script, plan):
     scenes = tl.get("scenes") or []
     if not scenes:
         return tl
-    shift = 0.0
-    applied = {}
+    # 先按原始时长决定每段的逐类停留（必要时整体按比例缩到上限），再**单趟**统一平移
+    # 所有绝对时间（start/end/voice_start/voice_end/words_abs）。上限：逐类停留总共不超过
+    # 片长的 6%（也至少 3 秒），防止长片被拖成慢节奏。
+    # 以前先平移完整 hold、再单独重排 start/end，没同步 voice_*/words_abs：竖屏 10 段
+    # chart 触发上限时，后面几段的旁白/字幕会早于场景起点、最后两段 voice_end 越出场景。
+    raw_holds = {}
+    total_extra = 0.0
     for s in scenes:
-        if shift:
-            _shift_scene(s, shift)
         stype = str(s.get("scene_type") or "")
         extra = float(_PORTRAIT_TYPE_HOLD.get(stype) or 0.0)
         if extra > 0:
-            s["end"] = round(float(s["end"]) + extra, 4)
-            s["hold_type"] = round(extra, 3)
-            applied[s["id"]] = (stype, round(extra, 3))
-            shift += extra
-    if not applied:
+            raw_holds[s["id"]] = (stype, extra)
+            total_extra += extra
+    if not raw_holds:
         return tl
-    # 上限：逐类停留总共不超过片长的 6%（也至少 3 秒），防止长片被拖成慢节奏。
-    # 为什么给上限：逐类停留是按段累加的，55 段的片子会自动涨到十几秒，
-    # 那时该改的是台词节奏，不是继续加停顿。
+    _k = 1.0
     _base = float(tl.get("total") or 0.0)
     if _base > 0:
         _cap = max(3.0, _base * 0.06)
-        if shift > _cap:
-            _k = _cap / shift
-            shift = 0.0
-            for s in scenes:
-                h = float(s.get("hold_type") or 0.0)
-                if h > 0:
-                    s["hold_type"] = round(h * _k, 3)
-                    s["end"] = round(float(s["end"]) - h + h * _k, 4)
-            shift = round(sum(float(s.get("hold_type") or 0.0) for s in scenes), 3)
-            # 重排一次，保持首尾相接
-            _t = 0.0
-            for s in scenes:
-                _dur = float(s["end"]) - float(s["start"])
-                s["start"] = round(_t, 4)
-                s["end"] = round(_t + _dur, 4)
-                _t = float(s["end"])
-            tl["total"] = round(_t, 4)
+        if total_extra > _cap:
+            _k = _cap / total_extra
+    shift = 0.0
+    applied = {}
+    for s in scenes:
+        if s["id"] in raw_holds:
+            stype, extra = raw_holds[s["id"]]
+            # 与旧实现同序的舍入：先 round(extra*_k, 3) 得 hold_type，再累计。
+            h = round(extra * _k, 3) if _k < 1.0 else extra
+            if shift:
+                _shift_scene(s, shift)
+            s["end"] = round(float(s["end"]) + h, 4)
+            s["hold_type"] = round(h, 3)
+            applied[s["id"]] = (stype, round(h, 3))
+            shift += h
     tl["total"] = round(float(scenes[-1]["end"]), 4)
     fps = int(tl.get("fps") or 30)
     tl["frames"] = int(round(tl["total"] * fps))
@@ -1029,6 +1051,11 @@ def _music_path(script, work):
     为什么允许后者：本技能的配乐是参数化现场编排的，很多片子根本没有"源文件"——
     它由 --stage score 生成。只认 audio.music.file 会让卡点功能对自家配乐完全失效。
     """
+    # music.mode=file 时以 music.file（film.json 顶层或 design 冻结进 script.music）为准；
+    # 与 filmkit.music_plan 同源解析，避免音频阶段读的是外部文件、卡点阶段却去读 work/music.wav。
+    external = K.music_file_path(script, work)
+    if external:
+        return external
     audio = script.get("audio") or {}
     music = audio.get("music") or {}
     cand = [music.get("file"), music.get("path"), audio.get("file"),
@@ -1574,8 +1601,10 @@ def st_audio(tl, work, script):
     elif plan in ("missing-file", "missing-bpm", "unknown-mode"):
         raise SystemExit("[audio] " + why)
     elif plan in ("file", "score"):
-        music, _ = K.wav_read(music_path)
-        print("   配乐: music.wav（%s）" % why)
+        # 外部 file（design.audio.music.file / film.json music.file）优先于 work/music.wav
+        _mp = (K.music_file_path(script, work) if plan == "file" else "") or music_path
+        music, _ = K.wav_read(_mp)
+        print("   配乐: %s（%s）" % (os.path.basename(_mp), why))
     elif plan == "none":
         print("   配乐: " + why)
     if plan == "score" and music is None:
@@ -1906,6 +1935,11 @@ def st_frames(tl, work, scenes_mod, script, jobs=1, resume=True, engine="pil",
               deterministic=False, reset_segments=False,
               segments=None, only_stale=False):
     print("== Frames（engine=%s）" % engine)
+    # 给了 --segments / --only-stale 就意味着"其余段要复用"，所以它们是隐含 --resume。
+    # CLI 总是显式把 a.resume（默认 False）传进来；不归一化的话，--segments 3 没写 --resume
+    # 会把其余段判成不可复用直接报错，--only-stale 会把全部段当 stale 全量重渲。
+    if segments is not None or only_stale:
+        resume = True
     # ---- 选择性重渲的前置条件 ----
     # 这两条都是"参数与执行模式不匹配"，要在干活之前报出来：跑到一半才发现
     # "单进程没有分块可挑" 等于白渲一遍。
@@ -4222,14 +4256,15 @@ def run_batch(a):
         cmd += ["--platform", a.platform] if a.platform else []
         # 逐条也成立的开关必须透传：父进程解析完就丢，等于用户写了 --jobs 4 却按单进程
         # 跑、写了 --force-tts 却复用旧旁白。
-        if int(a.jobs or 0) != 1:
-            cmd += ["--jobs", str(a.jobs)]
+        # 必须始终透传：a.jobs 在 main() 里已归一化（0→自动并行度），显式 --jobs 1 若被
+        # 条件过滤掉，子进程会按自动并行跑，批量串行语义静默丢失。
+        cmd += ["--jobs", str(a.jobs)]
         # --segments / --only-stale 是"帧阶段"的选择器：批量时不能让父进程解析完就丢，
         # 否则 --batch 下集体会退回全量重渲（用户以为只动了某几段）。
         if getattr(a, "segments", None):
             cmd += ["--segments", ",".join(str(int(x)) for x in a.segments)]
-        if getattr(a, "only_stale", False):
-            cmd.append("--only-stale")
+        if getattr(a, "segments", None) or getattr(a, "only_stale", False):
+            cmd.append("--resume")
         for _flag, _on in (("--resume", a.resume),
                            ("--force-tts", a.force_tts),
                            ("--force-music", a.force_music),
@@ -4595,7 +4630,12 @@ def main():
                 if isinstance(_v, bool):
                     _argv.append(_flag)
                 elif isinstance(_v, list):
-                    _argv.extend([_flag] + [str(x) for x in _v])
+                    if _k == "segments":
+                        # --segments 是单值逗号列表（argparse 只收一个值）；归一化成 ["3","7"]
+                        # 后再逐项展开会变成 --segments --segments 3 7，重入直接 argparse exit 2。
+                        _argv.extend([_flag, ",".join(str(x) for x in _v)])
+                    else:
+                        _argv.extend([_flag] + [str(x) for x in _v])
                 else:
                     _argv.extend([_flag, str(_v)])
             _argv.extend(["--stage", _st, "--jobs", str(a.jobs)])

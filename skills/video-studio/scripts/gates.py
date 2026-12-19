@@ -594,8 +594,18 @@ def render_report(work, out=None):
         L.append("| 输入指纹 | script `%s` · scenes `%s` · words `%s` |"
                  % (_inp.get("script", "-"), _inp.get("scenes", "-"),
                     _inp.get("words", "-")))
-    L.append("| 生成时间 | %s |"
-             % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(g.get("at") or time.time())))
+    # at 正常是数字时间戳；外部/旧账本也可能写 ISO 字符串（如 "2026-12-20T02:00:00"）。
+    # 以前直接 time.localtime(字符串) 会 TypeError，让整份 QC 报告写不出来。
+    _raw_at = g.get("at")
+    try:
+        if isinstance(_raw_at, str) and _raw_at.strip():
+            from datetime import datetime as _dt
+            _ts = _dt.fromisoformat(_raw_at.strip().replace("Z", "+00:00")).timestamp()
+        else:
+            _ts = float(_raw_at) if _raw_at not in (None, "") else time.time()
+    except (TypeError, ValueError, OverflowError, OSError):
+        _ts = time.time()
+    L.append("| 生成时间 | %s |" % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(_ts)))
     L.append("| 门禁合计 | pass %d · fail %d · skipped %d |"
              % (counts.get(OK, 0), counts.get(FAIL, 0), counts.get(SKIP, 0)))
     if bad_entries or bad_status:

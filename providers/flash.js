@@ -126,7 +126,8 @@ export function validateRouting(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("flash: 路由配置必须是对象");
   }
-  if (Number(raw.schema) !== 1) {
+  // 只收数值 1（不把 [1]/true 经 Number() 强转成 1）：与 Python _validate_routing 对齐。
+  if (raw.schema !== 1) {
     throw new Error("flash: 路由配置 schema 必须是 1（收到 " + JSON.stringify(raw.schema) + "）");
   }
   if (!raw.tiers || typeof raw.tiers !== "object") {
@@ -141,6 +142,12 @@ export function validateRouting(raw) {
     spec.impls.forEach((im, i) => {
       if (!im || typeof im !== "object" || !String(im.id || "").trim()) {
         throw new Error("flash: 档位 " + tid + " 的第 " + (i + 1) + " 个 impl 缺 id");
+      }
+      const caps = im.capabilities;
+      if (caps !== undefined && caps !== null
+          && (typeof caps !== "object" || Array.isArray(caps)
+              || Object.values(caps).some((v) => v !== null && typeof v !== "boolean" && typeof v !== "string"))) {
+        throw new Error("flash: 档位 " + tid + " 的第 " + (i + 1) + " 个 impl 的 capabilities 必须是布尔/字符串/null 字典");
       }
     });
   }
@@ -159,7 +166,14 @@ export function validateRouting(raw) {
     if (!stages || typeof stages !== "object" || Array.isArray(stages)) {
       throw new Error("flash: 路由配置的 stages 必须是对象");
     }
+    const STAGE_IDS = ["intake.classify", "script.draft", "script.polish", "storyboard.prompts",
+      "scene.code", "timeline.replan", "qc.assertion", "qc.attribution", "review.final",
+      "delivery.report", "aesthetic.final"];
     for (const [sid, spec] of Object.entries(stages)) {
+      if (!STAGE_IDS.includes(sid)) {
+        throw new Error("flash: 路由配置里有未知阶段 " + JSON.stringify(sid)
+          + "（可选：" + STAGE_IDS.join(" / ") + "）");
+      }
       if (!spec || typeof spec !== "object") {
         throw new Error("flash: 阶段 " + sid + " 的配置必须是对象");
       }

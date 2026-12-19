@@ -1,8 +1,8 @@
 # 兼容性报告（DSH）
 
 > 本文件由 `npm run compat:report`（`tools/compat_report.mjs`）**生成**，不是手写。
-> 生成时间：2026-12-19 19:04:13 UTC+08:00
-> 生成器版本：@dsh-gis/dsh-video-studio-skill 4.0.0
+> 生成时间：2026-12-20 02:30:14 UTC+08:00
+> 生成器版本：@dsh-gis/dsh-video-studio-skill 4.1.0
 > 宿主版本提示：null（diagnose().hostVersionHint；只认 DSH_VERSION 与 DSH_INSTALL_DIR/package.json，探不到就是 null）
 
 判据与证据分离：package.json 的 engines.dsh 是 npm 侧判据，dsh.compatibility 是证据侧；两者不合并。
@@ -30,9 +30,9 @@
 
 | 检查 | 命令 | 退出码 | 耗时 | 结果 | 输出尾行 |
 |---|---|---|---|---|---|
-| 插件入口 / 配置面 / 诊断冒烟 | node tools/plugin_entry_check.mjs | 0 | 0.10 s | pass | `PASS 插件入口：video-studio provider 注册成功 / list 1 个候选 / get 8683 字 / 配置块只在追加段生效 + routing 三档渲染 / 15 类非法配置全部报错（含 native 配置）/ list 形状与 get 契约回归 4 条 / diagnose healthy` |
+| 插件入口 / 配置面 / 诊断冒烟 | node tools/plugin_entry_check.mjs | 0 | 0.13 s | pass | `PASS 插件入口：video-studio provider 注册成功 / list 1 个候选 / get 8637 字 / 配置块只在追加段生效 + routing 三档渲染 / 20 类非法配置全部报错（含 native 配置）/ list 形状与 get 契约回归 4 条 / diagnose healthy` |
 | 真实宿主契约（兼容判据 + SkillRegistry） | node tools/host_contract_check.mjs | 0 | 0.27 s | pass | `PASS 宿主契约：0.3.0-rc.4 上 evaluatePluginCompatibility 判本包兼容；真 SkillRegistry 上 list() 列出 1 个技能（video-studio / provider=video-studio / source=bundled / resourceBase=` |
-| 仓库体检（18 项） | python tools/ci_check.py | 0 | 6.80 s | pass | `PASS 18 / FAIL 0 / SKIP 0` |
+| 仓库体检（18 项） | python tools/ci_check.py | 0 | 8.72 s | pass | `PASS 18 / FAIL 0 / SKIP 0` |
 
 `not-run` = 这台机器跑不了（缺 node / python / DSH 运行时），**不等于通过**；`fail` 才是结论不成立。
 

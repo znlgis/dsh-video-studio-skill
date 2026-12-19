@@ -252,7 +252,43 @@ def _gates_state_sha256(work_abs):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _normalize_qc_report(text):
+def _derived_qc_conclusions(gates_doc):
+    """按 gates.render_report 的结论分支推出当前账本允许出现的结论类别集合；读不到返回 None。"""
+    if not isinstance(gates_doc, dict):
+        return None
+    items = gates_doc.get("items") if isinstance(gates_doc.get("items"), list) else []
+    if not items:
+        return {"未判定"}
+    counts = {"pass": 0, "fail": 0, "skipped": 0}
+    bad_entries = bad_status = 0
+    for x in items:
+        if not isinstance(x, dict):
+            bad_entries += 1
+            continue
+        st = x.get("status")
+        if st not in counts:
+            bad_status += 1
+            counts["fail"] += 1
+        else:
+            counts[st] += 1
+    adv_ids = {"G16"}
+    try:
+        import gates as _GT  # noqa: PLC0415
+        adv_ids = set(getattr(_GT, "ADVISORY_GATES", adv_ids))
+    except Exception:                                   # noqa: BLE001
+        pass
+    adv_fail = sum(1 for x in items if isinstance(x, dict) and x.get("status") == "fail"
+                   and x.get("id") in adv_ids)
+    if counts["fail"] - bad_status - adv_fail > 0:
+        return {"未通过"}
+    if bad_entries or bad_status:
+        return {"未判定"}
+    if adv_fail or counts["skipped"]:
+        return {"有条件通过"}
+    return {"通过"}
+
+
+def _normalize_qc_report(text, gates_doc=None):
     """QC 报告里与评审结论有关的稳定内容：去掉流程噪声后再做摘要。
 
     为什么不是整文件 sha256：重生成时「生成时间 / 运行编号 / 耗时台账 / 人工签核计数 /
@@ -261,6 +297,7 @@ def _normalize_qc_report(text):
     正文仍改变摘要），剔除由签核/计时/R1 派生的行与整节人工签核、耗时台账。
     """
     import re
+    allowed = _derived_qc_conclusions(gates_doc)
     out = []
     skip_section = False
     bt = chr(96)
@@ -271,7 +308,7 @@ def _normalize_qc_report(text):
         r"- 快照时刻：|" +
         r"> 本文件由 " + bt + r"render\.py --stage qa" + bt + ")")
     concl_re = re.compile(
-        r"^- (?:\*\*)?(?:有条件通过|通过|未通过|未判定)(?:\*\*)?：")
+        r"^- (?:\*\*)?((?:有条件通过|通过|未通过|未判定))(?:\*\*)?：")
     for raw in str(text or "").splitlines():
         s = raw.strip()
         if s.startswith("## "):
@@ -284,10 +321,13 @@ def _normalize_qc_report(text):
         if not s:
             # 空行只是排版：折叠掉（插入/删除表头块带来的空行不改变语义摘要）。
             continue
-        if concl_re.match(s):
-            # 自动生成的结论行随 R1/签核状态翻转（通过/未通过/有条件通过）；只保留占位，
-            # 但**每一行都留一个占位**：手工追加一行伪造结论会多出占位 -> 摘要改变。
-            s = "<auto-conclusion>"
+        mc = concl_re.match(s)
+        if mc:
+            # 结论行只在与当前门禁账本可推导的类别一致时才归一为占位（类别保留）：合法签核/R1 翻转
+            # 仍不改变摘要；但把“未通过”原地改成“通过”而门禁账本没变时，原文保留 → 摘要变化。
+            kind = mc.group(1)
+            if allowed is None or kind in allowed:
+                s = "<auto-conclusion:%s>" % kind
         out.append(s)
     return "\n".join(out).strip()
 
@@ -301,7 +341,9 @@ def _qc_report_sha256(paths):
         text = _read_bytes(p).decode("utf-8", "replace")
     except OSError:
         return ""
-    norm = _normalize_qc_report(text)
+    gates_path = os.path.join(str(paths.get("work") or ""), "gates.json")
+    gates_doc, gst, _gerr = EP._read_json_file(gates_path)
+    norm = _normalize_qc_report(text, gates_doc if gst == "ok" else None)
     return _sha256_bytes((norm if norm else text).encode("utf-8"))
 
 
@@ -717,8 +759,14 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
     # 评审者随后填好的内容反而被判 RECEIPT_ALREADY_SCORED。直接拒绝，不写盘。
     _dims = raw.get("dimensions") if isinstance(raw.get("dimensions"), dict) else {}
     _scored = any(isinstance(v, dict) and v.get("score") is not None for v in _dims.values())
+    # prepare 会给第 2 轮起的模板带入上轮未闭合项（每条带 carried=true）。它们只是种子，
+    # 不代表评审者已作答：真正的作答要么给了任一维度分数，要么填了 claimed，要么新增/改写了
+    # 非种子问题（carried 不为 True）。只认“没有任何非种子作答的模板”为空模板，
+    # 否则有 OPEN 阻断项的工程从第 2 轮起，未填写的模板就会被当评分不通过归档掉。
+    _issues = raw.get("issues") if isinstance(raw.get("issues"), list) else []
+    _seeded_only = all(isinstance(it, dict) and it.get("carried") is True for it in _issues)
     if (not _scored and raw.get("claimed") is None
-            and not (raw.get("issues") or [])):
+            and _seeded_only):
         return _invalid_result(["RECEIPT_TEMPLATE_UNSCORED"],
                                "这份 REVIEW.json 仍是尚未填写的回执模板（没有维度评分）：由独立评审填写后再 score；本次不归档、不消耗轮次",
                                receipt_sha=receipt_sha, round_no=raw_round, receipt_id=rid, stale=False)
@@ -1137,6 +1185,17 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
         res["next"] = {"step": "prepare", "reason": "当前 SCORE.json 不可信；不要签核",
                        "command": "python %s/reviewloop.py prepare --work %s --json" % (rel_script, work_arg)}
         return res
+    # status 只读但不该只信可编辑的顶层 SCORE.json：当前文件必须与 history.archive 指向的归档
+    # 原件一致，且顶层判定字段与复算结果自洽。否则把顶层 passed 改成 true 就能让 status
+    # 报 scored-pass（而 score() 重放仍读归档旧结论）。不一致即 stale/SCORE_MISMATCH。
+    if not _score_doc_matches_archive(score_doc, rec, root, review_abs):
+        res["state"] = "stale"
+        res["stale"] = True
+        res["codes"] = list(codes) + ["SCORE_MISMATCH"]
+        res["message"] = "SCORE.json 内容与第 %s 轮归档或复算结论不一致：当前结论不可信，需要重新 prepare/score" % rec.get("round")
+        res["next"] = {"step": "prepare", "reason": "当前 SCORE.json 不可信；不要签核",
+                       "command": "python %s/reviewloop.py prepare --work %s --json" % (rel_script, work_arg)}
+        return res
     passed = bool(score_doc.get("passed"))
     res["review"]["passed"] = passed
     res["review"]["weightedScore"] = score_doc.get("weighted_score")
@@ -1155,6 +1214,36 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
         res["next"] = {"step": "fix", "reason": "按 work/review/SCORE.json 的 codes/errors/mismatches/ledger 逐条修复；改完后重跑 render.py --stage review 并 reviewloop.py prepare 进入下一轮",
                        "command": "python %s/reviewloop.py history --work %s --json" % (rel_script, work_arg)}
     return res
+
+
+def _score_doc_matches_archive(score_doc, rec, root, review_abs):
+    """status 的只读交叉核对：当前 SCORE.json 必须等于归档原件，且顶层结论与 score 子结果自洽。"""
+    if not isinstance(score_doc, dict) or not isinstance(rec, dict):
+        return False
+    archived_rel = rec.get("archive")
+    if isinstance(archived_rel, str) and archived_rel.strip():
+        archive = archived_rel if os.path.isabs(archived_rel) else os.path.join(root, archived_rel)
+    else:
+        archive = os.path.join(review_abs, "history", "round-%04d" % int(rec.get("round") or 0))
+    original, ast_, _aerr = EP._read_json_file(os.path.join(archive, "SCORE.json"))
+    if ast_ != "ok" or not isinstance(original, dict):
+        return False
+    try:
+        if json.dumps(score_doc, ensure_ascii=False, sort_keys=True) != json.dumps(original, ensure_ascii=False, sort_keys=True):
+            return False
+    except (TypeError, ValueError):
+        return False
+    # 顶层判定与复算子结果自洽：passed/delivery_allowed 为 True 时，reviewscore 与闭环 ok 必须为真。
+    raw = score_doc.get("score") if isinstance(score_doc.get("score"), dict) else {}
+    if not isinstance(score_doc.get("passed"), bool) or not isinstance(score_doc.get("ok"), bool):
+        return False
+    if score_doc.get("passed") and not (score_doc.get("ok") and raw.get("passed") is True and not raw.get("errors") and not raw.get("mismatches")):
+        return False
+    if score_doc.get("delivery_allowed") and not (score_doc.get("passed") and raw.get("delivery_allowed") is True):
+        return False
+    if raw.get("passed") is True and not score_doc.get("passed"):
+        return False
+    return True
 
 
 def history(work="work", film=None, review_dir=None, out=None, ledger_path=None):

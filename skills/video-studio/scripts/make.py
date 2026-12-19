@@ -317,12 +317,51 @@ def _has(path):
     return os.path.exists(path)
 
 
+def _side_line_cmds(mode, work, film, out):
+    """素材线 / 混合线的下一步命令（单一真源，next 与 auto 共用）。
+
+    - footage：footage.py 一条龙（契约 footage.json，不需要 film.json）；
+    - hybrid 形态 3（默认）：footage.py 出底片 → 写 overlay.json → compose.py 叠层；
+    - hybrid 形态 1（显式 --hybrid-form 1）：hybrid.py 按段拼接（需要 film.json）。
+    不把 hybrid 一律指到 hybrid.py：intake 默认形态 3 走的是 compose，用户照着命令跑会进错形态。
+    """
+    base = "python <SKILL_DIR>/scripts/"
+    footage = (base + "footage.py --footage footage.json --work %s --out %s --stage all"
+               % (work, out))
+    if mode == "footage":
+        return [footage]
+    form = _hybrid_form(work)
+    if form == 1:
+        return [base + "hybrid.py --footage footage.json --script %s --work %s --out %s --stage all"
+                % (film, work, out)]
+    return [footage,
+            base + "compose.py --footage footage.json --overlay overlay.json --work %s --out %s --stage all"
+            % (work, out)]
+
+
+def _hybrid_form(work):
+    """intake.json 里形态（hybridForm，3 默认 / 1 按段拼接）；读不到按默认 3。"""
+    d = _json(os.path.join(str(work), "intake.json")) or {}
+    try:
+        form = int(d.get("hybridForm") or 3) if isinstance(d, dict) else 3
+    except (TypeError, ValueError):
+        form = 3
+    return 1 if form == 1 else 3
+
+
 def _state(film="film.json", work="work", out=""):
     """给 next/fix 用的一行判定：返回 dict(step, why, cmd, detail)。"""
-    if not _has(film):
-        return dict(step="script", why="没有 %s（工程里唯一需要手写的文件）" % film,
-                    cmd='python <SKILL_DIR>/scripts/make.py new --title "一句话说清这条片子"',
-                    detail="骨架生成后，把 lines[].text（口语旁白）/ sub（字幕）/ kind 填成真内容")
+    # 问诊定稿为 footage/hybrid 后，工程根本不需要 film.json（形态 1 的混合线除外，但同样先
+    # 走本分支给对命令）：必须在"没有 film.json -> 先写剧本"之前分流，否则素材线用户会被
+    # 要求新建一份零素材线的 film.json，next 永远停在 script、auto 也进不了问诊/素材线。
+    _mode = _intake_mode(work)
+    if _mode in ("footage", "hybrid") and _intake_state(work)[0] == "finalized":
+        _cmds = _side_line_cmds(_mode, work, film, out)
+        return dict(step=_mode,
+                    why="问诊已定稿：走%s（不走零素材线的 propose/render）"
+                        % ("素材剪辑线" if _mode == "footage" else "混合线形态 %d" % _hybrid_form(work)),
+                    cmd="\n".join(_cmds),
+                    detail="素材线契约见 references/footage.md；混合线见 references/hybrid-overlay.md")
     film_data = _json(film)
     if not isinstance(film_data, dict) or not (film_data.get("lines") or []):
         return dict(step="script", why="%s 读不出或没有 lines" % film,
@@ -769,9 +808,32 @@ def _proposal_candidates(work):
     return ids
 
 
+def _confirmed_candidate(work):
+    """已确认方案当前记录的候选 id（proposal.json.chosen）；读不到返回空串。"""
+    d = _json(os.path.join(str(work), "proposal.json"))
+    if isinstance(d, dict) and d.get("chosen"):
+        return str(d.get("chosen"))
+    return ""
+
+
 def _ensure_proposal(a, brief):
     pst, pdetail = _proposal_state(a.work)
     if pst == "confirmed":
+        chosen = _confirmed_candidate(a.work)
+        # 已确认 A 后再传 --candidate B：不能静默当作已确认（那会拿 A 出片、用户以为选了 B）。
+        # 换候选要走 propose.py --confirm --candidate <id>（会重新冻结 design.json）；这里明确停 2。
+        if a.candidate and chosen and str(a.candidate).strip() != chosen:
+            why = ("已确认的候选是 %s（%s）；传入的 --candidate %s 与之不同 —— 不会静默切换。"
+                   "要换候选请重跑 propose.py --work %s --script %s --confirm --candidate %s"
+                   % (chosen, pdetail, a.candidate, a.work, a.script, a.candidate))
+            if a.json:
+                print(json.dumps(dict(ok=False, need="confirm", why=why, chosen=chosen,
+                                      requested=str(a.candidate),
+                                      cmd="python <SKILL_DIR>/scripts/propose.py --work %s --script %s --confirm --candidate %s"
+                                          % (a.work, a.script, a.candidate)), ensure_ascii=False))
+            else:
+                print("[propose] " + why)
+            return 2
         return 0
     if pst in ("draft", "broken"):
         if not a.candidate:
@@ -830,17 +892,15 @@ def _forward_side_line(a, work, film, out):
     mode = _intake_mode(work)
     if mode not in ("footage", "hybrid") or _intake_state(work)[0] != "finalized":
         return False
-    tool = "footage.py" if mode == "footage" else "hybrid.py"
-    cmd = ("python <SKILL_DIR>/scripts/%s --work %s " % (tool, work)
-           + ("--footage footage.json " if mode == "footage" else "--script " + film + " ")
-           + "--out " + out + " --stage all")
+    cmd = "\n".join(_side_line_cmds(mode, work, film, out))
     msg = dict(ok=False, need=mode, why="问诊选的产线是 %s，不是零素材线" % mode,
-               cmd=cmd, detail="素材线契约见 references/footage.md 与 references/hybrid-overlay.md")
+               cmd=cmd, detail="素材线契约见 references/footage.md；混合线形态 3 走 compose.py、形态 1 才走 hybrid.py（references/hybrid-overlay.md）")
     if a.json:
         print(json.dumps(msg, ensure_ascii=False))
     else:
         print("[make] 问诊选的产线是 %s —— 这条线不走 propose/render：" % mode)
-        print("  " + cmd)
+        for _line in cmd.splitlines():
+            print("  " + _line)
         print("  " + msg["detail"])
     return True
 
@@ -851,12 +911,26 @@ def cmd_auto(a):
                          " VMAF/ASR，只能选一个（默认就是快速档，不需要 --qa-quick）")
     film, work, out = _paths(a)
     info = _state(film, work, out)
+    if info["step"] in ("footage", "hybrid"):
+        # 已定稿为侧线：不要求 film.json，直接给对应脚本命令（footage.py / compose.py / hybrid.py）。
+        if _forward_side_line(a, work, film, out):
+            return 2
     if info["step"] == "script":
         # --json-questions 只问诊、不写剧本：还没 film.json 时也必须先把 8 道题交出来，
         # 不能因为"缺剧本"就只回一句先写 film.json（调用方就拿不到题目去问用户）。
         if getattr(a, "json_questions", False) and not (a.sets or a.brief):
             rc, _ = _ensure_intake(a, "")
             return rc or 2
+        # 没有 film.json 但给了问诊输入：先把问诊答完并定稿——产线可能因此变成 footage/hybrid
+        # （不需要 film.json）；只有定稿为 draw 才继续要求先写剧本。
+        if not _has(film) and (a.sets or a.brief) and _intake_state(work)[0] != "finalized":
+            rc, _ = _ensure_intake(a, a.brief or "")
+            if rc:
+                return rc
+            info = _state(film, work, out)
+            if info["step"] in ("footage", "hybrid"):
+                if _forward_side_line(a, work, film, out):
+                    return 2
         if a.json:
             print(json.dumps(dict(ok=False, need="script", why=info["why"], cmd=info["cmd"]),
                              ensure_ascii=False))

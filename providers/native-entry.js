@@ -23,7 +23,7 @@
  */
 import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, lstat, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -795,11 +795,26 @@ async function resolveProjectFile(root, rawPath, label) {
   }
   const full = resolvePath(root, p);
   const rel = relative(root, full);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+  const outside = (r) => r === ".." || r.startsWith(".." + sep) || isAbsolute(r);
+  if (rel === "" || outside(rel)) {
     return { ok: false, code: "invalid_" + label, message: label + " 越出项目目录：" + clip(p, 200) };
   }
+  // 词法包含不够：项目内的符号链接/junction 可能指向项目外。按 realpath 复核真实落点仍在真实项目根内；
+  // 根目录自身也可能经 8.3 短名/符号链接表达，所以两侧都取 realpath 再比。
+  let realRoot;
+  let realFull;
+  try {
+    realRoot = await realpath(root);
+    realFull = await realpath(full);
+  } catch {
+    return { ok: false, code: label + "_missing", message: label + " 文件不存在：" + rel.split(sep).join("/") };
+  }
+  const realRel = relative(realRoot, realFull);
+  if (realRel === "" || outside(realRel)) {
+    return { ok: false, code: "invalid_" + label, message: label + " 经符号链接指向项目目录之外，拒绝读取：" + clip(p, 200) };
+  }
   let st;
-  try { st = await stat(full); } catch { return { ok: false, code: label + "_missing", message: label + " 文件不存在：" + rel.split(sep).join("/") }; }
+  try { st = await stat(realFull); } catch { return { ok: false, code: label + "_missing", message: label + " 文件不存在：" + rel.split(sep).join("/") }; }
   if (!st.isFile()) return { ok: false, code: "invalid_" + label, message: label + " 不是普通文件：" + rel.split(sep).join("/") };
   if (st.size > MAX_JSON_FILE_BYTES) return { ok: false, code: label + "_too_large", message: label + " 文件超过 " + MAX_JSON_FILE_BYTES + " 字节上限" };
   return { ok: true, full, rel: rel.split(sep).join("/"), bytes: st.size };

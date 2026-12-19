@@ -439,6 +439,14 @@ def _selftest():
             parsed = None
         ok("11 --json 可解析且漂移时退出码 1",
            parsed is not None and parsed["ok"] is False and rc == 1)
+        # --json 与 -v 同用：stdout 仍必须是一份可解析的 JSON（-v 不得污染机读输出）
+        rc_v, out_v = _run_main(["--json", "-v", "--root", str(root)])
+        parsed_v = None
+        try:
+            parsed_v = json.loads(out_v)
+        except ValueError:
+            parsed_v = None
+        ok("11b --json -v 的 stdout 仍是合法 JSON", parsed_v is not None and rc_v == 1)
 
     # 12) -v 人读输出会打印命中
     with tempfile.TemporaryDirectory() as td:
@@ -482,7 +490,8 @@ def main(argv=None):
 
     root = Path(args.root).expanduser() if args.root else ROOT
     try:
-        rep = check(root, verbose=args.verbose)
+        # --json 的契约是 stdout 只有一份 JSON：-v 不向 stdout 打逐条命中（不污染机读输出）
+        rep = check(root, verbose=args.verbose and not args.as_json)
     except DriftError as e:
         msg = "查不了（不是漂移）：%s" % e
         if args.as_json:

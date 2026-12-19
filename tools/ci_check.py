@@ -371,7 +371,35 @@ def t_manifest():
         "官方 YAML 解析器会判 invalid frontmatter 并静默跳过该技能；"
         "改成中文冒号/破折号，或给整行值加引号。"
         % " / ".join(bad_scalar))
-    return "name=video-studio / description %d 字（上限 %d）" % (d_len, DESC_MAX_CHARS)
+    # 上面只抓裸标量里的 ": "，会放过重复键与 tab 缩进（两者都让官方 YAML 解析失败/有歧义）。
+    seen_keys = set()
+    for raw_line in fm.splitlines():
+        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+            continue
+        if raw_line[0] == "\t" or raw_line.startswith("\t"):
+            raise AssertionError("frontmatter 不得用 tab 缩进（YAML 解析器会报错）")
+        mkey = re.match(r"^([A-Za-z][A-Za-z0-9_-]*):", raw_line)
+        if mkey:
+            if mkey.group(1) in seen_keys:
+                raise AssertionError("frontmatter 出现重复键 %r（官方 YAML 解析器判非法）" % mkey.group(1))
+            seen_keys.add(mkey.group(1))
+    yaml_note = ""
+    # 可选强化：装了 PyYAML 就做真解析。动态 import 不引入新的三方硬依赖（白名单保持不变）。
+    try:
+        _yaml = importlib.import_module("yaml")
+    except Exception:                                       # noqa: BLE001
+        _yaml = None
+    if _yaml is not None:
+        try:
+            _fm_doc = _yaml.safe_load(fm)
+        except Exception as _e:                             # noqa: BLE001
+            raise AssertionError("frontmatter 不是合法 YAML：%s" % str(_e)[:200]) from None
+        assert isinstance(_fm_doc, dict) and isinstance(_fm_doc.get("name"), str) \
+            and isinstance(_fm_doc.get("description"), str), "frontmatter 的 name/description 必须是字符串标量"
+        assert _fm_doc.get("name") == "video-studio", "真实 YAML 解析出的 name=%r" % (_fm_doc.get("name"),)
+        assert len(_fm_doc["description"]) >= 20, "真实 YAML 解析出的 description 过短"
+        yaml_note = "；PyYAML 真解析通过"
+    return "name=video-studio / description %d 字（上限 %d）%s" % (d_len, DESC_MAX_CHARS, yaml_note)
 
 
 # ---------------------------------------------------------------- 4 依赖白名单

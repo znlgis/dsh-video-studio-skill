@@ -51,11 +51,14 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
 
 SCHEMA = 1
+# costGate 数值只收十进制数字或十进制字符串（与 JS COST_NUMBER_RE 对齐：拒绝 nan/inf/1e3/true）。
+_COST_NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(HERE)                       # skills/video-studio
@@ -417,8 +420,9 @@ def _validate_routing(raw, skill_dir=None):
     """
     if not isinstance(raw, dict):
         raise ValueError("路由配置必须是对象")
-    if int(raw.get("schema") or 0) != SCHEMA:
-        raise ValueError("路由配置 schema 必须是 %d（收到 %r）" % (SCHEMA, raw.get("schema")))
+    _schema_val = raw.get("schema")
+    if isinstance(_schema_val, bool) or not isinstance(_schema_val, (int, float)) or _schema_val != SCHEMA:
+        raise ValueError("路由配置 schema 必须是 %d（收到 %r）" % (SCHEMA, _schema_val))
     tiers = raw.get("tiers")
     if not isinstance(tiers, dict):
         raise ValueError("路由配置缺 tiers 对象")
@@ -471,11 +475,17 @@ def _validate_routing(raw, skill_dir=None):
                 if not isinstance(val, bool):
                     raise ValueError("costGate.staleIsFail 必须是布尔值")
             else:
-                try:
+                # 与 JS costGateNumber 同口径：只收有限十进制数字或十进制字符串；
+                # bool / NaN / inf / 科学计数法在 JS 侧被拒，Python 以前 float() 全收。
+                if isinstance(val, bool):
+                    raise ValueError("costGate.%s 必须是数字（收到 %r）" % (key, val))
+                if isinstance(val, (int, float)):
                     f = float(val)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError("costGate.%s 必须是数字（收到 %r）" % (key, val)) from exc
-                if f < 0 or (key == "cacheHitMin" and f > 1):
+                elif isinstance(val, str) and _COST_NUMBER_RE.match(val):
+                    f = float(val)
+                else:
+                    raise ValueError("costGate.%s 必须是数字（收到 %r）" % (key, val))
+                if not math.isfinite(f) or f < 0 or (key == "cacheHitMin" and f > 1):
                     raise ValueError("costGate.%s 越界（%r）" % (key, val))
     return raw
 
@@ -1069,6 +1079,33 @@ def selftest():
             check(False, "未知阶段/档位必须被拒绝")
         except ValueError:
             check(True, "未知阶段/档位被拒绝")
+    # 与 JS costGateNumber / schema 校验同口径（同一份配置双侧结论一致）
+    for bad_cost in (True, False, "nan", "inf", "1e-1", "-1", None, [], "abc"):
+        try:
+            _validate_routing({**r, "costGate": {"cacheHitMin": bad_cost}})
+            check(False, "非法 costGate 值必须被拒绝：%r" % (bad_cost,))
+        except ValueError:
+            check(True, "非法 costGate 值被拒绝：%r" % (bad_cost,))
+    for good_cost in (0.8, "0.8", 0, "0"):
+        try:
+            _validate_routing({**r, "costGate": {"cacheHitMin": good_cost}})
+            check(True, "合法 costGate 值被接受：%r" % (good_cost,))
+        except ValueError:
+            check(False, "合法 costGate 值被误拒：%r" % (good_cost,))
+    for bad_schema in ([1], True, "1", 2, None):
+        try:
+            _validate_routing({**r, "schema": bad_schema})
+            check(False, "非数值 1 的 schema 必须被拒绝：%r" % (bad_schema,))
+        except ValueError:
+            check(True, "非数值 1 的 schema 被拒绝：%r" % (bad_schema,))
+    for bad_caps in ([], {"vision": {"nested": True}}):
+        _r = json.loads(json.dumps(r))
+        _r["tiers"]["fast"]["impls"][0]["capabilities"] = bad_caps
+        try:
+            _validate_routing(_r)
+            check(False, "非法 capabilities 必须被拒绝：%r" % (bad_caps,))
+        except ValueError:
+            check(True, "非法 capabilities 被拒绝：%r" % (bad_caps,))
     check(estimate_tokens("abcdefgh") == 2, "ASCII 4 字符/token")
     check(estimate_tokens("中文中文") == 4, "中文 1 字符/token")
     d = tempfile.mkdtemp(prefix="llmroute-selftest-")

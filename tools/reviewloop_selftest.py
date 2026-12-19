@@ -1102,39 +1102,69 @@ class ReviewLoopTests(unittest.TestCase):
         G9 等机器门禁仍受 gatesStateSha256 约束（test_12 已证）。这里只追加 signoff/R1/stale
         行、把结论从「未通过」翻成「通过」并加耗时台账与人工签核表，摘要应保持不变。
         """
-        self.fx.prepare()
-        self.fx.submit()
+        # 用真实的 gates.render_report 生成 QC（结论由账本推导，签核/R1 是合法翻转）。
+        # 旧用例手工把结论写成“通过”而 gate 里 G9 仍是 fail——那本身就是篡改式不一致，
+        # 现在按门禁账本校验结论行：只有与账本一致的自动结论才被归一处理。
+        import gates as GT
         gates_path = os.path.join(self.fx.work, "gates.json")
         gates = _rj(gates_path)
-        gates["items"] = list(gates.get("items") or []) + [
-            {"id": "signoff", "title": "人工签核", "status": "skipped", "detail": "未签"},
-            {"id": "R1", "title": "独立终检评审包", "status": "fail", "detail": "评审复算不通过"},
-            {"id": "stale", "title": "阶段新鲜度", "status": "pass", "detail": "输入变了"},
+        gates["runId"] = "r20990101-000000-000"
+        gates["items"] = [
+            {"id": "G5", "title": "响度 / 真峰", "status": "pass", "detail": "响度达标"},
+            {"id": "G9", "title": "帧级深检", "status": "pass", "detail": "无闪烁"},
+            {"id": "G13", "title": "版式文字冲突", "status": "skipped", "detail": "采集器未执行"},
+            {"id": "R1", "title": "独立终检评审包", "status": "skipped", "detail": "评审包尚未生成"},
         ]
         _wj(gates_path, gates)
+        # 先放一份“账本一致”的初始 QC：有条件通过（skipped>0），不含 R1/signoff 派生行。
         qc = os.path.join(self.fx.out, "QC-REPORT.md")
+        GT.write_report(self.fx.work, qc)
+        self.fx.prepare()
+        self.fx.submit()
+        # 签核 review 写 signoff.json、R1 刷新为 pass、耗时台账追加——重渲染 QC 的派生噪声
+        _wj(os.path.join(self.fx.work, "signoff.json"), {"schema": 1, "signed": {
+            "review": {"verdict": "approved", "contentHash": self.fx.content_hash, "by": "user", "at": "2099-01-01T00:00:00"}}})
+        g2 = _rj(gates_path)
+        for it in g2["items"]:
+            if it["id"] == "R1":
+                it.update({"status": "pass", "detail": "评审通过（90.0 分）"})
+        g2["items"].append({"id": "signoff", "title": "人工签核", "status": "pass", "detail": "review 已签"})
+        g2["at"] = "2099-01-01T00:00:00"
+        _wj(gates_path, g2)
+        with open(os.path.join(self.fx.work, "cost.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"stage": "frames", "wall_s": 42.9, "runId": "r20990101-000000-000"}) + "\n")
         with open(qc, encoding="utf-8") as fh:
-            text = fh.read()
-        text = text.replace("- **未通过**：按上表逐条修。",
-                            "- **通过**：所有门禁本次都执行且通过。")
-        text = text.replace("| `G14` | 节拍网格 | **skipped** | 没有音乐 |",
-                            "| `G14` | 节拍网格 | **skipped** | 没有音乐 |\n"
-                            "| `R1` | 独立终检评审包 | **pass** | 评审通过（85.6 分） |\n"
-                            "| `signoff` | 人工签核 | **pass** | 5/5 已签 |")
-        text = text.replace("## 二、人工签核\n",
-                            "## 二、人工签核\n\n| 闸 | 结果 |\n|---|---|\n| `review` | **pass** |\n")
-        text = text.replace("## 四、本次绕过的门禁",
-                            "## 三、耗时台账\n\n| stage | 墙钟 |\n|---|---|\n| frames | 42.9s |\n\n## 四、本次绕过的门禁")
-        text = text.replace("# QC 报告（成片交付凭据）\n",
-                            "# QC 报告（成片交付凭据）\n\n| 项 | 值 |\n|---|---|\n"
-                            "| 生成时间 | 2099-01-01 00:00:01 |\n| 运行编号 | r20990101-000000-000 |\n"
-                            "| 门禁合计 | pass 9 · fail 0 · skipped 2 |\n| 人工签核 | 5/5 有效 |\n")
-        with open(qc, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+            before = fh.read()
+        self.assertIn("**有条件通过**", before)
+        GT.write_report(self.fx.work, qc)
+        with open(qc, encoding="utf-8") as fh:
+            after = fh.read()
+        self.assertNotEqual(before, after, "合法重渲染应改变 QC 文本（耗时台账/签核/R1）")
         res = self.fx.score()
         self.assertTrue(res["passed"], res)
         self.assertNotIn("GATES_STATE_CHANGED", res.get("codes") or [])
         self.assertNotIn("QC_REPORT_CHANGED", res.get("codes") or [])
+        # 但原地把自动结论从「有条件通过」改成「通过」而账本仍有 skipped：与账本推导不一致，
+        # 不能再被归一成同一个占位——必须是 QC_REPORT_CHANGED。
+        with open(qc, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(after.replace("- **有条件通过**：skipped 1 项（明确没执行），交付时必须逐项说明原因。",
+                                   "- **通过**：所有门禁本次都执行且通过。"))
+            assert fh.tell() > 0
+        # 下一轮回执（重新 prepare 后 score）才能检查同内容下的 QC 文本变化
+        fx2 = self._new_fixture()
+        fx2.write_qc()
+        # 让 fixture QC 与账本一致（fixture 自带 QC 结论未通过，而账本 G9=fail 且 G13=skipped → 未通过一致）
+        fx2.prepare()
+        fx2.submit()
+        qc2 = os.path.join(fx2.out, "QC-REPORT.md")
+        with open(qc2, encoding="utf-8") as fh:
+            t2 = fh.read()
+        with open(qc2, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(t2.replace("- **未通过**：按上表逐条修。", "- **通过**：所有门禁本次都执行且通过。"))
+        res2 = fx2.score()
+        self.assertFalse(res2["passed"])
+        self.assertTrue(res2["stale"])
+        self.assertIn("QC_REPORT_CHANGED", res2.get("codes") or [])
 
     def test_14_unfilled_template_is_not_scored_or_consumed(self):
         """render 阶段自动发放的模板不能在本轮被 score 当空答卷归档掉。"""
@@ -1148,6 +1178,88 @@ class ReviewLoopTests(unittest.TestCase):
         again = self.fx.score()
         self.assertTrue(again["passed"], again)
         self.assertEqual(again.get("round"), 1)
+
+    def test_15_seeded_second_round_template_is_not_scored_or_consumed(self):
+        """第 2 轮模板带入上轮未闭合项（carried 种子）后仍未被填写，score 不得当评分归档、消耗轮次。"""
+        self.fx.prepare()
+        self.fx.submit(issues=[{"id": "C1", "severity": "CRITICAL", "status": "OPEN", "dimension": "story",
+                                "evidence": "开头 4 秒叙事断裂"}])
+        r1 = self.fx.score()
+        self.assertFalse(r1["passed"])
+        self.assertTrue(r1["ledger"]["written"])
+        self.assertIn("LEDGER_OPEN_BLOCKERS", r1["codes"])
+        self.assertEqual(r1["round"], 1)
+        r2 = self.fx.prepare()
+        self.assertTrue(r2["created"])
+        self.assertEqual(r2["round"], 2)
+        self.assertTrue(r2["carriedForward"])
+        tmpl = _rj(os.path.join(self.fx.review, "REVIEW.json"))
+        self.assertTrue(tmpl["issues"] and all(it.get("carried") is True for it in tmpl["issues"]),
+                        "第 2 轮模板应只带 carried 种子问题")
+        self.assertTrue(all(it.get("score") is None for it in tmpl["dimensions"].values()))
+        ledger_before = _read_bytes(self.fx.ledger_path())
+        untouched = self.fx.score()
+        self.assertFalse(untouched["passed"])
+        self.assertIn("RECEIPT_TEMPLATE_UNSCORED", untouched.get("codes") or [])
+        self.assertFalse(os.path.exists(self.fx.score_path()), "未填写的模板不得产出 SCORE.json")
+        self.assertFalse(untouched.get("replay"))
+        self.assertFalse(untouched.get("ledger", {}).get("written"))
+        self.assertEqual(_read_bytes(self.fx.ledger_path()), ledger_before)
+        hist = self.fx.history()
+        self.assertEqual(len(hist["rounds"]), 1)
+        self.assertEqual(hist["lastRound"], 1)
+        self.assertEqual(self.fx.status()["state"], "template")
+        # 评审者随后填好同一轮仍能正常评分（不被误判为已评）
+        dims = dict((d, {"score": 90, "evidence": GOOD_EVIDENCE}) for d in RS.DIMENSION_IDS)
+        rev = _rj(os.path.join(self.fx.review, "REVIEW.json"))
+        rev["dimensions"] = dims
+        tmp = RS.evaluate({"dimensions": dims, "issues": rev["issues"]})
+        rev["claimed"] = {"weighted_score": tmp["weighted_score"],
+                          "blocking_issue_count": tmp["blocking_issue_count"],
+                          "passed": tmp["passed"], "delivery_allowed": tmp["delivery_allowed"]}
+        _wj(os.path.join(self.fx.review, "REVIEW.json"), rev)
+        scored = self.fx.score()
+        self.assertEqual(scored["round"], 2)
+        self.assertFalse(scored.get("replay"))
+        self.assertNotIn("RECEIPT_TEMPLATE_UNSCORED", scored.get("codes") or [])
+        self.assertNotIn("RECEIPT_ALREADY_SCORED", scored.get("codes") or [])
+        self.assertFalse(scored["passed"], "上轮 CRITICAL 问题仍在，不能放行")
+        self.assertEqual(self.fx.history()["lastRound"], 2)
+
+    def test_16_status_rejects_tampered_current_score(self):
+        """只改当前 SCORE.json 顶层结论不能骗过 status；归档旧结论与重放保持不变。"""
+        self.fx.prepare()
+        self.fx.submit(issues=[{"id": "C1", "severity": "CRITICAL", "status": "OPEN", "dimension": "story",
+                                "evidence": "开场缺少必要交代"}])
+        scored = self.fx.score()
+        self.assertFalse(scored["passed"])
+        self.assertEqual(self.fx.status()["state"], "scored-fail")
+        score_path = self.fx.score_path()
+        original = _read_bytes(score_path)
+        doc = _rj(score_path)
+        doc.update({"passed": True, "delivery_allowed": True, "ok": True, "weighted_score": 95.0,
+                    "codes": [], "blocking": []})
+        _wj(score_path, doc)
+        st = self.fx.status()
+        self.assertEqual(st["state"], "stale")
+        self.assertTrue(st["stale"])
+        self.assertIn("SCORE_MISMATCH", st["codes"])
+        self.assertFalse(st["review"]["passed"], "被篡改的 SCORE.json 不得报告通过")
+        self.assertNotEqual(st["next"]["step"], "signoff")
+        # 真重放仍读归档：旧结论不变，不会因为当前文件改了而改判
+        replay = self.fx.score()
+        self.assertTrue(replay.get("replay"))
+        self.assertFalse(replay["passed"])
+        self.assertIn("LEDGER_OPEN_BLOCKERS", replay["codes"])
+        # 只改加权分数（其余字段原样）也必须被发现
+        doc2 = _rj(score_path)
+        doc2["weighted_score"] = 99.0
+        _wj(score_path, doc2)
+        self.assertIn("SCORE_MISMATCH", self.fx.status()["codes"])
+        # 恢复原件后 status 回到 scored-fail
+        with open(score_path, "wb") as fh:
+            fh.write(original)
+        self.assertEqual(self.fx.status()["state"], "scored-fail")
 
 
 # ================================================================ schema

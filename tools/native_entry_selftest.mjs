@@ -12,7 +12,7 @@
  * 退出码：0 = 全部桩断言通过；1 = 有断言失败。
  */
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -402,6 +402,24 @@ async function main() {
       eq(traversal.code, "invalid_design", "design 路径越界被拒");
       const absolute = await getTool("video_preview").execute({ confirm: true, design: join(project, "work", "design.json") }, exec);
       eq(absolute.code, "invalid_design", "design 绝对路径被拒");
+      // 项目内符号链接/junction 指向项目外：词法路径在项目内，但 realpath 在项目外，必须拒绝。
+      let linked = false;
+      const outsideFile = join(fixture, "outside-design.json");
+      await writeFile(outsideFile, JSON.stringify({ designs: [{ id: "outside" }] }), "utf8");
+      const linkPath = join(project, "work", "linked-design.json");
+      await unlink(linkPath).catch(() => {});
+      try {
+        await symlink(outsideFile, linkPath, "file");
+        linked = true;
+      } catch { linked = false; }
+      if (linked) {
+        const escaped = await getTool("video_preview").execute({ confirm: true, design: "work/linked-design.json" }, exec);
+        eq(escaped.ok, false, "项目内符号链接指向外部时不得成功");
+        eq(escaped.code, "invalid_design", "符号链接越界被拒");
+        await unlink(linkPath).catch(() => {});
+      } else {
+        check(true, "当前环境不能创建符号链接，越界链接回归跳过（Linux CI 会执行）");
+      }
       const badFrames = await (async () => { try { await getTool("video_preview").execute({ confirm: true, frames: 99 }, exec); return null; } catch (e) { return e; } })();
       check(badFrames instanceof Error, "frames 超过 previewMaxFrames 被拒");
       const noCandidate = await getTool("video_preview").execute({ confirm: true, candidate: "Z" }, exec);
