@@ -4985,6 +4985,15 @@ def main():
         print("没有发现过时的阶段（按 work/manifest.json 判断）。")
         return 0
 
+    # ---- 提案闸提前：--stage all 会依次跑 style/tts/score/cues/audio，旧位置在 frames
+    # 分支里，提案 stale 时 TTS/配乐/混音全部白跑后才失败（实测多花一整轮）。
+    # 放在 explain（只读）与 preview 之后，只拦真正进入出片阶段的 all / frames。
+    _proposal_gate_done = False
+    if stage in ("all", "frames") and not a.preview:
+        _proposal_gate_done = True
+        if not _proposal_gate(a):
+            return 1
+
     # ---- accept：人工签核一道闸（写 work/signoff.json，绑内容指纹）----
     if stage == "accept":
         if not a.gate:
@@ -5232,7 +5241,7 @@ def main():
     if stage in ("all", "frames", "mux"):
         # ---- 提案闸：出片前必须先有已确认的设计 ----
         # 放在最前面（before ensure_tl/preflight/st_frames）：渲完再拦等于白渲。
-        if stage in ("all", "frames"):
+        if stage in ("all", "frames") and not _proposal_gate_done:
             if not _proposal_gate(a):
                 return 1
         tl = tl if stage == "all" else ensure_tl()

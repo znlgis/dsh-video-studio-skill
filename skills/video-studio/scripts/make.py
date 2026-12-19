@@ -852,6 +852,11 @@ def cmd_auto(a):
     film, work, out = _paths(a)
     info = _state(film, work, out)
     if info["step"] == "script":
+        # --json-questions 只问诊、不写剧本：还没 film.json 时也必须先把 8 道题交出来，
+        # 不能因为"缺剧本"就只回一句先写 film.json（调用方就拿不到题目去问用户）。
+        if getattr(a, "json_questions", False) and not (a.sets or a.brief):
+            rc, _ = _ensure_intake(a, "")
+            return rc or 2
         if a.json:
             print(json.dumps(dict(ok=False, need="script", why=info["why"], cmd=info["cmd"]),
                              ensure_ascii=False))
