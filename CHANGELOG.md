@@ -14,7 +14,7 @@
 - **中文时长解析**：`propose._cn_number` 正确累加百位与零占位（一百二十秒=120、一百零五秒=105）；brief→intake→设计目标时长不再静默少算。
 - **低 token 编排器**：`make.py next/auto` 对已定稿 footage/hybrid 不再要求零素材线的 film.json，直接给侧线命令；hybrid 默认形态 3 给 `footage.py → compose.py`，仅 `hybridForm=1` 给 `hybrid.py`；`auto --candidate` 与已确认候选不同明确停 2 并给切换命令；无 film.json 但给了 `--brief/--set` 时先完成问诊再按产线分流（#125）。
 - **外部配乐契约闭环**：`design.audio.music.mode=file` 的 `audio.music.file`（及顶层 `music.file`）真正进入 `design_to_plan → audio_overrides → script.music`，`filmkit.music_plan` 识别并解析相对 film.json 目录的路径，`render.st_audio` / `_music_path` 与之同源；缺文件时明确报出所缺路径（#24）。显式 `work/music.wav` 兼容不变。
-- **证伪矩阵加固**：`falsify` 的 `equivalent:true` 不再免检（照常注入、编译、跑探针，坏了/变红均 DIRTY，探针绿才记 EQUIVALENT）；`_baseline_runnable` 改为三态，基线崩溃/非零退出/伪造汇总不再记 ENV_SKIP；self-test 5→10。
+- **证伪矩阵加固**：`falsify` 的 `equivalent:true` 不再免检（照常注入、编译、跑探针，坏了/变红均 DIRTY，探针绿才记 EQUIVALENT）；`_baseline_runnable` 改为三态，基线崩溃/非零退出/伪造汇总不再记 ENV_SKIP；目标用例自身因缺 ffmpeg 记 FAIL（FileNotFoundError + rc=1 + 真实汇总）仍按 ENV_SKIP 处理，普通断言失败/别的用例报错仍是 DIRTY；self-test 5→13。
 - **插件配置与入口**：JS（index.js / providers/flash.js）与 Python（llmroute.py）统一 schema 严格为数值 1、stages 仅已知阶段、capabilities 仅布尔/字符串/null、costGate 仅有限十进制；plugin_entry_check 非法配置 15→20 类。手写 frontmatter 解析拒绝未知双引号转义、重复键、tab 缩进、闭合引号后多余内容，并修正裸标量中撇号被当引号起点；`ci_check` 的 `t_manifest` 增加重复键/tab 检查与可选 PyYAML 真解析。
 - **工具链边界**：`native-entry.resolveProjectFile` 用 realpath 复核项目内符号链接/ junction，指向项目外一律拒绝（native 桩自检 173→175）；`asset_license` 拒绝非布尔 `commercial`（"false"/"no" 不再被判可商用）、畸形 film/assets 结构化报错（#108）；`drift_check --json -v` 不再向 stdout 打逐条命中（selftest 13→14）；`refscan` 在全部抽帧失败时失败退出，不再输出 ok:true 的全 0 伪指标。
 

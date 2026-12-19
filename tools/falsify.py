@@ -305,16 +305,24 @@ def _baseline_runnable(scratch, probe, timeout):
         num = str(probe["value"])
         r = _case_run(scratch, num, timeout)
         triple = _summary_triple(r["out"])
-        if triple is None or r["rc"] != 0:
+        if triple is None:
             return None
         p, f, skip = triple
-        if f != 0:
-            return None
-        # --case N 只跑一条：skip==1 且确切是该用例 SKIP 才是"本机没跑成"（缺字体/缺 ffmpeg/
-        # 跨机指纹），并且退出码必须为 0；crash + 伪造汇总行、别的用例 SKIP 都不算。
-        if skip == 1 and p == 0 and num in _skipped_case_numbers(r["out"]):
+        if r["rc"] == 0 and f == 0:
+            # --case N 只跑一条：skip==1 且确切是该用例 SKIP 才是"本机没跑成"（缺字体/缺 ffmpeg/
+            # 跨机指纹）；crash + 伪造汇总行、别的用例 SKIP 都不算。
+            if skip == 1 and p == 0 and num in _skipped_case_numbers(r["out"]):
+                return False
+            return True
+        # 有些环境缺依赖时用例不是 return "skip"，而是直接 FAIL（例如没有 ffmpeg 的 repo job：
+        # t_true_peak 调 ffmpeg 抛 FileNotFoundError，selfcheck.run 记 FAIL、main 退 1、汇总行
+        # 仍是真实产出）。这种"目标用例自己因缺外部可执行文件而失败"也是环境不可观测，不是
+        # 判据被杀：返回 False（ENV_SKIP）。只认目标编号所在 FAIL 行明确写 FileNotFoundError，
+        # 其它非零退出/崩溃/别的用例 FAIL 仍是 None → DIRTY。
+        fail_re = re.compile(r"^\s*FAIL\s+" + re.escape(num) + r"\b.*FileNotFoundError\s*:", re.MULTILINE)
+        if r["rc"] == 1 and f >= 1 and p == 0 and skip == 0 and fail_re.search(r["out"] or ""):
             return False
-        return True
+        return None
     if probe["kind"] == "ci":
         r = _ci_run(scratch, timeout)
         if r["rc"] not in (0, 1):
@@ -750,6 +758,25 @@ def self_test(target_index, scratch):
     checks.append(("基线崩溃不判 ENV_SKIP (None)", crashed is None, crashed))
     checks.append(("退出码非 0 的伪造汇总不判可运行 (None)", forged is None, forged))
     checks.append(("目标明确 SKIP 且 rc=0 才判缺依赖 (False)", skipped is False, skipped))
+    # 真实 CI 形态（无 ffmpeg 的 repo job）：目标用例自身因 FileNotFoundError 记 FAIL、rc=1、
+    # 汇总真实产出 → 仍是缺依赖（False），不能 DIRTY；普通断言失败/别的用例报错仍是 None。
+    orig_case_run = globals()["_case_run"]
+    try:
+        globals()["_case_run"] = lambda *_a, **_k: {"rc": 1, "out":
+            "  FAIL 3  loudness 测真峰  -> FileNotFoundError: [Errno 2] No such file or directory: 'ffmpeg'\n"
+            "PASS 0 / FAIL 1 / SKIP 0\n", "s": 0.0}
+        dep_fail = _baseline_runnable(scratch, {"kind": "case", "value": "3"}, 10)
+        globals()["_case_run"] = lambda *_a, **_k: {"rc": 1, "out":
+            "  FAIL 3  loudness 测真峰  -> AssertionError: 真峰丢了\nPASS 0 / FAIL 1 / SKIP 0\n", "s": 0.0}
+        real_fail = _baseline_runnable(scratch, {"kind": "case", "value": "3"}, 10)
+        globals()["_case_run"] = lambda *_a, **_k: {"rc": 1, "out":
+            "  FAIL 4 别的用例  -> FileNotFoundError: x\nPASS 0 / FAIL 1 / SKIP 0\n", "s": 0.0}
+        other_fail = _baseline_runnable(scratch, {"kind": "case", "value": "3"}, 10)
+    finally:
+        globals()["_case_run"] = orig_case_run
+    checks.append(("目标因缺 ffmpeg 记 FAIL+rc=1 判缺依赖 (False)", dep_fail is False, dep_fail))
+    checks.append(("目标普通断言失败不判缺依赖 (None)", real_fail is None, real_fail))
+    checks.append(("别的用例报 FileNotFoundError 不判缺依赖 (None)", other_fail is None, other_fail))
     print("falsify self-test")
     for name, ok, got in checks:
         print("  %s %s（实际 %s）" % ("PASS" if ok else "FAIL", name, got))
