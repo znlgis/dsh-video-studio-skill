@@ -475,6 +475,9 @@ SCRIPT_SPEC = {
             "out_width": {"t": "int", "min": 2},
             "out_height": {"t": "int", "min": 2},
             "fps": {"t": "int", "min": 1, "max": 120}}},
+        # 目标投放平台（可选）：platformcheck.py 的 G17 据此读取；空串/不写 = 未指定（n/a，不套 generic）。
+        # 合法 id/别名由 check_cross 调 platforms.py 判定（单一真源），这里只声明类型。
+        "platform": {"t": ("str", "null")},
         # 合成参数（可选）：true_peak_db 覆盖 mux 的 loudnorm 真峰目标（默认 -1.5 dBTP）
         "mux": {"t": "dict", "props": {
             "true_peak_db": {"t": "num", "max": -0.1}}},
@@ -886,6 +889,20 @@ def check_cross(script, script_path, rep, ctx):
                      "video_partial")
 
     # ---- sfx.cues[].at 引用的场景 id 必须在 lines 里 ----
+    # ---- platform：只接受 platforms.py 认识的 id/别名；空串/None 等价于未指定（不回落 generic） ----
+    _plat = script.get("platform")
+    if isinstance(_plat, str) and _plat.strip():
+        try:
+            import platforms as _P
+        except Exception:                               # noqa: BLE001
+            rep.warn("platform", "找不到 platforms.py：platform 字段的 id 合法性未校验",
+                     "platform_partial")
+        else:
+            try:
+                _P.canonical_id(_plat)
+            except ValueError as e:
+                rep.err("platform", "%s" % e, "bad_platform")
+
     sfx = script.get("sfx") if isinstance(script.get("sfx"), dict) else {}
     cues = sfx.get("cues") if isinstance(sfx.get("cues"), list) else []
     for i, cue in enumerate(cues):

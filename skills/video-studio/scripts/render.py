@@ -2879,7 +2879,7 @@ def _qa_asr_gate(lg, film, work, script, tl=None, cfg=None, skip=False):
 
 
 def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode="", asr_skip=False,
-          engine="pil"):
+          engine="pil", platform=""):
     print("== QA")
     th = _theme_for(script, work) if script is not None else None
     shots, refs = [], []             # refs: [(frac 下标, PIL 原图)]
@@ -2993,6 +2993,9 @@ def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode="", asr_skip=F
                           routing_path=getattr(st_qa, "_llm_routing", ""),
                           cache_min=getattr(st_qa, "_llm_cache_min", None),
                           output_budget=getattr(st_qa, "_llm_output_budget", None))
+        # G17 平台交付规格：读取显式 --platform / film.json.platform / work/intake.json 的推断平台，
+        # 用 probe 实测宽高与时长真正执行 platforms.check_delivery；无平台/未确认项记 skipped。
+        _qa_platform_gate(lg, rep, tl, script, work, platform=platform)
         # ASR 回读最便宜（模板片 6 s），放最后跑：前面已经 fail 的片没必要再花这 6 秒。
         _qa_asr_gate(lg, film, work, script, tl, cfg=((script or {}).get("qa") or {}),
                      skip=bool(asr_skip))
@@ -3056,6 +3059,79 @@ def _qa_llm_cost_gate(lg, work, tl, script=None, routing_path="", cache_min=None
                        thresholds=res.get("thresholds") or {},
                        durationSec=res.get("durationSec"), records=res.get("records"))
     return res
+
+
+def _qa_platform_gate(lg, rep, tl, script, work, platform=""):
+    """G17 平台交付规格：按实测成片执行 platforms.check_delivery（单一真源）。
+
+    平台来源：显式 --platform > film.json.platform > work/intake.json 的推断值。
+    三档口径：fail（尺寸/比例/时长超限或未知平台）-> lg.fail；有未确认项（时长未知 /
+    时长上限未核对 / 尺寸未知）或无平台（n/a）-> lg.skip；否则 lg.ok（规格来源与安全区
+    提醒仍写进 detail 与 work/platform.json / gates.json 的 platform 块）。
+    """
+    title = "平台交付规格（画幅 / 比例 / 时长 / 安全区经验值）"
+    pc = _try_module("platformcheck")
+    if pc is None:
+        lg.skip("G17", title, "没有 platformcheck.py（平台交付规格没查，skipped != 通过）")
+        return None
+    pr = (rep or {}).get("probe") or {}
+    streams = pr.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"), {}) or {}
+    fmt = pr.get("format") or {}
+    width, height = v.get("width"), v.get("height")
+    dur_raw = fmt.get("duration")
+    try:
+        duration = float(dur_raw) if dur_raw is not None else None
+    except (TypeError, ValueError):
+        duration = None
+    if duration is not None and duration <= 0:
+        duration = None
+    try:
+        intake = pc.load_intake(work)
+    except Exception:                                   # noqa: BLE001
+        intake = None
+    try:
+        resolved = pc.resolve_platform(explicit=platform, film=script, intake=intake)
+    except ValueError as e:
+        _film_raw = str((script or {}).get("platform") or "").strip() if isinstance(script, dict) else ""
+        _raw = str(platform or "").strip() or _film_raw
+        _origin = (pc.ORIGIN_EXPLICIT if str(platform or "").strip() else
+                   (pc.ORIGIN_FILM if _film_raw else pc.ORIGIN_INTAKE))
+        block = pc.invalid_block(str(e), raw=_raw, origin=_origin)
+    else:
+        if resolved.get("id") is None:
+            block = pc.no_platform_block(resolved)
+        else:
+            safe, sub, lsize = (tuple(getattr(K, "SAFE", ())) or None,
+                                tuple(getattr(K, "SUB_BAND", ())) or None,
+                                (int(getattr(K, "W", 0)), int(getattr(K, "H", 0))))
+            try:
+                block = pc.check(resolved["id"], resolved=resolved,
+                                 width=width, height=height, duration_s=duration,
+                                 duration_source=("probe" if duration is not None else "unknown"),
+                                 size_source="probe",
+                                 layout_safe=safe, layout_sub_band=sub, layout_size=lsize)
+            except Exception as e:                      # noqa: BLE001
+                lg.fail("G17", title, "门禁自身失败：%s" % e)
+                print("   [FAIL][G17]", e)
+                return None
+    lg.platform = dict(block)
+    try:
+        pc.write_artifact(work, block)
+    except Exception as e:                              # noqa: BLE001
+        print("   [WARN] work/platform.json 没写成（报告仍由 gates.json 承载）：%s" % e)
+    status = block.get("status")
+    detail = str(block.get("detail") or "")
+    if status == "fail":
+        lg.fail("G17", title, detail)
+        print("   [FAIL][G17] " + detail)
+    elif status == "pass":
+        lg.ok("G17", title, detail)
+        print("   [platform] " + detail)
+    else:
+        lg.skip("G17", title, detail)
+        print("   [WARN][G17] %s（skipped != 通过）" % detail)
+    return block
 
 
 def _qa_transition_windows(tl, plan):
@@ -3376,6 +3452,13 @@ def st_review(tl, work, script, out_mp4, report_path=""):
         print("   [WARN] REVIEWER-BRIEF.md 写不出来：%s" % e)
     print("   评审包:", md)
     print("   清单  :", pj)
+    # 结构化审片证据包（只读收集原产物，仅新增 work/review/EVIDENCE.json/.md）；失败不阻断评审包生成。
+    try:
+        import evidencepack as _EP
+        _ev = _EP.build(work=work)
+        print("   证据包:", os.path.join(outdir, "EVIDENCE.json"), "（state=%s）" % _ev.get("state"))
+    except Exception as _e:                              # noqa: BLE001
+        print("   [WARN] 证据包生成失败（不影响评审包）：%s" % _e)
     # ---- 评审回执复算（reviewscore.py）----
     # 独立评审最容易腐化的地方是"模型自己给的分数/结论直接当真"。这里只做一件事：
     # 如果评审已经把回执写成 work/review/REVIEW.json，就按固定权重**复算**一遍，
@@ -3391,9 +3474,25 @@ def st_review(tl, work, script, out_mp4, report_path=""):
             import reviewscore as RS
             with open(receipt, encoding="utf-8") as fh:
                 payload = json.load(fh)
-            score_payload = RS.evaluate(payload)
-            with open(score_json, "w", encoding="utf-8") as fh:
-                json.dump(score_payload, fh, ensure_ascii=False, indent=1)
+            use_loop = os.path.exists(os.path.join(outdir, "LOOP.json")) \
+                or (isinstance(payload, dict) and isinstance(payload.get("loop"), dict))
+            if use_loop:
+                # 闭环回执经由 reviewloop 复算/归档/更新台账；SCORE.json 也由它写，防止这里用裸分数覆盖。
+                # 若它拒绝（过期/未发放/已评后篡改），返回 passed=false；status 会提示 prepare 新一轮。
+                import reviewloop as RL
+                score_payload = RL.score(work=work)
+                codes = score_payload.get("codes") or []
+                if not score_payload.get("passed"):
+                    score_note = "闭环复算不通过（%s 分，阻断 %s，codes=%s）-> %s" % (
+                        score_payload.get("weighted_score"),
+                        (score_payload.get("blocking") or ["无"])[:3], codes[:4], score_json)
+                else:
+                    score_note = "闭环复算通过（%s 分，轮 %s）-> %s" % (
+                        score_payload.get("weighted_score"), score_payload.get("round"), score_json)
+            else:
+                score_payload = RS.evaluate(payload)
+                with open(score_json, "w", encoding="utf-8") as fh:
+                    json.dump(score_payload, fh, ensure_ascii=False, indent=1)
             if score_payload.get("passed"):
                 score_note = "复算通过（%s 分，阻断 %d 条）-> %s" % (
                     score_payload.get("weighted_score"), len(score_payload.get("blocking") or []),
@@ -3779,6 +3878,12 @@ def _reload_ledger_from_disk(work, ledger):
         if isinstance(b, dict) and b.get("what"):
             ledger.bypassed.append(dict(what=str(b["what"]), why=str(b.get("why") or ""),
                                         at=float(b.get("at") or time.time())))
+    # 非条目摘要（G17 平台块 / G16 成本摘要）也要随旧账本一起恢复：accept 等独立命令不跑 qa，
+    # 只搬 items 会让报告里的平台专节与成本修复建议消失。仅在同指纹时走到这里。
+    for attr, key in (("platform", "platform"), ("llm_cost", "llmCost")):
+        old = d.get(key)
+        if getattr(ledger, attr, None) is None and isinstance(old, dict):
+            setattr(ledger, attr, dict(old))
     return n
 
 
@@ -4031,6 +4136,7 @@ def run_batch(a):
         # --layout 必须透传：父进程的 _early_layout 只作用于父进程，子进程是独立进程，
         # argv 里没有 --layout 就按横屏渲——批量出竖屏片会静默全变横屏。
         cmd += ["--layout", a.layout] if a.layout else []
+        cmd += ["--platform", a.platform] if a.platform else []
         # 逐条也成立的开关必须透传：父进程解析完就丢，等于用户写了 --jobs 4 却按单进程
         # 跑、写了 --force-tts 却复用旧旁白。
         if int(a.jobs or 0) != 1:
@@ -4325,6 +4431,8 @@ def main():
                     help="覆盖 G16 的可缓存前缀占比/命中率下限（缺省 0.80）")
     ap.add_argument("--llm-output-budget", type=int, default=None,
                     help="覆盖 G16 的输出 token 预算基数（缺省 8000，另加 2500/分钟）")
+    ap.add_argument("--platform", default="",
+                    help="显式目标平台 id/别名（G17 平台交付规格；缺省读 film.json 的 platform，再退到 work/intake.json 的推断值）")
     ap.add_argument("--no-cost", action="store_true",
                     help="不写 work/cost.jsonl（默认写：每个 stage 一行实测耗时，事后归因靠它）")
     # ---- 批量 / 画质门禁 ----
@@ -5031,7 +5139,8 @@ def main():
         st_qa._llm_output_budget = a.llm_output_budget
         errs = st_qa(a.out, tl, a.work, scenes_mod=mod, script=script,
                      vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
-                     asr_skip=bool(a.qa_quick or a.no_asr), engine=engine)
+                     asr_skip=bool(a.qa_quick or a.no_asr), engine=engine,
+                     platform=a.platform)
         _stage_end("qa", _t0)
         _check_signoff("qa")
         rc = _finish_gates(a)
@@ -5091,7 +5200,8 @@ def main():
                 st_qa._llm_output_budget = a.llm_output_budget
                 errs = st_qa(film, tl, a.work, scenes_mod=mod, script=script,
                              vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
-                             asr_skip=bool(a.qa_quick or a.no_asr), engine=engine)
+                             asr_skip=bool(a.qa_quick or a.no_asr), engine=engine,
+                             platform=a.platform)
                 _stage_end("qa", _t0)
                 rc = _finish_gates(a)
                 if errs or rc:

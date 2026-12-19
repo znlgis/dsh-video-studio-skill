@@ -885,6 +885,13 @@
         }
       }
     },
+    "platform": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "目标投放平台 id 或别名（可选）：douyin / wechat-channels / xiaohongshu / bilibili / kuaishou / generic，也接受中文别名（抖音/视频号/小红书/B站/快手/通用）。空串或 null = 未指定，platformcheck.py 会退到 work/intake.json 的推断值，仍没有就记 n/a（不默认 generic）。有它时 render.py --stage qa 与 precheck.py 会真正执行 platforms.check_delivery，并把 G17 写进 QC-REPORT / precheck 结果；规格来源 observed/inferred 的不确定性保留在报告里。显式 --platform 优先于本字段。"
+    },
     "mux": {
       "type": "object",
       "additionalProperties": true,

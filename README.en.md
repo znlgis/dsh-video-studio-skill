@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-3.10.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.0.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -16,10 +16,10 @@ footage, cut it (footage mode). If you do not, draw every frame in code.**
 
 Script -> edge-tts narration -> timeline built from **measured** durations -> a **cue system** drives
 music and SFX -> per-frame rendering with PIL or a browser -> ffmpeg encode -> sample-accurate mixing ->
-**four layers of QA** (container / signal / time / page) plus **eight ledger gates**
+**four layers of QA** (container / signal / time / page) plus **nine ledger gates**
 (`G0` pre-render resource check / `G10` word-level timestamps / `G11` full-film VMAF /
 `G12` ASR readback / `G13` layout text collision / `G14` beat-grid sync /
-`G15` duration floor / `R1` independent review).
+`G15` duration floor / `G17` platform delivery spec / `R1` independent review).
 Zero stock footage, reproducible, resumable, scriptable to verify; once installed as a plugin, the
 whole production pipeline comes along with the skill into every session.
 

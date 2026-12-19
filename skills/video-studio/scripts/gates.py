@@ -210,6 +210,9 @@ class GateLedger:
         # 单独存一份而不是只塞进 detail：QC 报告要拿它渲染"成本修复建议"小节，
         # 而 detail 是一行给人看的字符串，装不下可执行的多条修法。
         self.llm_cost = None
+        # G17 平台交付规格摘要（render.py 的 _qa_platform_gate 写入）：目标平台 / 来源 /
+        # 规格 / 实测 / 缺口与建议。QC 报告读 gates.json 的 platform 块渲染专节。
+        self.platform = None
 
     # ---- 记账 ----
     def add(self, gid, title, status, detail="", at=None):
@@ -280,6 +283,8 @@ class GateLedger:
         if self.llm_cost:
             # 只放摘要，不放账本原文（work/llm-cost.jsonl 才是原文；这里给报告用）
             d["llmCost"] = dict(self.llm_cost)
+        if self.platform:
+            d["platform"] = dict(self.platform)
         return d
 
     def input_fingerprints(self):
@@ -597,6 +602,15 @@ def render_report(work, out=None):
         L.append("| 账本损坏条目 | %d 条（非对象 %d 条不计入三档；status 不认识 %d 条按 fail 计） |"
                  % (bad_entries + bad_status, bad_entries, bad_status))
     L.append("| 人工签核 | %d/%d 有效 |" % (signed_n, len(GATE_ORDER)))
+    _plat = g.get("platform") if isinstance(g.get("platform"), dict) else None
+    if _plat and _plat.get("id"):
+        _pres = _plat.get("resolution") or {}
+        L.append("| 目标平台 | %s（%s · 来源 %s%s） |"
+                 % (_plat.get("name") or _plat.get("id"), _plat.get("id"),
+                    _pres.get("label") or _pres.get("origin") or "-",
+                    " · 推断未确认" if _pres.get("inferred") else ""))
+    else:
+        L.append("| 目标平台 | 未指定（G17 n/a，平台规格未查） |")
     L.append("")
     L.append("## 一、门禁矩阵")
     L.append("")
@@ -616,7 +630,7 @@ def render_report(work, out=None):
     else:
         L.append("（没有门禁记录：先跑 `--stage qa`）")
     # G1–G3 是**方法论分组**（见 references/quality-gates.md 的两套编号说明），账本里没有
-    # 独立条目：它们的判据分别落在其它行上。交付要求"G0–G16 全部有明确状态"，所以这里
+    # 独立条目：它们的判据分别落在其它行上。交付要求"G0–G17 全部有明确状态"，所以这里
     # 显式写出归属与现状，而不是让读者以为漏了三行。
     _by_id = {}
     for x in items:
@@ -746,6 +760,24 @@ def render_report(work, out=None):
             L.append("")
         elif lc.get("status") == "pass":
             L.append("成本结构达标：可缓存前缀占比与命中率都在阈值内，输出未超预算。")
+            L.append("")
+    # ---- G17 平台交付规格：目标平台 / 来源状态 / 缺口与建议 ----
+    L.append("## 三·六、平台交付规格（G17）")
+    L.append("")
+    if _plat is None:
+        L.append("（账本里没有平台检查记录：本次没跑 --stage qa，或 platformcheck.py 缺失——"
+                 "**skipped != 通过**）")
+        L.append("")
+    else:
+        try:
+            import platformcheck as _PLT
+            L.extend(_PLT.report_lines(_plat))
+        except Exception:                               # noqa: BLE001
+            # 供报告渲染的模块缺失时退化到最小事实，不让整份 QC 报告炸掉。
+            L.append("| 项 | 值 |")
+            L.append("|---|---|")
+            L.append("| 平台结论 | **%s** |" % _plat.get("status", "?"))
+            L.append("| 平台说明 | %s |" % str(_plat.get("detail") or "-").replace("|", "\\|"))
             L.append("")
     if g.get("bypassed"):
         L.append("## 四、本次绕过的门禁（留痕，不是通过）")
