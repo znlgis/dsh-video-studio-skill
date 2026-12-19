@@ -1,3 +1,68 @@
+## 4.0.0 — 受控修改实验、平台交付门禁与最小审片工作台
+
+> 仍只使用 DSH 已配置的模型通道；不新增直调模型 API 适配器，不锁定模型。渲染、混音、门禁底座不更换。
+
+### 受控修改与前后对照（阶段 2 补齐）
+
+- 新增 `skills/video-studio/scripts/changekit.py` 与 Host 工具 `video_experiment`：对 `film.json` 或 `work/design.json` 的候选改动只在 `work/experiments/<id>/` 副本应用（JSON Pointer `set/delete`，禁止内部/保留键与越界路径）；`run` 用真实 `previewkit.py` 出前后静帧与联系表并对比 `filmcheck`/`precheck`；`apply` 必须用户明确同意并 `confirm:true`，且候选 `tested`、正式文件未被外部改动，写前备份。不修改正式文件直到显式应用。
+- 边界：不支持 `scenes.py` 代码修改、正式 QA 或完整渲染；预览是固定 1080p/内置场景的离线合成静帧，竖屏或自定义场景可能不同。
+- `tools/changekit_selftest.py` 3 项离线回归通过；真实 DSH rc.4 工具流水线 `create → patch → run → 未确认 apply 被拒 → 确认 apply + 备份` 通过。
+
+### 平台交付规格接入（G17）
+
+- `platformcheck.py` 以 `platforms.check_delivery` 为单一真源；`platformcheck.py --film … --work … --platform <id> --json` 输出检查单，优先级为显式 `--platform` > `film.json.platform` > `intake.json` 推断（推断始终带警告）。
+- `precheck.py` 支持 `--platform` / `--work` / `--intake` 并输出 `platform` 块；`render.py --stage qa --platform <id>` 写入 G17（阻断型门禁），`make.py auto/verify --platform` 透传，`next/report` 与 QC 报告的 `## 三·六、平台交付规格（G17）` 可见。规格未核实、时长未知或尺寸未确认时记 `skipped`/未确认，不冒充通过；无平台时 `n/a`，不默认 generic。不自动上传发布。
+- `platforms.py` 只增加公开 `canonical_id()`，未改任何规格数值或官方声明状态；`film.schema.json` / `filmcheck.py` 支持可选 `platform`。`tools/platform_delivery_selftest.py` 27 项回归通过，未做完整出片端到端 G17 实测。
+
+### 最小只读审片工作台
+
+- 新增 `clients/workbench-core.js`、`clients/workbench-host.js`、`clients/workbench-client.js`：无构建依赖的客户端 bundle，注册 `sidebar.panellist` + `main`（审片工作台）；Host 通过可选 `ctx.webServer` 注册三条只读 exact 路由（`auth: "required"`），聚合 `reviewloop.status` / `evidencepack.query`、回执/台账/SCORE/门禁/签核，显示问题清单、对应证据帧或联系表回退、阶段概览。
+- 安全：不向浏览器返回任意绝对路径；项目仅来自受控根/工作区；图片限 `work/review/frames/` 或 `_sheet.png`，扩展名+魔数+大小+realpath 检查；只读、无写操作。
+- 已测：Host/核心、bundle 契约、沙箱状态流共 16 项 Node 自测通过。**未验证**：未安装或重启运行中的 DSH profile，真实 GUI 渲染、真实 Cookie/鉴权与真实 workspaceRegistry 注入尚未实测；固定中文，未接 locale 字典。详见 `skills/video-studio/references/workbench.md`。
+
+### 3.11.0 基线（本版一并纳入）
+
+以下内容在本版前已经落入工作区，作为 4.0.0 的组成部分一并记录；版本号与兼容报告统一为 4.0.0：
+
+## 3.11.0 — DSH 原生入口、审片证据包与结构化回执闭环
+
+> 模型无关的能力增强：优先使用 DSH 已配置的模型与通道，不新增直调模型 API 的适配器；这些改动不更换渲染、混音或门禁底座。
+
+### 阶段 0：兼容与配置边界
+
+- **实测 DSH 0.3.0-rc.4**：真宿主契约脚本同时验证默认配置与带 config 的路径（配置块注入 + 能力降级提示）；`package.json` 写入 `verified: 0.3.0-rc.4`，保留 `<0.4.0-0` 上界。
+- **示例路由改用官方模型 ID**：`deepseek-flash` / `deepseek-v4-pro`，并声明 `capabilities`（视觉、工具、结构化输出、长上下文）；`llmroute.py` 与路由块会提示 `review.final` 的视觉能力是声明支持、未声明还是不匹配。声明不探测账号可用性，模型可换。
+- **说明提示词层边界**：`config.routing` / `mode` / `optionalModules` / `strictGates` 仍是给模型的建议；执行侧需通过 `--routing` / `--llm-routing` 或 `LLM_ROUTING_JSON` 读取同一份配置。不会切换 DSH 当前会话模型。
+
+### 阶段 1：证据包与审片回执
+
+- `skills/video-studio/scripts/evidencepack.py`：从现有时间线、验收帧、门禁、帧级/文字版式质检与预检生成 `work/review/EVIDENCE.json/.md`；按场景/时间查询，有界输出，记录来源 sha256 与过期检测；缺图/缺源明确标 skipped，不造证据。
+- `reviewloop.py`：`prepare` 发放绑定当前材料的 `REVIEW.json` 模板并在同材料未评分时保留；`score` 原样调用 `reviewscore.evaluate`，叠加绑定、视觉证据、台账与幂等校验，写 `SCORE.json` 并归档；`status/history` 只读。无视觉证据时 visual 打分被拒；篡改 claimed、过期绑定、漏提上轮阻断项都不放行、不写回台账。
+- `schemas/review.schema.json` 与 `references/review-loop.md`：回执字段契约和使用说明；不改 reviewscore/issueledger 原有规则。
+- `render.py --stage review` 生成证据包；带 loop 绑定的回执走 `reviewloop.score`，不再用裸复算覆盖 `SCORE.json`。旧式无 loop 回执保留原复算路径。
+- `make.py next/fix` 保持只读：模板待填、无回执、复算不通过或过期时优先显示审片阻断与下一步，不因人工签核齐全误判 done。旧工程无 REVIEW/SCORE/LOOP 文件时行为不变。
+
+### 阶段 2：DSH 原生只读入口与局部预览
+
+- `providers/native-entry.js`（可选、零第三方依赖，由 `index.js` 动态接入；异常不影响技能）：Host 工具 `video_status` / `video_next` / `video_evidence` / `video_preview`，斜杠命令 `/video-status` / `/video-next`。工具/命令经 rc.4 真 Cordis ToolRuntime、NativeToolRegistry、CommandRuntime 实测。
+- `video_preview` 必须 `confirm:true`，只写新建的 `work/native-preview/run-*`，受控调用 `previewkit.py` 生成少量静帧/联系表；有超时与取消，不覆盖 out/ 与已有产物，不是正式成片。
+- `present` 在 DSH rc.4 是模型侧工具而非 `ctx.present` API；本版不伪造交付事件，交付仍由模型调用内置 present。
+- Node 桩自检 165 项校验；真实 rc.4 宿主验证 74 项校验（含经 `index.apply` 自动接入）；`tools/reviewloop_selftest.py` 17 项、`tools/review_integration_selftest.py` 6 项通过；仓库体检 18 项全过，技能自检原有结果不退化。Windows 2 项环境相关金帧基线跳过（未执行不等于通过）。
+- **未验证范围**：真实 Web GUI 手工输入命令的呈现、完整模型轮次自主调用、远端执行主机实际联调；这些不写成已通过。
+
+### 阶段 3：平台交付规格接入（G17）
+
+> 只接线与标注不确定性：不新增平台官方数值、不联网核对最新规则、不自动上传发布。判定全部委托 `platforms.check_delivery()`（单一真源）。
+
+- **`scripts/platformcheck.py`（新增，纯标准库）**：平台解析优先级为显式 `--platform` > `film.json` 的 `platform` 字段 > `work/intake.json` 的 `platform`（`intake.detect_platform` 关键词推断，带 `platform_inferred` 提醒，不算显式确认）；都没有 -> `status=n/a`（不默认 generic）。`check()` 真正执行 `platforms.check_delivery`，并补充来源/未确认项：`duration_unverified`（没有实测或排轴时长）、`size_unverified`、`spec_observed_not_official`、`spec_inferred`、布局安全区/字幕带超出平台经验安全区的提醒。有未确认项记 `skipped` 而不是 pass。CLI 支持 `--film/--work/--platform/--width/--height/--duration/--json/--out/--strict`，`--out` 生成不声称官方最新的交付检查单（不自动上传）。
+- **`platforms.py`**：只新增公开的 `canonical_id()` 包装（别名 -> 规范 id，未知仍抛 ValueError），不改任何规格数值或 `check_delivery` 判据。
+- **`precheck.py`**：新增 `--platform/--work/--intake`，`platform` 块与 `platform_*` 行进入 JSON/文本结果；静态预检尺寸取 `film.video`、时长只取 `work/timeline.json` 的 total（没有就 `duration_unverified` 并 skipped，不按字数猜）；无平台写 `platform_absent` 警告，`check_delivery` fail 与未知平台是 error 行（退出码 1）。
+- **`render.py --stage qa` / `all`**：新增 `--platform` 与 `_qa_platform_gate`（账本 `G17`，阻断型 fail）：用 probe 实测宽高与 `format.duration` 执行 `check_delivery`，平台块写入 `work/gates.json` 的 `platform`、`work/platform.json` 与 `out/QC-REPORT.md` 的「三·六、平台交付规格（G17）」专节（目标平台 / 平台来源 / 规格来源与快照 / 安全区经验值 / 缺口与建议）；`_reload_ledger_from_disk` 同步恢复旧账本的 platform / llmCost 摘要，accept 不会把它们擦掉。`--batch` 透传 `--platform`。
+- **`make.py`**：`auto/verify` 新增 `--platform` 透传（同时进 `RENDER_ARG_ALLOW`）；`next` 只读打印平台摘要与 `platform` JSON 字段（intake 推断标未确认）；`verify` 成功后摘平台结论；`report` 摘 `| 目标平台 |` / `| 平台结论 |` / `| 平台缺口 |` 与 `G17` 行。
+- **契约与文档**：`schemas/film.schema.json` 增加可选 `platform` 字段；`filmcheck.py` 校验类型并在 `check_cross` 用 `platforms.py` 判定 id/别名（未知报 `bad_platform`）；platform 字段随 film.json 进入 content_hash，改平台会让旧签核失效。README / README.en / `references/precheck.md` / `delivery-gates.md`（新增 §3.11）/ `quality-gates.md` / `script-index.md` 已更新；SKILL.md 仅把 G 编号范围改写为 G0/G10–G17（不增加常驻预算）。
+- **自测（`tools/platform_delivery_selftest.py`，纯标准库，27 个 unittest 用例）**：覆盖解析优先级/别名/非法值、pass、尺寸/比例/时长 fail、时长上限未核对/时长未知/尺寸未知 skipped、无平台 n/a 且账本 skipped、intake 推断警告、observed/inferred 规格警告、安全区经验值提醒、precheck（film/intake/显式覆盖/未知平台/缺时长/--strict）、filmcheck 与 schema、GateLedger/QC 报告渲染、make next 摘要、CLI 退出码与 `--out` 检查单。
+- **验证范围**：上述自测 27/27 通过；`python -m ruff check .` 通过；`python tools/ci_check.py -v` 在本分支上受其他进行中改动影响的结果以主线程最终复核为准。未做真实成片端到端 G17 验证（本项只跑模块级/接线测试）；未核对平台官方最新规格、未修改安全区经验值。
+
 ## 3.10.0 — 适配 DSH 0.3.0：兼容判据改在真实宿主上验
 
 > 来源：本机 DSH Desktop 升级到 **0.3.0-rc.1** 后，插件被整行禁用，界面上只显示

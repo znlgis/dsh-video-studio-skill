@@ -1,6 +1,6 @@
 {
   "name": "@dsh-gis/dsh-video-studio-skill",
-  "version": "3.10.0",
+  "version": "4.0.0",
   "description": "Video Studio skill plugin for DeepSeek Harness: proposal-first, zero-template code-generated Chinese videos — run the skill's scripts in place (no copying) and keep only a film.json in your project; each brief is sampled into several distinct design candidates (no built-in style packs) and frozen into a design DSL after user confirmation; visual.subtitle / visual.layout_cycle make caption style and per-chapter layout adjustable; a cross-film design ledger keeps delivered videos from repeating; measured TTS timeline, deterministic PIL/browser rendering, programmatic SFX and score, cue-driven sound sync, sample-level mixing, ffmpeg encoding, batch production and multi-layer QA gates (preflight, full-film VMAF/SSIM, ASR readback).",
   "type": "module",
   "main": "index.js",
@@ -9,14 +9,24 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
+    "./client": "./clients/workbench-client.js",
     "./package.json": "./package.json"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
+    "client": {
+      "platform": "web"
+    },
     "compatibility": {
       "verified": [
+        {
+          "version": "0.3.0-rc.4",
+          "date": "2026-12-19",
+          "result": "pass",
+          "evidence": "tools/host_contract_check.mjs"
+        },
         {
           "version": "0.3.0-rc.1",
           "date": "2026-12-12",
@@ -40,8 +50,12 @@
           "reason": "engines.dsh 声明范围内、未逐一实测的 0.2.x 版本；升级前先跑 node tools/plugin_entry_check.mjs"
         },
         {
-          "range": ">0.3.0-rc.1 <0.4.0-0",
+          "range": ">0.3.0-rc.1 <0.3.0-rc.4",
           "reason": "engines.dsh 声明范围内、未逐一实测的 0.3.x 版本；升级前先跑 node tools/host_contract_check.mjs（有宿主时）"
+        },
+        {
+          "range": ">0.3.0-rc.4 <0.4.0-0",
+          "reason": "engines.dsh 声明范围内、未逐一实测的后续版本；升级前先跑 node tools/host_contract_check.mjs 和 native_entry_host_check.mjs（有宿主时）"
         }
       ]
     }
@@ -50,12 +64,17 @@
   "scripts": {
     "diagnose": "node tools/diagnose.mjs",
     "host:contract": "node tools/host_contract_check.mjs",
+    "native:selftest": "node tools/native_entry_selftest.mjs",
+    "workbench:selftest": "node --test tools/workbench_host_selftest.mjs tools/workbench_client_selftest.mjs tools/workbench_client_render_selftest.mjs",
+    "native:host": "node tools/native_entry_host_check.mjs",
+    "review:selftest": "python tools/reviewloop_selftest.py && python tools/review_integration_selftest.py",
     "compat:report": "node tools/compat_report.mjs"
   },
   "files": [
     "index.js",
     "cordis.patch.yml",
     "providers",
+    "clients",
     "icon.svg",
     "README.en.md",
     "locale/*.json",

@@ -216,6 +216,10 @@ async function main() {
     [{ optionalModules: "sfxkit" }, "optionalModules 不是数组"],
     [{ strictGates: "yes" }, "strictGates 不是布尔"],
     [{ unknownKey: 1 }, "未知配置键"],
+    [{ native: [] }, "native 必须是对象"],
+    [{ native: { enabled: "yes" } }, "native.enabled 必须是布尔值"],
+    [{ native: { projectRoot: "" } }, "native.projectRoot 不得为空"],
+    [{ native: { python: 123 } }, "native.python 必须是字符串"],
     [{ routing: [] }, "routing 不是对象"],
     [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x", api_key: "k" }] },
       balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } } } },
@@ -243,6 +247,13 @@ async function main() {
     }
     check(threw, "非法配置（" + why + "）必须抛错，不能静默忽略");
   }
+  // native 是可选项：有合法配置仍注册技能；没有 tools/commands 的桩上不阻塞、不拖垮技能。
+  const nativeCtx = makeContext();
+  await mod.apply(nativeCtx.ctx, { native: { enabled: false, previewMaxFrames: 2 } });
+  check(nativeCtx.registered.length === 1, "native.enabled=false 时技能 provider 仍应注册");
+  const nativeDefaultCtx = makeContext();
+  await mod.apply(nativeDefaultCtx.ctx, { native: { python: "python", timeoutMs: 5000 } });
+  check(nativeDefaultCtx.registered.length === 1, "合法 native 配置时技能仍应注册");
 
   // ---- 头部契约的回归（J6/J7/J8/J9） ----
   // J6：技能根读失败时必须返回 {candidates: [], complete:false}。裸数组会被宿主判 complete=true
@@ -345,7 +356,7 @@ async function main() {
   check(typeof diag.catalogTokens === "number" && diag.catalogTokens > 0, "diagnose().catalogTokens 必须 > 0");
 
   console.log("PASS 插件入口：" + SKILL_NAME + " provider 注册成功 / list 1 个候选 / get " + definition.content.length
-    + " 字 / 配置块只在追加段生效 + routing 三档渲染 / 11 类非法配置全部报错 / list 形状与 get 契约回归 4 条 / "
+    + " 字 / 配置块只在追加段生效 + routing 三档渲染 / " + badConfigs.length + " 类非法配置全部报错（含 native 配置）/ list 形状与 get 契约回归 4 条 / "
     + "diagnose healthy=true（目录 " + diag.catalogTokens + " token）");
   return 0;
 }

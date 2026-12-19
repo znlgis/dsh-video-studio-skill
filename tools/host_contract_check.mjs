@@ -214,13 +214,42 @@ async function main() {
     "宿主 get() 的正文与磁盘 SKILL.md 不一致（" + definition.content.length
       + " 字 vs 期望 " + expectedBody.length + " 字）");
 
+  // ②b 带 config 的真实宿主路径：只验证默认配置会漏掉配置注入/能力声明的回归。
+  // 用自造的配置 id，不依赖任何具体模型名；声明只作能力匹配，不是真实调用证明。
+  const ctxConfig = new cordis.Context();
+  ctxConfig.plugin(registryModule.SkillRegistry);
+  const skillsConfig = await waitFor(() => ctxConfig.skills, 5000);
+  check(skillsConfig !== undefined, "带配置的第二实例没有挂到 ctx.skills");
+  plugin.apply(ctxConfig, {
+    mode: "draw",
+    strictGates: true,
+    routing: {
+      schema: 1,
+      tiers: {
+        fast: { impls: [{ id: "contract-text-only", capabilities: { vision: false } }] },
+        balanced: { impls: [{ id: "contract-text-only", capabilities: { vision: false } }] },
+        quality: { impls: [{ id: "contract-other", capabilities: {} }] },
+      },
+      costGate: { cacheHitMin: 0.8 },
+    },
+  });
+  const cfgDef = await skillsConfig.get(SKILL_NAME, { cwd: ROOT });
+  check(cfgDef !== undefined, "带 config 时宿主 get() 返回 undefined");
+  check(cfgDef.content.startsWith(expectedBody + "\n\n"), "带 config 时正文必须是原文 + 追加块");
+  check(cfgDef.content.includes("## 本会话配置"), "带 config 时缺配置注入块");
+  check(cfgDef.content.includes("mode: `draw`") && cfgDef.content.includes("strictGates: true"),
+    "带 config 时 mode / strictGates 未注入");
+  check(cfgDef.content.includes("提示词层的建议映射") && cfgDef.content.includes("声明不支持"),
+    "路由块必须说明仅是提示层建议，并按能力卡给出视觉降级提示");
+  check(cfgDef.content.includes("执行侧仍读自己的路由来源"), "路由块必须保留执行侧配置来源说明");
+
   // 只打印摘要里真有的字段：ctx.skills.list() 返回的是 SkillSummary（rank / locator 属于
   // 注册表内部的候选，不对外），拿它当契约断言会在每个版本上假红。
   console.log("PASS 宿主契约：" + runtimeVersion + " 上 evaluatePluginCompatibility 判本包兼容；"
     + "真 SkillRegistry 上 list() 列出 " + listed.length + " 个技能（" + candidate.name
     + " / provider=" + candidate.provider + " / source=" + candidate.source
     + " / resourceBase=" + candidate.resourceBase.kind + "）；get() 读出 " + definition.content.length
-    + " 字，与磁盘 SKILL.md 一致");
+    + " 字，与磁盘 SKILL.md 一致；带 config 的真实宿主路径通过（能力降级声明仅解释配置）");
   return 0;
 }
 

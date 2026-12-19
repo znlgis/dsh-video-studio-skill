@@ -87,6 +87,16 @@ jobs:
         run: pip install "numpy>=1.24,<3" "Pillow>=10.0,<14" "jsonschema>=4.0,<5"
       - name: lint (ruff)
         run: python -m ruff check . --output-format=github
+      - name: 'selftest: review loop + native/review integration（无 ffmpeg/不联网）'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python tools/reviewloop_selftest.py
+          python tools/review_integration_selftest.py
+          python tools/changekit_selftest.py
+          python tools/platform_delivery_selftest.py
+          node tools/native_entry_selftest.mjs
+          node --test tools/workbench_host_selftest.mjs tools/workbench_client_selftest.mjs tools/workbench_client_render_selftest.mjs
       - name: repo check
         env:
           # 与 skill job 同口径：ci_check 会 spawn filmcheck.py 子进程，

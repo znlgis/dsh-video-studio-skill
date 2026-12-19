@@ -72,7 +72,7 @@ const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PROVIDER_NAME = "video-studio";
 
 /** apply(ctx, config) 允许的配置键。未知键一律抛错：写错的配置静默忽略等于没配。 */
-const CONFIG_KEYS = ["mode", "optionalModules", "strictGates", "routing"];
+const CONFIG_KEYS = ["mode", "optionalModules", "strictGates", "routing", "native"];
 /** 产线模式：auto = 按问诊第 2 题落地（默认，行为与未配置版本一致）。 */
 const MODES = {
   auto: "按问诊第 2 题「制作方式」落地（默认；显式选择永远优先于推荐）",
@@ -133,9 +133,13 @@ export function apply(ctx, config) {
     } catch (error) {
       warn(ctx, "注册技能 provider 失败（本次只是空行）：" + errorText(error));
     }
-    return;
   }
- // 0.1.x 形态：没有 registerProvider 时才走老的 filesystem provider。
+  // 可选原生入口：只给已经提供 tools/commands 的宿主；无服务或包内缺模块时静默降级，技能照常。
+  attachNative(ctx, normalized?.native);
+  // 可选只读审片工作台：只在宿主提供 webServer 时注册三条已鉴权路由，不改变技能模式。
+  attachWorkbench(ctx, normalized);
+  if (typeof registry?.registerProvider === "function") return;
+  // 0.1.x 形态：没有 registerProvider 时才走老的 filesystem provider。
   // apply 必须同步返回，所以异步工作挂到浮空 Promise 上，并保证 reject 不会变成
   // unhandledRejection（Node >=15 默认让进程退出，"挂不上技能只是降级"就变成崩进程）。
   if (normalized !== undefined) {
@@ -145,6 +149,27 @@ export function apply(ctx, config) {
   applyLegacy(ctx).catch((error) => {
     warn(ctx, "回退到老版 filesystem provider 失败（本次只是空行）：" + errorText(error));
   });
+}
+
+/** 动态加载可选审片工作台；异常仅告警，不阻塞技能/原生工具。 */
+function attachWorkbench(ctx, normalized) {
+  if (!ctx || (typeof ctx.inject !== "function" && typeof ctx.webServer !== "object")) return;
+  import("./clients/workbench-host.js").then((mod) => {
+    if (typeof mod.registerWorkbench !== "function") return;
+    const handle = mod.registerWorkbench(ctx, normalized);
+    for (const line of handle?.warnings || []) warn(ctx, line);
+  }).catch((error) => warn(ctx, "审片工作台不可用，已仅保留技能模式：" + errorText(error)));
+}
+
+/** 动态加载可选 native 入口；不阻塞 apply，也不把任何失败抛回宿主。 */
+function attachNative(ctx, nativeConfig) {
+  if (!ctx || (typeof ctx.inject !== "function" && typeof ctx.tools !== "object"
+      && typeof ctx.commands !== "object")) return;
+  import("./providers/native-entry.js").then((mod) => {
+    if (typeof mod.applyNative !== "function") return;
+    const handle = mod.applyNative(ctx, nativeConfig);
+    for (const line of handle?.warnings || []) warn(ctx, line);
+  }).catch((error) => warn(ctx, "原生入口不可用，已仅保留技能模式：" + errorText(error)));
 }
 
 /**
@@ -195,6 +220,21 @@ function normalizeConfig(raw) {
   // 字段"如果等到真跑模型时才发现，代价是整个会话换一次上下文。校验器在
   // providers/flash.js（与 llmroute.py 同一套规则：三档齐全、不许凭证/字面 endpoint）。
   let routing;
+  let native;
+  if (raw.native !== undefined) {
+    if (!raw.native || typeof raw.native !== "object" || Array.isArray(raw.native)) {
+      throw new Error("video-studio: config.native 必须是对象（收到 " + JSON.stringify(raw.native) + "）");
+    }
+    if (raw.native.enabled !== undefined && typeof raw.native.enabled !== "boolean") {
+      throw new Error("video-studio: config.native.enabled 必须是布尔值");
+    }
+    for (const key of ["projectRoot", "python"]) {
+      if (raw.native[key] !== undefined && (typeof raw.native[key] !== "string" || raw.native[key].trim() === "")) {
+        throw new Error("video-studio: config.native." + key + " 必须是非空字符串");
+      }
+    }
+    native = raw.native;
+  }
   if (raw.routing !== undefined) {
     if (!raw.routing || typeof raw.routing !== "object" || Array.isArray(raw.routing)) {
       throw new Error("video-studio: config.routing 必须是对象（收到 "
@@ -292,7 +332,8 @@ function normalizeConfig(raw) {
       }
     }
   }
-  return { mode, optionalModules, strictGates, routing };
+  return native === undefined ? { mode, optionalModules, strictGates, routing }
+    : { mode, optionalModules, strictGates, routing, native };
 }
 
 /**
@@ -308,7 +349,8 @@ async function buildRoutingBlock(config) {
   const lines = [
     "## 本会话能力档位路由（由 config.routing 解析；模型名来自配置，不在技能正文里）",
     "",
-    "> 阶段只声明能力档；具体实现由路由表决定。看全表："
+    "> 阶段声明能力档；下表是**提示词层的建议映射**，不是执行强制，也不会切换 DSH 当前会话模型。"
+    + "实际由用户在 DSH 配置/选择的模型执行。可用性以 DSH 模型目录和真实调用为准。看全表："
       + "`python <SKILL_DIR>/scripts/llmroute.py --print-routing`。",
     "",
   ];
@@ -317,6 +359,21 @@ async function buildRoutingBlock(config) {
     const flash = await import(FLASH_MODULE);
     const routing = await flash.loadRouting(config.routing);
     for (const line of flash.summarize(routing)) lines.push(line);
+    // 与 llmroute.STAGES 的 multimodal 声明对齐：只解释能力卡，不假装探测了 DSH 模型目录。
+    const vision = ((routing.stages || {})["review.final"] || {});
+    const tier = vision.tier || "balanced";
+    const base = Array.isArray(((routing.tiers || {})[tier] || {}).impls)
+      ? routing.tiers[tier].impls : [];
+    const impls = vision.impl
+      ? base.filter((im) => im.id === vision.impl).concat(base.filter((im) => im.id !== vision.impl))
+      : base;
+    const first = impls[0] || {};
+    const caps = first.capabilities;
+    const state = !caps || caps.vision == null
+      ? "未声明（不能假定支持）"
+      : caps.vision ? "声明支持" : "声明不支持（需切换模型、文本降级或人工看图）";
+    lines.push("- 视觉评审能力（配置声明，不等于已探测模型可用性）：`review.final` → `"
+      + String(first.id || "-") + "`：" + state + "。");
     lines.push("- 成本纪律：能用确定性代码的阶段（问诊 / 排轴 / 门禁计数 / 最小重跑）**不要调模型**；"
       + "每阶段用 `llmroute.py --record` 记账，G16 才会判你便宜得对不对。");
     // 执行侧与这段文字不是同一个读取点：这段路由表只影响本段正文，**不会**写任何

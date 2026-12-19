@@ -6,14 +6,30 @@
       "title": "快档：高频、输入重、输出轻",
       "impls": [
         {
-          "id": "deepseek-v4.1-flash",
+          "id": "deepseek-flash",
           "provider": "deepseek",
-          "credentialRef": "dsh.provider.deepseek"
+          "credentialRef": "dsh.provider.deepseek",
+          "capabilities": {
+            "vision": true,
+            "image_input": true,
+            "thinking": true,
+            "tool_calls": true,
+            "structured_output": "json_object",
+            "long_context": true
+          }
         },
         {
-          "id": "deepseek-v4.0-flash",
+          "id": "deepseek-v4-pro",
           "provider": "deepseek",
-          "credentialRef": "dsh.provider.deepseek"
+          "credentialRef": "dsh.provider.deepseek",
+          "capabilities": {
+            "vision": false,
+            "image_input": false,
+            "thinking": true,
+            "tool_calls": true,
+            "structured_output": "json_object",
+            "long_context": true
+          }
         }
       ]
     },
@@ -21,14 +37,30 @@
       "title": "均衡档：中长输出 + 多模态评审",
       "impls": [
         {
-          "id": "deepseek-v4.1-flash",
+          "id": "deepseek-flash",
           "provider": "deepseek",
-          "credentialRef": "dsh.provider.deepseek"
+          "credentialRef": "dsh.provider.deepseek",
+          "capabilities": {
+            "vision": true,
+            "image_input": true,
+            "thinking": true,
+            "tool_calls": true,
+            "structured_output": "json_object",
+            "long_context": true
+          }
         },
         {
-          "id": "deepseek-v4.1-pro",
+          "id": "deepseek-v4-pro",
           "provider": "deepseek",
-          "credentialRef": "dsh.provider.deepseek"
+          "credentialRef": "dsh.provider.deepseek",
+          "capabilities": {
+            "vision": false,
+            "image_input": false,
+            "thinking": true,
+            "tool_calls": true,
+            "structured_output": "json_object",
+            "long_context": true
+          }
         }
       ]
     },
@@ -36,14 +68,30 @@
       "title": "终审档：主观判断，默认不自动调用",
       "impls": [
         {
-          "id": "deepseek-v4.1-pro",
+          "id": "deepseek-v4-pro",
           "provider": "deepseek",
-          "credentialRef": "dsh.provider.deepseek"
+          "credentialRef": "dsh.provider.deepseek",
+          "capabilities": {
+            "vision": false,
+            "image_input": false,
+            "thinking": true,
+            "tool_calls": true,
+            "structured_output": "json_object",
+            "long_context": true
+          }
         },
         {
-          "id": "deepseek-v4.1-flash",
+          "id": "deepseek-flash",
           "provider": "deepseek",
-          "credentialRef": "dsh.provider.deepseek"
+          "credentialRef": "dsh.provider.deepseek",
+          "capabilities": {
+            "vision": true,
+            "image_input": true,
+            "thinking": true,
+            "tool_calls": true,
+            "structured_output": "json_object",
+            "long_context": true
+          }
         }
       ]
     }
@@ -85,5 +133,6 @@
     "outputBudgetBase": 8000,
     "outputBudgetPerMinute": 2500,
     "staleIsFail": true
-  }
+  },
+  "": "示例路由配置：能力档位 → 实现的映射。模型名只存在于此或插件 config.routing，代码里不写死；示例用官方当前模型 ID，可替换为 DSH 已配置且实际可用的模型。运行时用 --routing 指定同一份 JSON 或设置 LLM_ROUTING_JSON。capabilities 是阶段能力匹配声明（不探测账号是否可用），凭证与 endpoint 由 DSH 的 provider 配置提供。"
 }

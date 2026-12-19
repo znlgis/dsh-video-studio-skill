@@ -56,6 +56,8 @@ REFS = SKILL / "references"
 
 # 技能允许的三方依赖（与 README「环境前提」一一对应；加东西必须先改文档）
 ALLOWED_THIRD_PARTY = {"numpy", "PIL", "cv2", "scipy", "edge_tts", "playwright",
+                       # schema 可选校验只在 tools/reviewloop_selftest.py 里懒导入（缺它仍可跑标准库测试）
+                       "jsonschema",
                        # 剪映草稿导出（可选依赖；缺了 jianying.py 降级为 draft_plan.json）
                        "pyJianYingDraft",
                        # ASR 回读门禁（可选，缺了 qaasr 自动降级到 ffmpeg whisper / skipped）
@@ -90,10 +92,14 @@ LOCAL_MODULES = {"filmkit", "sfxkit", "scorekit", "webengine", "qa_frames", "ren
                  "musicgen",
                  # 素材剪辑生产线（footage 模式）：取材层 / 剪辑层 / 专属门禁 / 入口
                  "footagekit", "footageedit", "footageqa", "footage",
-                  # 平台交付规格 / 字幕可读性 lint / 评审复算 / 问题级台账 / 输出守卫
-                  "platforms", "sublint", "reviewscore", "issueledger", "fsguard", "exec_locate",
+                  # 平台交付规格接入（G17，stdlib-only）/ 字幕可读性 lint / 评审复算 / 问题级台账 / 输出守卫
+                  "platforms", "platformcheck", "sublint", "reviewscore", "issueledger", "fsguard", "exec_locate",
                   "lockfile", "jianying_check", "qa_metrics", "progress", "lookrange", "neglib",
-                  "refindex", "ctxbudget", "capmatrix"}
+                  "refindex", "ctxbudget", "capmatrix",
+                 # 审片证据包 / 审片回执闭环（纯标准库）
+                 "evidencepack", "reviewloop", "reviewloop_selftest",
+                 # 受控改动实验（沙盒+显式确认写回）及其自测
+                 "changekit", "changekit_selftest"}
 MAX_FILE_BYTES = 400 * 1024
 # frontmatter description 的硬上限（理由见 t_manifest）：这行文字**每一轮**都进上下文，
 # 而它的读者只有“要不要触发技能”这一个判断。能力细节属于正文，不属于这一行。
@@ -194,7 +200,7 @@ def t_syntax_js():
     # 诊断自检），以前一个都不在语法检查里；其中 compat_report.mjs 还没有任何 job 执行，
     # 语法错误只能等有人手跑 npm run compat:report 才暴露。
     js = ([p for p in ROOT.glob("*.js")] + sorted((ASSETS / "web").glob("*.js"))
-          + sorted(TOOLS.glob("*.mjs")))
+          + sorted((ROOT / "clients").glob("*.js")) + sorted(TOOLS.glob("*.mjs")))
     # glob 匹配为空时不能算 PASS：文件被误删/路径写错时，"0 个 .js 全部通过" 是假绿
     # （实测把全部 .js 删掉后本项仍报 PASS）。至少要有插件入口与页面示例这两类。
     assert js, "没找到任何 .js（index.js / assets/web/*.js）：路径写错或文件被删，本项等于没查"
@@ -222,8 +228,15 @@ def t_syntax_js():
                        encoding="utf-8", errors="replace", cwd=str(ROOT), timeout=120)
     d_out = ((d.stdout or "") + (d.stderr or "")).strip()
     assert d.returncode == 0, "诊断自检失败（diagnose 对坏包的判断不对）：%s" % d_out[-500:]
+    native = ROOT / "tools" / "native_entry_selftest.mjs"
+    assert native.is_file(), "缺 tools/native_entry_selftest.mjs（原生入口桩自测）"
+    n = subprocess.run([node, str(native)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", cwd=str(ROOT), timeout=180)
+    n_out = ((n.stdout or "") + (n.stderr or "")).strip()
+    assert n.returncode == 0, "原生入口桩自测失败：%s" % n_out[-500:]
     return ("%d 个 .js 全部通过 node --check；插件入口冒烟通过（provider 注册 + list/get + "
-            "apply 配置面 / 非法配置报错）；诊断自检通过（%s）" % (len(js), d_out.splitlines()[-1] if d_out else ""))
+            "apply 配置面 / 非法配置报错）；诊断自检通过（%s）；原生入口桩自测通过"
+            % (len(js), d_out.splitlines()[-1] if d_out else ""))
 
 
 def _which(exe: str):
