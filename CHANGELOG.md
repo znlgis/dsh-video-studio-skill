@@ -1,21 +1,27 @@
-## Unreleased — 修补审片闭环回执绑定与 G9 披露（2026-12-20）
-
-> 来源：用本仓库 v4.0.0 生成 4.0.0 版本介绍片的实际全过程复盘；不改变版本号。
-
-### 修复
-
-- **P1 · 审片回执被正常流程自己判过期**（`scripts/reviewloop.py`）：`gatesStateSha256` 排除 `signoff`（人工签核）、`R1`（由本回执的评分结果派生，要等 score 通过后重跑 review 才刷新）、`stale`/`proposal`（随阶段重跑变化）；机器质检门禁（G0、G4..G17）仍逐条绑定。`qcReportSha256` 改为规范化摘要：去掉生成时间 / 运行编号 / 门禁合计 / 人工签核行、整节人工签核与耗时台账、R1/signoff 派生行与「用时 xx.xs」计时，把自动生成的结论行归一为占位但逐行保留（手工追加伪造结论仍改变摘要）。修复前：签一次 review/release 或刷新 R1 都会让旧回执变 `GATES_STATE_CHANGED / QC_REPORT_CHANGED`，本次会话因此多跑了两轮评审。
-- **P1 · `render.py --stage review` 的续跑与自动发放**：无 `REVIEW.json` 时自动调用 `reviewloop.prepare` 发放带 loop 绑定的模板；已发放但尚未填写的模板不再被 `reviewloop.score` 当空答卷归档消耗（`RECEIPT_TEMPLATE_UNSCORED`，不写盘、不计轮次）。`st_review` 生成的 manifest 排除 R1/signoff 派生门禁，且内容未变时复用已有 `packet.json / PACKET.md / REVIEWER-BRIEF.md`（不再因仅 `generatedAt` 变化改写包，导致刚通过的回执 `RECEIPT_STALE`）。
-- **P1 · 深检告警与「同步未判」在 QC 报告里看不见**（`scripts/render.py`）：G9 detail 现在写入 `deep.json` 的 warnings 条数与摘要（完整清单在 `work/qa/deep.json`）；有 cue 但 0 条可判定（缺 `visual_at` / events）时不再记 plain pass，改记 `skipped`（`QA_REQUIRE_SYNC=1` 仍升级为 fail），detail 明写「同步未判」。
-- `tools/reviewloop_selftest.py` 22→24 项：新增签订/R1/stale 派生行不使回执 stale（`test_13`）与未填模板不被评分消耗（`test_14`）。
-
 ## Unreleased — 修补渲染重复与审片闭环，移除审片工作台（2026-12-20）
 
-> 来源：用本仓库 v4.0.0 生成 4.0.0 版本介绍片的实际全过程复盘。以下为工作树修复，不改变版本号。
+> 来源：用本仓库 v4.0.0 生成 4.0.0 版本介绍片的实际全过程复盘。以下为工作树修复，不改变版本号；验证结果见本节末尾。
+
+### 移除审片工作台（用户决定：无实用意义）
+
+- 删除 `clients/workbench-core.js`、`clients/workbench-host.js`、`clients/workbench-client.js`、`tools/workbench_host_selftest.mjs`、`tools/workbench_client_selftest.mjs`、`tools/workbench_client_render_selftest.mjs`、`skills/video-studio/references/workbench.md`。
+- `index.js` 去掉 `attachWorkbench` 与动态导入；`package.json` 去掉 `exports["./client"]`、`dsh.client`、`workbench:selftest` 与 `files` 里的 `clients`；`tools/ci_check.py` 的 JS 语法扫描 / 打包目录 / README 结构三处不再要求 `clients`（第 17 项汇总改为按目录名计数，不再用会越界的下标）；`.github/workflows/ci.yml` 去掉工作台 `node --test`；README / README.en / SKILL.md 同步（references 29 篇）。
 
 ### 修复
 
 - **P1 · 中部标签缺省回退 sub 导致同一句在画面上出现两遍**（`assets/scenes.py`）：hero / statement / list / outro 的 `scene.get("midcap") or scene.get("sub")` 回退去掉——`sub` 本来就会画在底部字幕带，缺省再画一遍就是同帧重复文字（实测 11 段中招，预检报的是另一条无关近似，直到亲眼看帧才发现）。现在 `midcap` 不写则中部不画副标；`selfcheck` #120、qatext 注释、appearance.md / frame-qa.md 同步。
+- **P1 · 审片回执被正常流程自己判过期**（`scripts/reviewloop.py`）：`gatesStateSha256` 排除 `signoff`（人工签核）、`R1`（由本回执的评分结果派生，要等 score 通过后重跑 review 才刷新）、`stale`/`proposal`（随阶段重跑变化）；机器质检门禁（G0、G4..G17）仍逐条绑定。`qcReportSha256` 改为规范化摘要：去掉生成时间 / 运行编号 / 门禁合计 / 人工签核行、整节人工签核与耗时台账、R1/signoff 派生行与「用时 xx.xs」计时，把自动生成的结论行归一为占位但逐行保留（手工追加伪造结论仍改变摘要）。修复前：签一次 review/release 或刷新 R1 都会让旧回执变 `GATES_STATE_CHANGED / QC_REPORT_CHANGED`，本次会话因此多跑了两轮评审。
+- **P1 · `render.py --stage review` 的续跑与自动发放**：无 `REVIEW.json` 时自动调用 `reviewloop.prepare` 发放带 loop 绑定的模板；已发放但尚未填写的模板不再被 `reviewloop.score` 当空答卷归档消耗（`RECEIPT_TEMPLATE_UNSCORED`，不写盘、不计轮次）。`st_review` 生成的 manifest 排除 R1/signoff 派生门禁，且内容未变时复用已有 `packet.json / PACKET.md / REVIEWER-BRIEF.md`（不再因仅 `generatedAt` 变化改写包，导致刚通过的回执 `RECEIPT_STALE`）。
+- **P1 · 深检告警与「同步未判」在 QC 报告里看不见**（`scripts/render.py`）：G9 detail 现在写入 `deep.json` 的 warnings 条数与摘要（完整清单在 `work/qa/deep.json`）；有 cue 但 0 条可判定（缺 `visual_at` / events）时不再记 plain pass，改记 `skipped`（`QA_REQUIRE_SYNC=1` 仍升级为 fail），detail 明写「同步未判」。
+- **P1 · 提案闸执行太晚，白跑 TTS/配乐/混音**（`scripts/render.py`）：`--stage all` 原先依次跑 style→tts→score→beats→cues→sfx→audio，直到 frames 分支才检查 `--require-proposal`；现提前到 preview 与只读 explain 之后、任何出片阶段之前。
+- **P2 · `make.py auto --json-questions` 没有 film.json 时不输出题目**（`scripts/make.py`）：改为直接调用问诊并输出问题 JSON（返回码 2），不再只提示「先写剧本」。
+
+### 验证
+
+- `ruff check .` 0 告警；`ci_check.py` **18/18**（第 2 项 JS 13 个；第 6 项 177 文件 / 2223 KB；第 17 项 29 篇参考文档 / 2 个插件模块）；`drift_check.py` 0 漂移 + selftest 13/13。
+- `reviewloop_selftest.py` **24/24**（新增 test_13 签核/R1/R1 派生行不致 stale、test_14 未填模板不被评分消耗）；`review_integration_selftest.py` 6/6；`native_entry_selftest.mjs` 173 条断言；`plugin_entry_check.mjs` PASS。
+- `selfcheck.py` PASS 139 / FAIL 0 / SKIP 2（#51/#76 金帧基线因本机 Pillow/numpy 环境指纹与录制基线不同而 SKIP，未重录；其中 #120 已按新语义通过；本次未重录任何金帧基线）。
+- 复制本次介绍片工程到临时沙箱实测新流程：`--stage review` 自动发 round 1 模板 → 填回执 `score` 通过（85.6）→ 再跑 `--stage review` 后 R1 转 pass，`reviewloop status` 仍为 `scored-pass`、`stale=false`、`codes=[]`（修复前此处会变 stale 并被迫多评一轮）。
 
 ## 4.0.0 — 受控修改实验、平台交付门禁与最小审片工作台
 
