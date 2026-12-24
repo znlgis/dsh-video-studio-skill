@@ -29,6 +29,7 @@ film.json 是唯一内容真源，但 render.py 的 load_script() 只拦四类�
 """
 from __future__ import annotations
 
+import os
 import argparse
 import json
 import re
@@ -727,6 +728,7 @@ def _find_timeline(script_path):
 
 def check_cross(script, script_path, rep, ctx):
     """schema 表达不了的跨字段约束：id 引用、hold 与 timeline 对账。"""
+    script_path = Path(script_path)
     lines = [ln for ln in (script.get("lines") or []) if isinstance(ln, dict)]
 
     # ---- lines id：缺失 / 重复 ----
@@ -776,6 +778,19 @@ def check_cross(script, script_path, rep, ctx):
                 "persona 字段已废弃（voicekit 不再支持，写了会在 TTS 阶段报错）。"
                  "单声线请写 lines[].voice（或用 design.audio.voice 统一设声线）",
                 "removed_persona")
+
+    # ---- 顶层 voice 单值：旧写法；有 design 时 render 走 voicekit 必然拒绝。----
+    # 无 design 的 legacy 夹具仍可被 filmcheck 检查（render 在 legacy 计划下不走 voicekit）；
+    # 一旦存在冻结设计或 tts.voice 现代覆盖，就应在 0 帧阶段拦下来并提供迁移文案。
+    raw_voice = script.get("voice")
+    tts_v = (script.get("tts") or {}).get("voice") if isinstance(script.get("tts"), dict) else None
+    if isinstance(raw_voice, str) and raw_voice.strip() and tts_v in (None, "", {}):
+        design_path = os.path.join(os.path.dirname(os.path.abspath(str(script_path))), "work", "design.json")
+        has_design = isinstance(script.get("design"), dict) or os.path.exists(design_path)
+        if has_design:
+            rep.err("voice", "顶层 voice 单值 %r 已废弃：有 design 时 voicekit 会以“老结构”拒绝（render 到 TTS 阶段才炸）。"
+                    "请删掉顶层 voice，改用 work/design.json 的 audio.voice（propose.py 冻结）或 lines[].voice / tts.voice"
+                    % raw_voice.strip(), "removed_voice_string")
 
     # ---- lines[].tail 当前不生效（保留字段）：写了会静默无效，必须说出来 ----
     for i, ln in enumerate(lines):

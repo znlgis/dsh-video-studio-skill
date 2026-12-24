@@ -8,7 +8,7 @@
 #                     素材预算与 hybrid 形态路由、G13 注册、包面清单完整）。
 #                     不需要 ffmpeg、字体、网络，任何平台都能跑，所以 Ubuntu + Windows 各跑一遍
 #                     （matrix 展开 = 2 个 runner）。
-#   skill          —— skills/video-studio/scripts/selfcheck.py：141 条针对真实缺陷的回归断言
+#   skill          —— skills/video-studio/scripts/selfcheck.py：144 条针对真实缺陷的回归断言
 #                     （数为准的是 CASES 列表，不是文档里的任何数字）。
 #                     需要 ffmpeg（含 libx264/aac/loudnorm）+ 中文字体；Python 依赖按
 #                     skills/video-studio/requirements.txt 装（numpy/Pillow/edge-tts/cv2）。
@@ -191,7 +191,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python tools/falsify.py --self-test
-      # 矩阵按 job 拆开：这个 job 有 ffmpeg + 中文字体，能观察 selfcheck 的 141 条用例
+      # 矩阵按 job 拆开：这个 job 有 ffmpeg + 中文字体，能观察 selfcheck 的 144 条用例
       # （alpha/beta）与账本行（gamma）；repo job 没有 ffmpeg，跑 ci_check 的 18 项。
       # 两边都用 --env-skip：本机基线就 SKIP 的探针（缺 npm / 缺 ffmpeg）记 ENV_SKIP 并单列，
       # **不是**假门禁也不是通过——不装依赖的 job 本来就没资格声称"杀掉了这条判据"。

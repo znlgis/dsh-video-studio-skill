@@ -171,7 +171,7 @@ def _legacy_cover(img, t, dur, kicker, big, sub, progress, title):
         for j, ln in enumerate(K.wrap_cn_cached(sub, 38, 1400, "light")):
             d.text((150, y + 26 + j * 56), ln, font=K.font(38, "light"),
                    fill=THEME["muted"] + (int(242 * p2),))
-    return _legacy_hud(img, "01 · 开场", progress, title)
+    return _legacy_hud(img, kicker or "", progress, title)
 
 
 def _legacy_scene_hook(scene, t, dur, tg, script, frame):
@@ -187,7 +187,7 @@ def _legacy_scene_hook(scene, t, dur, tg, script, frame):
         if K.hash2(i, 9) > 0.45:
             img = _soft_dot(img, x2, y2, 3 + 5 * K.hash2(i, 5), THEME["accent2"], 0.55 * p)
     img = _soft_dot(img, cx, cy, 26 + 6 * math.sin(t * 2.2), THEME["accent"], 0.9 * rng(t, 0.1, 0.7))
-    return _legacy_cover(img, t, dur, "00 · 开场", script.get("title", ""),
+    return _legacy_cover(img, t, dur, str(scene.get("chapter") or ""), script.get("title", ""),
                          scene.get("lead") or "零素材，全代码生成", tg / max(0.1, script.get("_total", 1.0)),
                          script.get("title", ""))
 
@@ -1540,7 +1540,8 @@ def _draw_hero(scene, t, dur, tg, script, frame, plan, th):
         lines = _wrap(big, size, max_w, "bold", th)
     lh = int(size * gap)
     ksize = int(th["scale"]["kicker"][0])
-    kicker = scene.get("kicker") or "00 · 开场"
+    # 不再硬编码章节名；有 chapter 时用章节，否则省略 kicker（由调用处判断空串不绘制）。
+    kicker = str(scene.get("kicker") or scene.get("chapter") or "")
     y = float(lay["title_y"]) + bdy
 
     # kicker 的纵向位置必须**跟着标题字号走**，不能直接用布局表里的固定 y。
@@ -1559,9 +1560,10 @@ def _draw_hero(scene, t, dur, tg, script, frame, plan, th):
         y = max(y, float(SAFE[1]) + 200.0)
         _ky = y - size * 1.05 - ksize * 0.35
     p0 = ease(rng(t, 0.05, 0.85))
-    _draw_text(img, th, v, kicker, ax + _entrance_x(th, p0, align),
-               _ky + _entrance_y(th, p0), ksize, "bold",
-               th["accent"], align, p0, trk * 0.5)
+    if kicker.strip():
+        _draw_text(img, th, v, kicker, ax + _entrance_x(th, p0, align),
+                   _ky + _entrance_y(th, p0), ksize, "bold",
+                   th["accent"], align, p0, trk * 0.5)
 
     for i, ln in enumerate(lines):
         p = ease(rng(t, 0.12 + 0.13 * i, 0.88 + 0.13 * i))

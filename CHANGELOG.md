@@ -1,3 +1,13 @@
+## Unreleased — 会话审计修复（2026-12-24）
+
+- **声线/TTS 契约**：`tts.voice` 现有真实优先级（design.audio.voice < tts.voice < lines[].voice），文件存在 design 时旧顶层单值 voice 由 filmcheck 提前报 `removed_voice_string`；`tts.pronunciations` 读音词典与 `tts.backend_module`（本地模块自动加载）落地，tts 缓存键纳入 backend/读音文本，显示文本保持原文。
+- **环境可靠性**：新增 `FILMKIT_FFPROBE`，preflight 启动即检查 ffmpeg/ffprobe；Windows 下 `filmkit.snap` 单帧抽图默认 `-threads 1`，规避 PNG Permission denied。
+- **工作区/CLI**：make.py 写 `work/project.json` 绑定工程归属，冲突默认拒绝（`--allow-mixed-work` 显式接管，`--project DIR` 独立工程）；`auto --json-questions` 为只读最高优先级分支，stdout 仅一个 JSON（含错误结构化）；新增 `verify --delivery` 统一交付清单、`cover` / `publish-kit`（仅 B 站本地物料，不上传）与只读 `diff` 两版 film 变更。
+- **静态门禁/默认值**：`derive_stats` 不再以 sub 当数字卡 label；hero/legacy 封面不再硬编码“00/01 · 开场”；precheck 对 items>6 给 list_capacity 警告（保守阈值，自定义 scenes 容量不在静态检查内）。
+- **回归**：selfcheck 141→144 条（143 断言：契约、读音/后端缓存、题目 JSON/归属/封面）；文档与 README 计数同步。未做/调查项：G9 亮色候选误报缺原片无法复现，见 docs/G9-flicker-diagnosis-2026-12-24.md；章节增量主要提供 diff+既有 explain 路径。
+
+---
+
 ## 4.1.0 — 全面复审补丁、素材/hybrid 路由与外部配乐契约（2026-12-20）
 
 > 两部分内容一并随 4.1.0 发布：① v4.0.0 实际出片复盘的修补（原 Unreleased，见下）；② 2026-12-20 全面复审报告（docs/REVIEW-2026-12-20.md）的补丁。证据口径：已修项均附代码与回归；未闭环的「未修/待决」单列。

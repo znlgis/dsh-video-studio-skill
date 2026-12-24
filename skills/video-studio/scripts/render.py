@@ -659,7 +659,9 @@ def st_tts(script, work, force=False):
                          "persona": r.get("persona"), "tone": r.get("tone")} for r in vp],
                        trim_db=float(script.get("trim_db", -42.0)),
                        words=want_words,
-                       backend=str((script.get("tts") or {}).get("backend") or "edge"))
+                       backend=str((script.get("tts") or {}).get("backend") or "edge"),
+                       pronunciation=(script.get("tts") or {}).get("pronunciations") or {},
+                       backend_module=str((script.get("tts") or {}).get("backend_module") or ""))
     json.dump(done, open(os.path.join(work, "tts.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=1)
     total = sum(float(x["dur"]) for x in done)

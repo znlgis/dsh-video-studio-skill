@@ -165,8 +165,9 @@ python <SKILL_DIR>/scripts/seal.py --work work --out out --dest work/sealed --ve
 <details><summary>等价的分步命令（要细调某个阶段时用）</summary>
 
 ```bash
-# 环境自检（可选，141 条断言，不联网）
+# 环境自检（可选，144 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
+  scripts/publishkit.py       B 站封面/简介本地物料生成（不上传）
 # 问诊 8 题（一次问完）+ 出方案 + 确认
 python <SKILL_DIR>/scripts/intake.py --work work --questions --json --topic "AI 大模型的三年"
 python <SKILL_DIR>/scripts/intake.py --work work --set "topic:AI 大模型的三年" --set mode:auto --set duration:30s --set tone:bright-lively --set voice:female-bright --set music:upbeat
@@ -264,10 +265,10 @@ skills/video-studio/
   scripts/preflight.py       渲染前资源预检（字形 / TTS 音频 / 字体 / web 入口页，门禁 G0）
   scripts/qavmaf.py          全片 VMAF/SSIM（参考帧由场景函数实时重渲，门禁 G11）
   scripts/qaasr.py           ASR 回读（成片音轨转文字对账，门禁 G12）
-  scripts/make.py            一条命令推进整条产线（next/new/auto/verify/fix/report；低 token 编排器，转发给 intake/propose/render）
+  scripts/make.py            一条命令推进整条产线（next/new/auto/verify[--delivery]/fix/cover/publish-kit/diff/report；低 token 编排器，转发给 intake/propose/render）
   scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
   scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
-  scripts/selfcheck.py       回归自检（141 条针对真实缺陷的断言）
+  scripts/selfcheck.py       回归自检（144 条针对真实缺陷的断言）
   scripts/precheck.py        Tier 0 静态预检（0 帧）：复用 filmcheck 契约 + 转场/版式/大字风险项（深色 wipe、同 type 连坐）+ 平台交付规格（G17 静态侧：尺寸取 film.video，时长只取 timeline，无则 skipped）
   scripts/seal.py            交付前冻结评审材料（film/QC/review/剧本/设计/gates -> MANIFEST.json，--verify 复验）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
@@ -527,7 +528,7 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**141 条**断言）。
+查的是"技能本身还能不能出片"（**144 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 
@@ -559,7 +560,7 @@ python qaasr.py --selftest        # 时间戳可信度：coverage/confidence 与
 python qa_frames.py --selftest    # 观测数必须等于帧数（漏帧要点名）
 ```
 
-这五个模块的自测同时由 `selfcheck` 第 141 条统一拉起——**自测不接进主套件等于没有门禁**，
+这五个模块的自测同时由 `selfcheck` 第 144 条统一拉起——**自测不接进主套件等于没有门禁**，
 这是本仓库反复踩过的坑（脚本里有 assert，CI 里没人调它）。
 
 G11 的逐镜头分数与 `--segments` 的选择性重渲需要真 ffmpeg 渲帧，属于端到端验证，

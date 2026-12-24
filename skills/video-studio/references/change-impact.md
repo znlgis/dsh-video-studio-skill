@@ -56,3 +56,10 @@ python scripts/stagewatch.py --work work --json   # 机读（给脚本/agent 用
 签核（`--stage accept`）绑的是**内容指纹**（剧本 + scenes.py + 引擎）。
 所以：**改了上面表里任何一项，之前的签核都会自动失效**，需要重新看、重新签。
 这不是麻烦，是这套机制存在的意义——否则"我签过了"会变成一张永远有效的空头支票。
+
+## 5. 两版剧本改动清单（只读）
+
+```bash
+python <SKILL_DIR>/scripts/make.py diff old.json new.json --work work
+```
+输出新增/删除 id、影响语音或结构的行、仅画面变化行、章节标签变化。它只是提示问题范围；真实哪些阶段需要重跑，以上文 `--stage explain` 的指纹结论为准。

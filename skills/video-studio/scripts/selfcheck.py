@@ -6323,6 +6323,109 @@ def t_per_shot_vmaf():
     return "4 段归属正确 / 稀疏段 skipped / 尾帧兜底 / 全达标不误报"
 
 
+
+def t_voice_tts_contract():
+    """142 voice/tts.voice 契约：现代覆盖优先、有 design 的旧顶层单值提前报错。"""
+    import voicekit as VK
+    import designkit as DK
+    import filmcheck as FC
+    s = {"title": "t", "lines": [{"id": "l01", "kind": "body", "text": "hello"}]}
+    plan = DK.design_to_plan(DK.sample_designs({"topic": "契约测试"}, n=1, seed=7)[0])
+    s2 = dict(s, tts={"voice": "zh-CN-XiaoxiaoNeural"})
+    assert VK.voice_plan(s2, plan)[0]["voice"] == "zh-CN-XiaoxiaoNeural", "tts.voice 未覆盖 design"
+    s3 = dict(s, tts={"voice": {"id": "zh-CN-YunxiNeural"}}, voice="zh-CN-YunyangNeural")
+    assert VK.voice_plan(s3, plan)[0]["voice"] == "zh-CN-YunxiNeural", "tts.voice 未覆盖旧顶层 voice"
+    td = tempfile.mkdtemp(prefix="vs-voice-contract-")
+    os.makedirs(os.path.join(td, "work"), exist_ok=True)
+    fp = os.path.join(td, "film.json")
+    with open(fp, "w", encoding="utf-8") as fh:
+        json.dump({"title": "t", "voice": "zh-CN-YunyangNeural",
+                   "lines": [{"id": "l01", "text": "x"}]}, fh, ensure_ascii=False)
+    with open(os.path.join(td, "work", "design.json"), "w", encoding="utf-8") as fh:
+        json.dump({"visual": {}}, fh)
+    rep = FC.Report()
+    data = json.load(open(fp, encoding="utf-8"))
+    FC._check(data, FC.SCRIPT_SPEC, "$", rep, {})
+    FC.check_cross(data, fp, rep, {"timeline": None})
+    assert any(e.get("code") == "removed_voice_string" for e in rep.errors), \
+        "有 design 的旧顶层 voice 未被 filmcheck 提前拦截"
+    return "tts.voice 覆盖成功；有 design 的旧顶层 voice 被 filmcheck 提前拒绝"
+
+
+def t_tts_pronunciation_cache():
+    """143 读音词典 + 可加载 TTS 后端模块 + 缓存键随版本/词典变化。"""
+    import filmkit as K
+    work = tempfile.mkdtemp(prefix="vs-tts-pron-")
+    mod = os.path.join(work, "mytts.py")
+    code = (
+        "import wave\n"
+        "def tts(text,out_mp3,**kw):\n"
+        "    p=out_mp3+'.wav'; w=wave.open(p,'wb'); w.setnchannels(1); w.setsampwidth(2)\n"
+        "    w.setframerate(24000); w.writeframes(b'\\0\\0'*24000*2); w.close()\n"
+        "    return {'path':p,'dur':2.0,'words':[],'trimmed':False,'seen':text}\n")
+    with open(mod, "w", encoding="utf-8") as fh:
+        fh.write(code)
+    lines = [{"id": "l01", "text": "伟景行来了", "kind": "hook"}]
+    r1 = K.tts_batch(lines, work, backend="mybe", backend_module=mod,
+                     pronunciation={"伟景行": "伟景航"}, words=False)
+    assert r1[0]["text"] == "伟景行来了" and r1[0]["spoken_text"] == "伟景航来了", "显示文本或读音被改错"
+    meta = json.load(open(os.path.join(work, "tts", "l01.mp3.json"), encoding="utf-8"))
+    assert meta["spoken_text"] == "伟景航来了", "meta 缺 spoken_text"
+    r2 = K.tts_batch(lines, work, backend="mybe", backend_module=mod,
+                     pronunciation={"伟景行": "伟景行"}, words=False)
+    assert r1[0]["key"] != r2[0]["key"], "词典变化未改变缓存键"
+    assert r2[0]["spoken_text"] == "伟景行来了"
+    return "显示文本保留、读音替换生效、词典变化改写缓存键"
+
+
+def t_make_project_questions_publish():
+    """144 make.py 题目 JSON、归属隔离与 B 站封面/简介本地物料。"""
+    import subprocess
+    make = os.path.join(HERE, "make.py")
+    td = tempfile.mkdtemp(prefix="vs-make-contract-")
+    os.makedirs(os.path.join(td, "work"), exist_ok=True)
+    with open(os.path.join(td, "work", "intake.json"), "w", encoding="utf-8") as fh:
+        json.dump({"topic": "旧主题"}, fh, ensure_ascii=False)
+    with open(os.path.join(td, "film.json"), "w", encoding="utf-8") as fh:
+        json.dump({"title": "新片", "lines": [{"id": "l01", "text": "开场"}]}, fh, ensure_ascii=False)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    p = subprocess.run([sys.executable, make, "auto", "--json-questions"], cwd=td,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    assert p.returncode == 2, "json-questions 应退 2（要人答题）：%d %s" % (p.returncode, p.stderr[-300:])
+    payload = json.loads(p.stdout)
+    assert payload.get("questions") and payload.get("need") == "intake", "stdout 不是纯题 JSON"
+    # 归属：A 项目的 work/project.json 不能被 B 项目 film 静默接管
+    os.makedirs(os.path.join(td, "a"), exist_ok=True)
+    os.makedirs(os.path.join(td, "a", "work"), exist_ok=True)
+    with open(os.path.join(td, "a", "work", "project.json"), "w", encoding="utf-8") as fh:
+        json.dump({"schema": 1, "film": os.path.join(td, "a", "film.json"),
+                   "work": os.path.join(td, "a", "work")}, fh)
+    with open(os.path.join(td, "a", "film.json"), "w", encoding="utf-8") as fh:
+        json.dump({"title": "A", "lines": [{"id": "l01", "text": "x"}]}, fh, ensure_ascii=False)
+    with open(os.path.join(td, "work", "project.json"), "w", encoding="utf-8") as fh:
+        json.dump({"schema": 1, "film": os.path.join(td, "a", "film.json"),
+                   "work": os.path.join(td, "a", "work")}, fh)
+    q = subprocess.run([sys.executable, make, "auto", "--json"], cwd=td,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    assert q.returncode == 2 and '"need": "project"' in q.stdout, "外来 work 未被拒绝：%r %r" % (q.stdout[:200], q.stderr[-200:])
+    # 封面与发布物料
+    with open(os.path.join(td, "work", "timeline.json"), "w", encoding="utf-8") as fh:
+        json.dump({"total": 190.0, "scenes": []}, fh)
+    c = subprocess.run([sys.executable, make, "cover", "--json"], cwd=td,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    j = subprocess.run([sys.executable, make, "publish-kit", "--json"], cwd=td,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    assert c.returncode == 0 and j.returncode == 0, "cover/kit 失败：%r %r" % (c.stdout[-200:], j.stderr[-200:])
+    from PIL import Image
+    pub = os.path.join(td, "out", "publish")
+    a = Image.open(os.path.join(pub, "cover-bilibili-1920x1080.png"))
+    b = Image.open(os.path.join(pub, "cover-bilibili-1146x717.png"))
+    assert a.size == (1920, 1080) and b.size == (1146, 717), "封面尺寸错误"
+    assert os.path.exists(os.path.join(pub, "bilibili-publish.md")), "缺 B 站发布文案"
+    return "题目 JSON 纯、外来 work 被拒、两比例封面与 B 站简介生成"
+
+
+
 CASES = [
 
     ("1  TTS 缓存校验文本", t_cache_key),
@@ -6466,6 +6569,9 @@ CASES = [
     ("139 --segments 选择器解析与非法输入", t_segments_selector),
     ("140 逐镜头 VMAF（全片均值之外的返工线索）", t_per_shot_vmaf),
     ("141 新能力模块自测（缓存/编码/导出/时间戳/漏帧）", t_module_selftests),
+    ("142 voice/tts.voice 契约与有 design 旧写法提前拒绝", t_voice_tts_contract),
+    ("143 TTS 读音词典、后端模块加载与缓存隔离", t_tts_pronunciation_cache),
+    ("144 make 题目 JSON/归属隔离与 B 站物料本地生成", t_make_project_questions_publish),
 ]
 
 

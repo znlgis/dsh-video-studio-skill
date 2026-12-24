@@ -394,6 +394,20 @@ def _script_voice(script):
     return vid, vmap
 
 
+def _tts_voice(script):
+    """tts.voice：覆盖顶层/设计声线的现代写法；字符串或 {id|default, map} 对象。"""
+    tsec = script.get("tts") if isinstance(script.get("tts"), dict) else {}
+    vo = tsec.get("voice")
+    if isinstance(vo, str):
+        return vo.strip() or None, {}
+    if not isinstance(vo, dict):
+        return None, {}
+    vid = str(vo.get("id") or vo.get("default") or "").strip() or None
+    raw = vo.get("map") if isinstance(vo.get("map"), dict) else {}
+    vmap = {str(k): str(v).strip() for k, v in raw.items() if v not in (None, "")}
+    return vid, vmap
+
+
 def _style_voice(sp):
     """style_plan["voice"]：返回 ({kind: id}, 主声线)。"""
     vsec = sp.get("voice") if isinstance(sp.get("voice"), dict) else {}
@@ -486,23 +500,28 @@ def voice_plan(script, style_plan=None):
     # ---- 声线来源：显式覆盖 > 设计 > 风格包（合并时后者先铺、前者覆盖）----
     s_vid, s_map = _script_voice(script)
     d_vid, d_map, d_pol = _design_voice(script)
+    t_vid, t_map = _tts_voice(script)
     p_map, p_default = _style_voice(sp)
     vmap = {}
-    vmap.update(p_map)
-    vmap.update(d_map)
+    if t_vid or t_map:
+        # tts.voice 是设计之后的显式覆盖：它一旦给出，style/design 中同位置映射都退居其后。
+        vmap.update(t_map)
+    else:
+        vmap.update(p_map)
+        vmap.update(d_map)
     vmap.update(s_map)
-    default = s_vid or d_vid or p_default
-    for field, m in (("script.voice.map", s_map), ("design.audio.voice.map", d_map),
-                     ("style_plan.voice.map", p_map)):
+    default = s_vid or t_vid or d_vid or p_default
+    for field, m in (("script.voice.map", s_map), ("tts.voice.map", t_map),
+                     ("design.audio.voice.map", d_map), ("style_plan.voice.map", p_map)):
         _validate_voice_map(field, m)
-    for field, vid in (("script.voice.id", s_vid), ("design.audio.voice.id", d_vid),
-                       ("style_plan.voice.default", p_default)):
+    for field, vid in (("script.voice.id", s_vid), ("tts.voice.id", t_vid),
+                       ("design.audio.voice.id", d_vid), ("style_plan.voice.default", p_default)):
         if vid and not is_edge_voice(vid):
             raise _bad_voice(field, vid)
 
     scalar = script.get("voice")
     has_line_voice = any(isinstance(ln, dict) and ln.get("voice") for ln in lines)
-    if isinstance(scalar, str) and scalar.strip():
+    if isinstance(scalar, str) and scalar.strip() and not (t_vid or t_map):
         # 顶层单值 voice。声线事实来源只有 design.audio.voice（或逐句 voice），
         # 再读它会和 design 打架，而「谁生效」取决于调用顺序 —— 最难查的一类。
         raise _old_structure(script, sp, scalar.strip())

@@ -73,7 +73,7 @@ except Exception:                       # noqa: BLE001 —— 独立拷走本文
     _K = None
 
 # 检查项 id（checks 里的键，顺序即打印顺序）
-CHECK_IDS = ("script", "glyphs", "tts", "fonts", "web_page")
+CHECK_IDS = ("deps", "script", "glyphs", "tts", "fonts", "web_page")
 
 # 上屏文本字段 -> 该字段实际被绘制的字重（见 assets/scenes.py 的绘制函数）。
 # 为什么要分权重：msyhbd / msyh / msyhl 是三个文件，字形覆盖不完全相同；
@@ -198,6 +198,11 @@ def _ffprobe():
     if _FFPROBE_CACHE:
         return _FFPROBE_CACHE[0]
     cands = []
+    explicit = (os.environ.get("FILMKIT_FFPROBE") or "").strip()
+    if len(explicit) >= 2 and explicit[0] == explicit[-1] and explicit[0] in "\"'":
+        explicit = explicit[1:-1].strip()
+    if explicit:
+        cands.append(explicit)
     ff = _ffmpeg()
     if ff:
         base = os.path.basename(ff)
@@ -614,6 +619,20 @@ def _check_tts(script, work, errors, warnings, checks):
                   max(durs.values()) if durs else 0.0))
 
 
+def _check_deps(errors, warnings, checks):
+    """ffmpeg 与 ffprobe 都是必需依赖：启动即检查，不能等有 TTS 音频才查 ffprobe。"""
+    ff = _ffmpeg()
+    fp = _ffprobe()
+    if not ff:
+        _err(errors, "ffmpeg_missing",
+             "找不到可用的 ffmpeg：设置 FILMKIT_FFMPEG 指向 ffmpeg.exe，或把 ffmpeg 放进 PATH", "deps")
+    if not fp:
+        _err(errors, "ffprobe_missing",
+             "找不到可用的 ffprobe：设置 FILMKIT_FFPROBE 指向 ffprobe.exe（或放在 ffmpeg 同目录 / PATH）", "deps")
+    _check(checks, "deps", "pass" if ff and fp else "fail",
+           "ffmpeg=%s；ffprobe=%s" % (ff or "缺失", fp or "缺失"))
+
+
 # ---------------------------------------------------------------- 检查：web 页面
 def _web_entry(script):
     """engine=web 的入口页：film.json 的 web.entry，或 <剧本目录>/web/index.html。
@@ -707,6 +726,7 @@ def check(script, *, work=None, engine="pil", timeline=None) -> dict:
         for cid in CHECK_IDS:
             _check(checks, cid, "skipped", "剧本不可用，未执行")
         return dict(ok=False, errors=errors, warnings=warnings, checks=checks, engine=eng)
+    _check_deps(errors, warnings, checks)
     tl = _load_timeline(timeline, warnings)
     if script_obj.get("lines"):
         lines = script_obj["lines"]

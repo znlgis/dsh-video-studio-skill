@@ -38,7 +38,7 @@
         "string",
         "object"
       ],
-      "description": "声线映射。**字符串形态已废弃**：voicekit.voice_plan 对顶层单值 voice 直接报错。请写对象形态：default 是全片主声线，map 按 kind 映射 edge voice id；lines[].voice 可逐句覆盖。注意：顶层 auto / jitter / max_distinct / rate_range / cps_band 目前没有消费者（只校验、不生效，filmcheck 报 inert_key WARN）；声线策略请改 work/design.json 的 audio.voice（单声线）或逐句 voice。",
+      "description": "声线映射。**字符串形态已废弃**：存在 design 或 tts.voice 时 voicekit.voice_plan 对顶层单值 voice 报错，filmcheck 会提前报 removed_voice_string。请用 work/design.json 的 audio.voice / lines[].voice，或现代的 tts.voice（优先级最高，见 tts）。注意：顶层 auto / jitter / max_distinct / rate_range / cps_band 没有消费者（只校验、不生效，filmcheck 报 inert_key WARN）。",
       "properties": {
         "map": {
           "type": "object",
@@ -825,7 +825,18 @@
             "string",
             "object"
           ],
-          "description": "覆盖顶层 voice"
+          "description": "覆盖 design/顶层声线：字符串为 edge voice id，对象可写 {id|default, map}；优先级 design.audio.voice < tts.voice < lines[].voice；不影响 lines[].text/sub 的显示文本。"
+        },
+        "pronunciations": {
+          "type": "object",
+          "description": "读音词典 {显示文本: 合成文本}：只影响 TTS 合成，不改字幕/画面显示文本（如 {\"伟景行\": \"伟景航\"}）。",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "backend_module": {
+          "type": "string",
+          "description": "本地 TTS 后端模块 .py 路径（项目文件；默认不加载）。模块需导出 tts(...) 或 register()。"
         }
       }
     },

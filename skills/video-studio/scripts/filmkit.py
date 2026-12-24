@@ -70,6 +70,7 @@ CUE_ALIASES = {
 # 会一路跑到滤镜阶段才挂，报错离原因太远。所以每个候选都必须真的跑通
 # "ffmpeg -version" 且 returncode == 0 才算可用（超时/异常一律视为不可用）。
 _FFMPEG_ENV = "FILMKIT_FFMPEG"
+_FFPROBE_ENV = "FILMKIT_FFPROBE"
 _FFMPEG_STRICT_ENV = "FILMKIT_FFMPEG_STRICT"
 _FFMPEG_UP_LEVELS = 5           # 从 cwd 向上最多找 5 层父目录的便携布局
 _FFMPEG_NAMES = ("ffmpeg.exe", "ffmpeg") if os.name == "nt" else ("ffmpeg", "ffmpeg.exe")
@@ -240,8 +241,13 @@ def _find_ffprobe(ffmpeg=None) -> str:
     if hit:
         return hit
     cand = ""
+    explicit = (os.environ.get(_FFPROBE_ENV) or "").strip()
+    if len(explicit) >= 2 and explicit[0] == explicit[-1] and explicit[0] in "\"'":
+        explicit = explicit[1:-1].strip()
+    if explicit and os.path.exists(explicit):
+        cand = explicit
     looks_pathy = os.path.isabs(ff) or os.sep in ff or bool(os.altsep and os.altsep in ff)
-    if looks_pathy:
+    if not cand and looks_pathy:
         d = os.path.dirname(os.path.abspath(ff))
         names = ("ffprobe.exe", "ffprobe") if os.name == "nt" else ("ffprobe", "ffprobe.exe")
         for name in names:
@@ -1938,14 +1944,15 @@ def tts_key(text, voice, rate, pitch) -> str:
 
 
 def tts_key_v2(text, voice, rate, pitch, volume="+0%", trim=True, trim_db=-42.0,
-               keep_ms=None) -> str:
+               keep_ms=None, backend="edge") -> str:
     """v2 缓存键：把 volume / trim 开关也纳入。
 
     为什么必须升 v2：trim 不进键时，用户把 trim_silence 改成 false 之后，
     老 meta 里 trimmed=True 仍会命中第一条分支，返回**裁剪版**——"关了裁剪其实没关"。
     """
-    payload = "%s|%s|%s|%s|%s|%s|%s|%s" % ("v2", text, voice, rate, pitch,
-                                           volume, int(bool(trim)), round(float(trim_db), 3))
+    payload = "%s|%s|%s|%s|%s|%s|%s|%s|%s" % ("v2", text, voice, rate, pitch,
+                                           volume, int(bool(trim)), round(float(trim_db), 3),
+                                           str(backend or "edge"))
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
 
 
@@ -1972,6 +1979,60 @@ def register_tts_backend(name, fn, *, note=""):
 
 def tts_backend_names():
     return ["edge"] + sorted(n for n in TTS_BACKENDS if n != "edge")
+
+
+def pronunciation_pairs(pronunciations=None):
+    """把 tts.pronunciations 规整成 [(from, to)]，长词优先替换。"""
+    pairs = []
+    if isinstance(pronunciations, dict):
+        pairs = [(str(k), str(v)) for k, v in pronunciations.items() if str(k)]
+    elif isinstance(pronunciations, list):
+        for row in pronunciations:
+            if isinstance(row, dict):
+                a = row.get("from") or row.get("text") or row.get("phrase")
+                b = row.get("to") or row.get("tts_text") or row.get("replacement")
+                if a and b is not None:
+                    pairs.append((str(a), str(b)))
+            elif isinstance(row, (list, tuple)) and len(row) >= 2:
+                pairs.append((str(row[0]), str(row[1])))
+    return sorted([(a, b) for a, b in pairs if a], key=lambda x: -len(x[0]))
+
+
+def apply_pronunciations(text, pronunciations=None):
+    """合成前的读音替换；显示/字幕仍由 lines[].text 决定。"""
+    out = str(text or "")
+    for a, b in pronunciation_pairs(pronunciations):
+        out = out.replace(a, b)
+    return out
+
+
+def load_tts_backend_module(module_spec, backend=None):
+    """从 .py 文件加载用户 TTS 后端（仅本地项目文件，默认不启用）。
+
+    模块需导出 tts(text, out_mp3, *, voice, rate, pitch, volume, trim, trim_db, words)
+    或 register()（在其内调用 register_tts_backend）。
+    """
+    if not module_spec:
+        return ""
+    import importlib.util
+    path = os.path.abspath(os.path.expanduser(str(module_spec)))
+    if not os.path.isfile(path):
+        raise RuntimeError("TTS 后端模块不存在：%s" % path)
+    name = "vs_tts_backend_" + hashlib.sha1(path.encode("utf-8")).hexdigest()[:10]
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    target = str(backend or getattr(mod, "BACKEND_NAME", "") or "custom")
+    if hasattr(mod, "register") and callable(mod.register):
+        try:
+            mod.register()
+        except TypeError:
+            mod.register(sys.modules[__name__])
+    if target not in TTS_BACKENDS and callable(getattr(mod, "tts", None)):
+        register_tts_backend(target, getattr(mod, "tts"), note="module:%s" % path)
+    if target not in TTS_BACKENDS:
+        raise RuntimeError("TTS 后端模块 %s 未注册后端 %r（需导出 tts() 或 register()）" % (path, target))
+    return target
 
 
 def tts_words_key(text, voice, rate, pitch, volume="+0%", trim=True,
@@ -2069,7 +2130,8 @@ def words_summary(words, dur=None):
 
 def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         cache=True, retries=4, trim=True, trim_db=-42.0, volume="+0%",
-        persona=None, tone=None, words=False, backend="edge"):
+        persona=None, tone=None, words=False, backend="edge",
+        display_text=None, pronunciation="", backend_module=""):
     """逐句合成旁白（带输入校验的缓存 + 网络重试 + 可选尾静音裁剪）。
 
     缓存必须校验输入：只判断文件是否存在，改一句台词就会静默复用旧音频；
@@ -2084,8 +2146,21 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         os.makedirs(d, exist_ok=True)
     # 可替换后端：接口只规定"返回音频 + 词表 + 实测时长"，
     # 默认仍是 edge 的内联实现（逐字节不变）。
-    if str(backend or "edge") != "edge":
-        impl = (TTS_BACKENDS.get(str(backend)) or {}).get("fn")
+    backend = str(backend or "edge")
+    if backend_module:
+        load_tts_backend_module(backend_module, backend)
+    if backend != "edge":
+        bkey = tts_key_v2(text, voice, rate, pitch, volume=volume, trim=trim,
+                          trim_db=trim_db, backend=backend)
+        meta_path = out_mp3 + ".json"
+        if cache and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 2000:
+            try:
+                old = json.load(open(meta_path, encoding="utf-8"))
+                if old.get("key") == bkey and old.get("backend") == backend and old.get("path") and os.path.exists(old.get("path")):
+                    return old
+            except Exception:
+                pass
+        impl = (TTS_BACKENDS.get(backend) or {}).get("fn")
         if impl is None:
             raise RuntimeError("未知的 TTS 后端 %r（已注册：%s）"
                                % (backend, ", ".join(tts_backend_names())))
@@ -2095,9 +2170,18 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         if "dur" not in row or not row.get("path"):
             raise RuntimeError("TTS 后端 %r 的返回值缺 path/dur（协议见 filmkit.TTS_BACKENDS）"
                                % backend)
-        row.setdefault("text", text)
+        row.setdefault("path", out_mp3)
         row.setdefault("voice", voice)
-        row.setdefault("backend", str(backend))
+        row.setdefault("backend", backend)
+        row["text"] = display_text if display_text is not None else text
+        row["spoken_text"] = text
+        row["key"] = bkey
+        row["pronunciation"] = pronunciation
+        try:
+            with open(meta_path, "w", encoding="utf-8") as fh:
+                json.dump(row, fh, ensure_ascii=False)
+        except OSError:
+            pass
         return row
     meta_path = out_mp3 + ".json"
     vol = str(volume or "+0%")
@@ -2215,7 +2299,8 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         dur = len(pcm) / float(SR)
         shift = a / float(SR) if pcm_raw.size else 0.0
 
-    m = dict(path=used, mp3=out_mp3, text=text, voice=voice, rate=rate, pitch=pitch,
+    m = dict(path=used, mp3=out_mp3, text=display_text if display_text is not None else text,
+             spoken_text=text, voice=voice, rate=rate, pitch=pitch,
              volume=vol, key=key, spec_version=2, dur=dur, dur_raw=dur_raw,
              trimmed=bool(trim), trim_db=float(trim_db))
     if words:
@@ -2227,6 +2312,8 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         # 词事件收不到不是崩溃，而是"服务端行为变了"：留空表 + 事件计数，
         # 由 gates 判 skipped 并写进 QC 报告（不许静默当成"有词级"）。
         m["words_ok"] = bool(wlist)
+    if pronunciation:
+        m["pronunciation"] = pronunciation
     if persona:
         m["persona"] = str(persona)
     if tone:
@@ -2240,7 +2327,7 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
 
 def tts_batch(lines, workdir, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
               workers=4, trim=True, plan=None, trim_db=-42.0, words=True,
-              backend="edge"):
+              backend="edge", pronunciation=None, backend_module=""):
     """并发逐句合成（并发只影响墙钟，不影响产物：每句独立缓存）。
 
     plan=[{voice,rate,pitch,volume,persona,tone}, ...]（与 lines 等长）时
@@ -2258,15 +2345,21 @@ def tts_batch(lines, workdir, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0
     def one(i, ln):
         spec = specs[i] or {}
         mp3 = os.path.join(tts_dir, str(ln["id"]) + ".mp3")
-        m = tts(ln["text"], mp3,
+        orig_text = str(ln.get("text") or "")
+        spoken = apply_pronunciations(orig_text, pronunciation)
+        m = tts(spoken, mp3,
                 voice=spec.get("voice") or voice,
                 rate=spec.get("rate") or rate,
                 pitch=spec.get("pitch") or pitch,
                 volume=spec.get("volume") or "+0%",
                 trim=trim, trim_db=trim_db, words=words, backend=backend,
-                persona=spec.get("persona"), tone=spec.get("tone"))
+                persona=spec.get("persona"), tone=spec.get("tone"),
+                display_text=orig_text, pronunciation=json.dumps(pronunciation or {}, ensure_ascii=False),
+                backend_module=backend_module)
         row = dict(ln)
         row.update(m)
+        row["text"] = orig_text
+        row["spoken_text"] = spoken
         print("  tts %-10s %6.2fs  %s" % (ln["id"], m["dur"], ln["text"][:34]), flush=True)
         return i, row
 
@@ -3217,8 +3310,14 @@ def snap(path, seconds, out_png):
     d = os.path.dirname(os.path.abspath(out_png))
     if d:
         os.makedirs(d, exist_ok=True)
-    p = _run([FFMPEG, "-y", "-v", "error", "-ss", "%.3f" % float(seconds), "-i", str(path),
-              "-frames:v", "1", str(out_png)])
+    cmd = [FFMPEG, "-y", "-v", "error", "-ss", "%.3f" % float(seconds), "-i", str(path),
+           "-frames:v", "1"]
+    # Windows ffmpeg 9.x 在默认多线程写 PNG 时曾报 Permission denied（rc -13）；
+    # 单帧抽图一律限 1 线程，主编码流程不受影响。
+    if os.name == "nt":
+        cmd += ["-threads", "1"]
+    cmd.append(str(out_png))
+    p = _run(cmd)
     rc = getattr(p, "returncode", 0)
     if rc != 0:
         err = (getattr(p, "stderr", b"") or b"").decode("utf-8", "replace").strip().splitlines()
