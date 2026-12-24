@@ -627,3 +627,10 @@ python -c "import sfxkit; print(sfxkit.render('whoosh', dur=1.2).shape)"
   代码里**没有压缩器**（想加请自行在 `mix_film` 之后接），所以也不存在"压太狠"的问题；
   要让重击前后有能量差，靠的是配乐分段 energy 与 `suck()`，不是压缩。
 - 成片音轨必须 48 kHz（`mux` 已显式 `-ar 48000`，selfcheck 第 12 条守着）。
+
+## 读音词典与自定义 TTS 后端（schema 4.1+ 扩展）
+
+- `tts.pronunciations`（对象 `{显示词: 合成词}`，也支持 from/to 列表）：只改合成语音，不改字幕/屏幕显示文本。例如 `{"伟景行":"伟景航"}`；修改词典会使对应句子缓存失效。
+- `tts.backend_module`：本地 `.py` 模块路径（默认不加载，仅显式配置才启用）。模块可导出 `tts(text, out_mp3, *, voice, rate, pitch, volume, trim, trim_db, words)`，或实现 `register()` 调用 `filmkit.register_tts_backend()`；配合 `tts.backend` 选择名称。
+- `tts.voice` 覆盖 design/顶层声线（design.audio.voice < tts.voice < lines[].voice）；有冻结 design 时顶层 `voice` 单值会被 filmcheck 以 `removed_voice_string` 提前拦截。
+- 缓存键已含 backend 名与读音后的语音文本；普通 `render --stage tts` 不会把上一版不同词典/后端的音频误当缓存。

@@ -417,6 +417,9 @@ pip install -r skills/video-studio/requirements.txt   # 必需 + 强烈建议；
 参考机器（Windows 11 + Ryzen AI 9 HX 370）的实测基准在 [`references/machine-facts.md`](skills/video-studio/references/machine-facts.md)（正文瘦身后不再常驻），**换机请先重测**：
 `ffmpeg -version`、`python -c "import numpy,PIL,cv2"`、中文字体文件、`edge-tts --list-voices`。
 ffmpeg 路径可用环境变量 `FILMKIT_FFMPEG` 覆盖，字体候选在 `filmkit.FONT_CANDIDATES`。
+ffprobe 路径可用 `FILMKIT_FFPROBE` 显式指定（否则依次找 ffmpeg 同目录、PATH）；`make.py` 的 preflight/selfcheck 会一开始就检查两者。
+
+**B 站发布物料（本地，不上传）**：`python <SKILL_DIR>/scripts/make.py cover` 生成 1920×1080 与 1146×717 的 PNG/JPG；`make.py publish-kit` 生成标题/简介/章节时间码 Markdown。`make.py verify --delivery` 会生成评审包并列签核清单；`make.py diff old.json new.json` 查看两版剧本改动。
 
 ## 更新日志
 
