@@ -35,6 +35,16 @@ FFMPEG_BIN = os.path.join(
     "ffmpeg-master-latest-win64-gpl", "bin")
 
 
+def _setup_stdio():
+    """Windows 非 tty（CI 管道）默认 cp1252 会因 render 打印中文/全角标点而 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                           # noqa: BLE001
+            pass
+
+
 def _ffmpeg_env(extra=None, with_bin=False):
     """子进程环境：默认 PYTHONDONTWRITEBYTECODE，可选把临时 ffmpeg 目录前置 PATH。"""
     env = dict(os.environ)
@@ -191,7 +201,12 @@ class SubtitleMaxHoldTests(unittest.TestCase):
                       "lines": [{"id": "l01", "text": "这是一句足够长的旁白用于测试字幕窗口"}]}
             lines = [{"id": "l01", "text": "这是一句足够长的旁白用于测试字幕窗口",
                       "sub": "这是一句足够长的旁白", "dur": 5.0, "kind": "body"}]
-            tl = R.st_layout(script, work, lines)
+            try:
+                tl = R.st_layout(script, work, lines)
+            except RuntimeError as exc:
+                if "找不到中文字体" in str(exc):
+                    self.skipTest("本机无可用中文字体：qa_text_safe 测宽需要字体；由装了 fonts-noto-cjk 的 skill job 覆盖，不等于通过")
+                raise
             srt = open(os.path.join(work, "sub.srt"), encoding="utf-8").read()
             ass = open(os.path.join(work, "sub.ass"), encoding="utf-8").read()
             # voice_start=0.5；max_hold=2.0 -> t1=2.5；srt 另加 0.12 起始提前量
@@ -384,4 +399,5 @@ class HybridFfmpegTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    _setup_stdio()
     unittest.main(verbosity=2)

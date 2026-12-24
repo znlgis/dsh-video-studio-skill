@@ -21,6 +21,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 TOOL = os.path.join(HERE, "asset_license.py")
 
+def _setup_stdio():
+    """Windows 非 tty（CI 管道）默认 cp1252 会在打印中文 PASS 行时 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                           # noqa: BLE001
+            pass
+
 
 def _run(film, *extra):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
@@ -105,4 +114,5 @@ def main():
 
 
 if __name__ == "__main__":
+    _setup_stdio()
     sys.exit(main())

@@ -24,6 +24,15 @@ if SCRIPTS not in sys.path:
 
 import designkit as DK  # noqa: E402
 
+def _setup_stdio():
+    """Windows 非 tty（CI 管道）默认 cp1252 会在打印中文 PASS 行时 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                           # noqa: BLE001
+            pass
+
 
 def _mut_matrix():
     """返回 [(name, mutate, expect)]；expect=accept 两侧都必须通过，reject 两侧都必须拒绝。"""
@@ -87,4 +96,5 @@ def main():
 
 
 if __name__ == "__main__":
+    _setup_stdio()
     sys.exit(main())
