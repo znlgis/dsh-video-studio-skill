@@ -28,6 +28,11 @@
   13  footage.json 契约：schemas/footage.schema.json 用 jsonschema 真校验回归样例与模板，
       再 exec footagekit.load_footage 载入模板（缺 jsonschema / numpy / Pillow 时记 SKIP ——
       那次没执行，不等于通过；包内本地模块导入失败则 FAIL）
+  14 断言条数一致：selfcheck.CASES / ci_check 检查项数 / README / SKILL.md / marketplace 文案同口径
+  15 素材预算与 hybrid 形态路由：常量、F8/F9 注册、compose 叠加审计与 SKILL.md 指引
+  16 版式文字冲突门禁：G13/F9 注册、采集钩子与 qatext 公共 kicker 定位
+  17 包面清单完整：README 文件结构块覆盖 scripts/tools/schemas/references/插件模块全部文件
+  18 文档命令行开关一致：文档里出现的 --flag 能在对应脚本 argparse 里找到
 
 三档结论（与技能自己的门禁账本同口径）：PASS = 这次真的查了且通过；FAIL = 查了没过；
 SKIP = **这次没执行**（比如本地没装 node / npm），**不等于通过**。

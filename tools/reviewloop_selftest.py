@@ -1354,6 +1354,144 @@ class ReviewLoopTests(unittest.TestCase):
             fh.write(original)
         self.assertEqual(self.fx.status()["state"], "scored-fail")
 
+    def test_17_wrapped_review_payload_scores_normally(self):
+        """score 接受 {"review": {...}, "loop": {...}} 包装回执：已填写的必须能评分，不能误判空模板。"""
+        self.fx.prepare()
+        rev = _rj(os.path.join(self.fx.review, "REVIEW.json"))
+        dims = dict((d, {"score": 90, "evidence": GOOD_EVIDENCE}) for d in RS.DIMENSION_IDS)
+        body = {"dimensions": dims, "issues": []}
+        tmp = RS.evaluate(body)
+        body["claimed"] = {"weighted_score": tmp["weighted_score"],
+                           "blocking_issue_count": tmp["blocking_issue_count"],
+                           "passed": tmp["passed"], "delivery_allowed": tmp["delivery_allowed"]}
+        _wj(os.path.join(self.fx.review, "REVIEW.json"), {"loop": rev["loop"], "review": body})
+        res = self.fx.score()
+        self.assertTrue(res["passed"], res)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["weighted_score"], 90.0)
+        self.assertEqual(res.get("codes"), [])
+        self.assertEqual(res.get("round"), 1)
+        self.assertTrue(self.fx.status()["review"]["passed"])
+        # 包装形态的空模板仍不得被当评分归档/消耗轮次
+        fx2 = self._new_fixture()
+        fx2.prepare()
+        rev2 = _rj(os.path.join(fx2.review, "REVIEW.json"))
+        _wj(os.path.join(fx2.review, "REVIEW.json"), {"loop": rev2["loop"], "review": rev2})
+        r2 = fx2.score()
+        self.assertIn("RECEIPT_TEMPLATE_UNSCORED", r2.get("codes") or [])
+        self.assertFalse(os.path.exists(fx2.score_path()))
+        self.assertEqual(len(fx2.history()["rounds"]), 0)
+
+    def test_18_corrupt_loop_status_points_to_reset_loop_recovery(self):
+        """LOOP.json 损坏时 status.next 必须可执行（--reset-loop），不能指向必败的 prepare。"""
+        self.fx.prepare()
+        loop_path = os.path.join(self.fx.review, "LOOP.json")
+        with open(loop_path, "wb") as fh:
+            fh.write(b"{broken-not-json")
+        st = self.fx.status()
+        self.assertEqual(st["state"], "stale")
+        self.assertIn("LOOP_STATE_INVALID", st["codes"])
+        self.assertEqual(st["next"]["step"], "reset-loop")
+        self.assertIn("--reset-loop", st["next"]["command"])
+        # 不带 --reset-loop 的 prepare 仍失败关闭（不静默覆盖损坏状态，也不动原文件）
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc0 = RL.main(["prepare", "--work", self.fx.work, "--json"])
+        self.assertEqual(rc0, 2)
+        self.assertEqual(_read_bytes(loop_path), b"{broken-not-json")
+        # 带 --reset-loop：先按字节归档，再发放新模板
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = RL.main(["prepare", "--work", self.fx.work, "--json", "--reset-loop"])
+        self.assertEqual(rc, 0)
+        st2 = self.fx.status()
+        self.assertEqual(st2["state"], "template")
+        sup = os.path.join(self.fx.review, "history", "superseded")
+        arcs = [os.path.join(sup, n) for n in os.listdir(sup) if n.startswith("LOOP-")]
+        self.assertEqual(len(arcs), 1, arcs)
+        self.assertEqual(_read_bytes(arcs[0]), b"{broken-not-json", "归档必须是原件字节")
+        self.assertNotEqual(_read_bytes(loop_path), b"{broken-not-json")
+        # 归档后旧回执已进 superseded，本轮模板可被填写并评分通过
+        self.fx.submit()
+        res = self.fx.score()
+        self.assertTrue(res["passed"], res)
+        self.assertEqual(self.fx.status()["state"], "scored-pass")
+
+
+class SealManifestGuardTests(unittest.TestCase):
+    """seal --verify 的清单结构守卫：坏 MANIFEST 必须可读失败（rc 2），不能 traceback 或越界读。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vs-seal-manifest-")
+        import seal as SL
+        self.SL = SL
+        self.dest = os.path.join(self.tmp, "dest")
+        os.makedirs(self.dest)
+        with open(os.path.join(self.dest, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("hi")
+        self.manifest = {"schema": 2, "contentHashAlgo": "files+meta-v2", "runId": "",
+                         "createdAt": "x", "fileCount": 1, "bytesTotal": 2, "dest": self.dest,
+                         "files": [{"dst": "a.txt", "bytes": 2,
+                                   "sha256": SL._sha256_file(os.path.join(self.dest, "a.txt"))}]}
+        self._resign()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _resign(self):
+        SL = self.SL
+        self.manifest["contentHash"] = SL._content_hash(self.manifest["files"], SL._meta_payload(self.manifest))
+        _wj(os.path.join(self.dest, "MANIFEST.json"), self.manifest)
+
+    def _verify(self):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = self.SL.main(["--verify", "--dest", self.dest, "--work", os.path.join(self.tmp, "no-work")])
+        return rc, buf.getvalue()
+
+    def test_good_manifest_still_passes(self):
+        rc, out = self._verify()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("SEAL OK 1 files", out)
+
+    def test_bad_files_entries_are_structured_failures(self):
+        def nondict(mm): mm["files"].append("garbage")
+        def escape(mm): mm["files"][0]["dst"] = "../outside.txt"
+        def absolute(mm): mm["files"][0]["dst"] = os.path.join(self.dest, "a.txt")
+        def bad_sha(mm): mm["files"][0]["sha256"] = "zz"
+        def bad_bytes_type(mm): mm["files"][0]["bytes"] = "2"
+        def neg_bytes(mm): mm["files"][0]["bytes"] = -1
+        def manifest_self(mm): mm["files"][0]["dst"] = "MANIFEST.json"
+        def bad_algo(mm): mm.pop("contentHashAlgo")
+        def bad_schema(mm): mm["schema"] = "2"
+        cases = [nondict, escape, absolute, bad_sha, bad_bytes_type, neg_bytes,
+                 manifest_self, bad_algo, bad_schema]
+        for mutate in cases:
+            with self.subTest(mutate=mutate.__name__):
+                mm = json.loads(json.dumps(self.manifest))
+                mutate(mm)
+                if mutate is not nondict:
+                    # 即使把 contentHash 按当前（坏的）清单重算，坏条目也必须在结构校验处被拒；
+                    # 否则严格 int(bytes)/.get() 会 crash 或把被改过的清单当通过。
+                    # 非对象条目没法重算 contentHash（_content_hash 自己会 TypeError）——它
+                    # 保留原 contentHash，旧实现仍会在 cmd_verify 的 row.get 处 traceback。
+                    mm["contentHash"] = self.SL._content_hash(mm["files"], self.SL._meta_payload(mm))
+                _wj(os.path.join(self.dest, "MANIFEST.json"), mm)
+                rc, out = self._verify()
+                self.assertEqual(rc, 2, out)
+                self.assertNotIn("SEAL OK", out)
+                self.assertNotIn("Traceback", out)
+        # 恢复好后仍能正常复验（rc 2 不是把整个 dest 判死）
+        _wj(os.path.join(self.dest, "MANIFEST.json"), self.manifest)
+        rc, out = self._verify()
+        self.assertEqual(rc, 0, out)
+
+    def test_legacy_schema1_still_verifies_files_only(self):
+        mm = {"schema": 1, "files": self.manifest["files"]}
+        mm["contentHash"] = self.SL._content_hash(mm["files"])
+        _wj(os.path.join(self.dest, "MANIFEST.json"), mm)
+        rc, out = self._verify()
+        self.assertEqual(rc, 0, out)
+
 
 # ================================================================ schema
 class SchemaTests(unittest.TestCase):

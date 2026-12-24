@@ -18,7 +18,9 @@
 """
 from __future__ import annotations
 import argparse
+import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -27,6 +29,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+VERIFY_SCHEMA = 1
+
+
+class PublishError(ValueError):
+    """发布物料输入不合法（缺/坏 film、timeline、章节映射等）——结构化失败，不写伪物料。"""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = str(code)
+        self.message = str(message)
+
+    def as_dict(self):
+        return {"ok": False, "error": self.code, "message": self.message}
+
 
 def _load(path, default=None):
     try:
@@ -34,6 +50,170 @@ def _load(path, default=None):
             return json.load(fh)
     except (OSError, ValueError):
         return default
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for blk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(blk)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
+def _atomic_write_text(path, text):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = "%s.part-%d" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+LINES_NOTE = {
+    "draw": "画面由代码逐帧绘制（零素材线），旁白为本地/合成语音，配乐与音效为程序合成或授权素材；具体以片尾与工程素材清单为准。",
+    "footage": "画面来自素材剪辑线（footage.json 登记的授权素材与 EDL），旁白为本地/合成语音，配乐与音效为程序合成或授权素材；具体以片尾与工程素材清单为准。",
+    "hybrid": "画面来自混合线：素材剪辑打底 + 小面积代码图文叠层（footage.json/overlay.json），旁白为本地/合成语音，配乐与音效为程序合成或授权素材；具体以片尾与工程素材清单为准。",
+    "unknown": "画面来源以片尾与工程素材清单为准（未能确认产线：work/intake.json 缺 mode.resolved）；旁白/配乐为程序合成或授权素材。",
+}
+
+
+def _production_line(work):
+    """产线 -> draw / footage / hybrid / unknown。优先 work/intake.json 的 mode.resolved；
+    读不到就 unknown——绝不默认声称“画面由代码逐帧绘制”。"""
+    d = _load(os.path.join(str(work or "work"), "intake.json"), default=None)
+    if isinstance(d, dict):
+        m = d.get("mode") if isinstance(d.get("mode"), dict) else {}
+        resolved = str(m.get("resolved") or "").strip().lower()
+        if resolved in ("draw", "footage", "hybrid"):
+            return resolved
+    return "unknown"
+
+
+def _strict_film(film_path, title_override=""):
+    """读 film.json（或 --film 指定的同契约 JSON）并严格校验 -> (doc, path)。
+
+    缺/坏/无 title/lines 一律抛 PublishError：以前 _load(..., {}) 回落空 dict 会产出
+    标题“未命名视频”、简介“画面由代码逐帧绘制”的伪物料（素材线没有 film.json 时尤其误导）。
+    """
+    if not film_path:
+        raise PublishError("film_missing", "没有 film.json：发布物料必须基于真实剧本，不能生成“未命名视频”")
+    p = str(film_path)
+    if not os.path.isfile(p):
+        raise PublishError("film_missing", "找不到 film.json：%s（发布物料必须基于真实剧本；素材线请显式传 --film footage.json）" % p)
+    try:
+        with open(p, encoding="utf-8") as fh:
+            film = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise PublishError("film_invalid_json", "film.json 读不了或不是合法 JSON：%s" % str(exc)[:160]) from None
+    if not isinstance(film, dict):
+        raise PublishError("film_invalid", "film.json 顶层必须是对象")
+    if not str(film.get("title") or "").strip() and not str(title_override or "").strip():
+        raise PublishError("film_title_missing", "film.json 缺 title（封面会生成“未命名视频”伪物料）")
+    lines = film.get("lines")
+    if not isinstance(lines, list) or not lines or not any(isinstance(x, dict) for x in lines):
+        raise PublishError("film_lines_missing", "film.json 没有可用的 lines[]（发布要点/章节无从提炼）")
+    return film, p
+
+
+def _strict_timeline(work):
+    """读 work/timeline.json 并严格校验 -> timeline dict。缺/坏/total 非正数一律抛错。"""
+    p = os.path.join(str(work or "work"), "timeline.json")
+    if not os.path.isfile(p):
+        raise PublishError("timeline_missing", "找不到 %s：没有实测时长/场景起点，不能产出 00:00 的假章节" % p)
+    try:
+        with open(p, encoding="utf-8") as fh:
+            tl = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise PublishError("timeline_invalid_json", "timeline.json 读不了或不是合法 JSON：%s" % str(exc)[:160]) from None
+    if not isinstance(tl, dict):
+        raise PublishError("timeline_invalid", "timeline.json 顶层必须是对象")
+    try:
+        total = float(tl.get("total"))
+    except (TypeError, ValueError):
+        total = 0.0
+    if not math.isfinite(total) or total <= 0:
+        raise PublishError("timeline_total_invalid", "timeline.json 的 total=%r 不是正数：时长不可信" % (tl.get("total"),))
+    rows_key = "scenes" if isinstance(tl.get("scenes"), list) else "lines"
+    rows = tl.get(rows_key)
+    if rows is None or not isinstance(rows, list):
+        raise PublishError("timeline_invalid", "timeline.json 缺 scenes/lines 数组：章节起点无从核对")
+    return tl
+
+
+def _start_by_id(timeline):
+    """timeline 场景/句子 id -> start（写实线 scenes[] 与素材线 lines[] 两种形态）。"""
+    rows = timeline.get("scenes") if isinstance(timeline.get("scenes"), list) else timeline.get("lines")
+    out = {}
+    for sc in rows or []:
+        if not isinstance(sc, dict) or sc.get("id") is None:
+            continue
+        st = sc.get("start")
+        if isinstance(st, bool) or not isinstance(st, (int, float)) or not math.isfinite(float(st)) or float(st) < 0:
+            continue
+        out[str(sc.get("id"))] = float(st)
+    return out
+
+
+def _verification(film_path, work, film, timeline, line, chapters):
+    tl_path = os.path.join(str(work or "work"), "timeline.json")
+    return {"schema": VERIFY_SCHEMA, "filmSha256": _sha256_file(film_path),
+            "timelineSha256": _sha256_file(tl_path), "line": line,
+            "title": str(film.get("title") or ""),
+            "duration_seconds": round(float(timeline.get("total")), 2),
+            "chapter_count": len(chapters)}
+
+
+def verify_kit(film_path, work, out_dir):
+    """核对已有 bilibili-publish.json 是否对应当前 film/timeline -> dict(state, stale, reason)。
+
+    state: verified（与当前材料一致）/ stale（verification 与当前材料不一致或清单不合法）/
+    unverified（旧版/外部产物或非 JSON，无法核对）。文件缺失由调用方先查。"""
+    p = os.path.join(str(out_dir), "bilibili-publish.json")
+    try:
+        with open(p, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return {"state": "unverified", "stale": [], "reason": "bilibili-publish.json 不是可解析 JSON：%s" % str(exc)[:120]}
+    if not isinstance(doc, dict) or doc.get("ok") is not True or doc.get("kind") != "kit":
+        return {"state": "stale", "stale": ["bilibili-publish.json(ok/kind 不合法)"],
+                "reason": "发布文案清单自报非 ok 或结构不对"}
+    v = doc.get("verification")
+    if not isinstance(v, dict):
+        return {"state": "unverified", "stale": [],
+                "reason": "旧版/外部发布物料没有 verification 块（无法核对与当前 film/timeline 一致）"}
+    if not film_path or not os.path.isfile(str(film_path)):
+        return {"state": "stale", "stale": ["film.json(缺失，无法核对发布物料)"],
+                "reason": "找不到当前 film.json，发布文案不可验证（%s）" % film_path}
+    tl_path = os.path.join(str(work or "work"), "timeline.json")
+    stale = []
+    if v.get("filmSha256") != _sha256_file(film_path):
+        stale.append("bilibili-publish.json(film 已变化)")
+    if not os.path.isfile(tl_path) or v.get("timelineSha256") != _sha256_file(tl_path):
+        stale.append("bilibili-publish.json(timeline 已变化/缺失)")
+    try:
+        cur_total = round(float((_load(tl_path, {}) or {}).get("total")), 2)
+    except (TypeError, ValueError):
+        cur_total = None
+    if cur_total != v.get("duration_seconds"):
+        stale.append("bilibili-publish.json(duration 与 timeline 不一致)")
+    if stale:
+        return {"state": "stale", "stale": stale,
+                "reason": "发布物料生成后 film/timeline 已变化，需重跑 make publish-kit + cover：%s" % "；".join(stale)}
+    return {"state": "verified", "stale": [], "reason": ""}
 
 
 def _hex(c, default):
@@ -287,9 +467,13 @@ def render_cover(film, design, timeline, size, title_override="", out_path="", f
 
 
 def make_cover(film_path, work, out_dir, title_override="", cover_font=None):
-    film = _load(film_path, {}) or {}
+    film, _fp = _strict_film(film_path, title_override)
     design = _load(os.path.join(work, "design.json"), {}) or {}
+    if not isinstance(design, dict):
+        design = {}
     timeline = _load(os.path.join(work, "timeline.json"), {}) or {}
+    if not isinstance(timeline, dict):
+        timeline = {}
     fonts = _cover_font_paths(work, design, cover_font)
     outputs = []
     for name, size in (("cover-bilibili-1920x1080", (1920, 1080)), ("cover-bilibili-1146x717", (1146, 717))):
@@ -300,7 +484,7 @@ def make_cover(film_path, work, out_dir, title_override="", cover_font=None):
         Image.open(png).convert("RGB").save(jpg, quality=92)
         outputs += [png, jpg]
     return {"ok": True, "kind": "cover", "files": outputs, "sizes": [[1920, 1080], [1146, 717]],
-            "fonts": fonts}
+            "fonts": fonts, "line": _production_line(work)}
 
 
 def _fmt_time(t):
@@ -326,21 +510,19 @@ def _highlights(lines):
 
 
 def make_kit(film_path, work, out_dir):
-    film = _load(film_path, {}) or {}
-    timeline = _load(os.path.join(work, "timeline.json"), {}) or {}
-    title = str(film.get("title") or "未命名视频")
+    """生成 B 站发布文案 kit；缺/坏 film 或 timeline 抛 PublishError，不写 ok:true 的伪物料。"""
+    film, film_path = _strict_film(film_path)
+    timeline = _strict_timeline(work)
+    title = str(film.get("title") or "").strip()
+    if not title:
+        raise PublishError("film_title_missing", "film.json 的 title 为空：不能生成无标题发布物料")
     lines = film.get("lines") or []
-    # 章节时间码：按 line 所属 chapter，取该章第一句 start
+    total = float(timeline.get("total"))
+    line_kind = _production_line(work)
+    # 章节时间码：按 line 所属 chapter，取该章第一句（必须真实存在于 timeline 的 start 映射）
     chapters = []
-    scenes = timeline.get("scenes") if isinstance(timeline, dict) else None
-    start_by_id = {}
-    if isinstance(scenes, list):
-        for sc in scenes:
-            if isinstance(sc, dict) and sc.get("id") is not None:
-                try:
-                    start_by_id[str(sc.get("id"))] = float(sc.get("start") or 0.0)
-                except (TypeError, ValueError):
-                    pass
+    start_by_id = _start_by_id(timeline)
+    missing_ch = []
     seen = set()
     for ln in lines:
         if not isinstance(ln, dict):
@@ -348,14 +530,15 @@ def make_kit(film_path, work, out_dir):
         ch = str(ln.get("chapter") or "").strip()
         if ch and ch not in seen:
             seen.add(ch)
-            chapters.append((ch, start_by_id.get(str(ln.get("id")), 0.0)))
-    total = 0.0
-    try:
-        total = float(timeline.get("total") or 0.0)
-    except (TypeError, ValueError):
-        total = 0.0
-    if total <= 0 and start_by_id:
-        total = max(start_by_id.values())
+            lid = str(ln.get("id") or "").strip()
+            if lid and lid in start_by_id:
+                chapters.append((ch, start_by_id[lid]))
+            else:
+                missing_ch.append("%s(line id=%r)" % (ch, lid))
+    if missing_ch:
+        raise PublishError("chapter_start_missing",
+                           "timeline.json 里找不到这些章节首句的起点：%s；不能把章节时间码伪装成 00:00（重跑 layout/edl 或核对 line id）"
+                           % "、".join(missing_ch[:5]))
     # 简介：优先 film.publish.description / highlights（作者显式给的），否则自动从 lines 提炼要点。
     pub = film.get("publish") if isinstance(film.get("publish"), dict) else {}
     explicit_desc = str(pub.get("description") or "").strip()
@@ -371,7 +554,7 @@ def make_kit(film_path, work, out_dir):
         for ch, t in chapters:
             desc.append("%s %s" % (_fmt_time(t), ch))
         desc.append("")
-    desc += ["【制作说明】", "画面由代码逐帧绘制，旁白为本地/合成语音，配乐与音效为程序合成或授权素材；具体以片尾与工程素材清单为准。", ""]
+    desc += ["【制作说明】", LINES_NOTE[line_kind], ""]
     if explicit_desc:
         desc = [title, "", explicit_desc, ""] + desc[2:]
     out = {
@@ -381,14 +564,14 @@ def make_kit(film_path, work, out_dir):
         "highlights": hl,
         "description": "\n".join(desc).strip() + "\n",
         "platform": "bilibili", "note": "仅生成本地发布文案与封面，不自动上传、不调用平台 API。",
+        "line": line_kind,
+        "verification": _verification(film_path, work, film, timeline, line_kind, chapters),
     }
     os.makedirs(out_dir, exist_ok=True)
     kit_path = os.path.join(out_dir, "bilibili-publish.json")
     md_path = os.path.join(out_dir, "bilibili-publish.md")
-    with open(kit_path, "w", encoding="utf-8") as fh:
-        json.dump(out, fh, ensure_ascii=False, indent=2)
-    with open(md_path, "w", encoding="utf-8") as fh:
-        fh.write("# B 站发布文案\n\n## 标题\n\n%s\n\n## 简介\n\n%s\n" % (title, out["description"]))
+    _atomic_write_text(kit_path, json.dumps(out, ensure_ascii=False, indent=2))
+    _atomic_write_text(md_path, "# B 站发布文案\n\n## 标题\n\n%s\n\n## 简介\n\n%s\n" % (title, out["description"]))
     out["files"] = [kit_path, md_path]
     return out
 
@@ -405,10 +588,17 @@ def main(argv=None):
     a = ap.parse_args(argv)
     out = a.out or os.path.join("out", "publish")
     res = []
-    if a.action in ("cover", "all"):
-        res.append(make_cover(a.film, a.work, out, a.title, a.cover_font or None))
-    if a.action in ("kit", "all"):
-        res.append(make_kit(a.film, a.work, out))
+    try:
+        if a.action in ("cover", "all"):
+            res.append(make_cover(a.film, a.work, out, a.title, a.cover_font or None))
+        if a.action in ("kit", "all"):
+            res.append(make_kit(a.film, a.work, out))
+    except PublishError as exc:
+        if a.json:
+            print(json.dumps(exc.as_dict(), ensure_ascii=False))
+        else:
+            print("[publish] 失败（%s）：%s" % (exc.code, exc.message))
+        return 1
     if a.json:
         print(json.dumps(res if len(res) > 1 else res[0], ensure_ascii=False))
     else:

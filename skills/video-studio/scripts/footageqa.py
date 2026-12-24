@@ -260,6 +260,9 @@ def _declared_band(src, key):
     return None
 
 
+_CLEAN_INVALID = object()      # clean 声明类型非法（不是 bool）的哨兵：调用方必须判 fail
+
+
 def _clean_claim(src, key):
     """取 sources[].clean 的布尔声明：True/False，或 None（没声明）。
 
@@ -269,14 +272,22 @@ def _clean_claim(src, key):
     clean 让"我核实过它干净"成为一种可被审计的声明，而不是沉默。
 
     声明与区间同时出现 = 契约自相矛盾（既说干净又给出残留区间），交给调用方判 fail。
+
+    只认真正的布尔值：字符串 "false" / 数字 / 列表在 Python 里都是真值，却显然不是
+    "已核实干净"的声明——按 bool(v) 强转会把它们静默当成 clean=true 判 pass。
+    非法类型返回 _CLEAN_INVALID，调用方记坏声明 fail（schema 的 clean 也要求 object + bool）。
     """
     clean = (src or {}).get("clean")
-    if not isinstance(clean, dict):
+    if clean is None:
         return None
+    if not isinstance(clean, dict):
+        return _CLEAN_INVALID
     v = clean.get(key)
     if v is None:
         return None
-    return bool(v)
+    if isinstance(v, bool):
+        return v
+    return _CLEAN_INVALID
 
 
 def _clean_why(src):
@@ -385,6 +396,9 @@ def f2_subtitle_bleed(foot, work, out, tl, edl, ctx):
         last_box = box
         band = _declared_band(s, "burned_subs")
         claim = _clean_claim(s, "burned_subs")
+        if claim is _CLEAN_INVALID:
+            bad_decl.append(sid)        # clean.burned_subs 不是布尔：坏的声明不能当没声明
+            continue
         if claim is not None and band:
             # 既说"干净"又给出残留区间：契约自相矛盾，不能挑一个信
             contradict.append(sid)
@@ -513,6 +527,9 @@ def f3_watermark(foot, work, out, tl, edl, ctx):
         last_box = box
         band = _declared_band(s, "watermark")
         claim = _clean_claim(s, "watermark")
+        if claim is _CLEAN_INVALID:
+            bad_decl.append(sid)        # clean.watermark 不是布尔：坏的声明不能当没声明
+            continue
         if claim is not None and band:
             contradict.append(sid)      # 既说干净又给出水印框：契约自相矛盾
             continue
@@ -555,8 +572,8 @@ def f3_watermark(foot, work, out, tl, edl, ctx):
     # 之后会被 skipped 掩盖，坏声明悄悄放行。
     if bad_decl:
         return dict(gate="F3", status="fail",
-                    detail="这些源的 watermark 声明无法用于几何判定：%s"
-                           "（需要 {x,y,w,h} 且 w,h>0，或 [x,y]）"
+                    detail="这些源的 watermark/clean 声明无法用于几何判定：%s"
+                           "（watermark 需 {x,y,w,h} 且 w,h>0；clean.watermark 需 true/false + why）"
                            % "、".join(bad_decl[:4]),
                     values={"bad_declaration": bad_decl, "visible_box": last_box})
     if contradict:

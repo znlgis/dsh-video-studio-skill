@@ -27,7 +27,7 @@ const native = applyNative(ctx, normalized?.native); // 也可先传 undefined
 |---|---|---|
 | `enabled` | `true` | `false` 时完全不注册，返回 `status: "disabled"` |
 | `projectRoot` | 未设 | 固定默认项目目录（绝对路径最佳）；未设时用会话 workingDirectory，再退回 `process.cwd()` |
-| `python` | 环境变量 `DSH_VIDEO_PYTHON`，否则 `python` | 启动技能脚本的 Python 命令（单个可执行名/路径，不经 shell） |
+| `python` | 环境变量 `DSH_VIDEO_PYTHON`，否则 `python` | 启动技能脚本的 Python 命令：只接受单个可执行名/路径，不经 shell；多词命令（如 `py -3`）会告警并回退默认解释器，带空格的真实完整路径仍可用 |
 | `timeoutMs` | `20000` | 只读查询（`make.py next` / `evidencepack` / `reviewloop`）子进程超时，夹在 1000–120000 |
 | `previewTimeoutMs` | `180000` | 试渲子进程超时，夹在 5000–900000 |
 | `previewMaxFrames` | `4` | 试渲单次静帧上限，夹在 1–8 |

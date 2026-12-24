@@ -1,0 +1,41 @@
+{
+ "group": "delta",
+ "mutants": [
+  {
+   "id": "m-sc142-tts-voice-precedence",
+   "group": "delta",
+   "targets": [
+    "sc:142"
+   ],
+   "file": "skills/video-studio/scripts/voicekit.py",
+   "find": "    if t_vid or t_map:",
+   "replace": "    if t_vid and t_map:",
+   "why": "只有 tts.voice 同时给 id 与 map 才走现代覆盖：仅给标量 id 时 design 的 kind 映射重新抢占声线，写进 tts.voice 却不生效（#142 优先级断言必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc143-pronunciation-ignored",
+   "group": "delta",
+   "targets": [
+    "sc:143"
+   ],
+   "file": "skills/video-studio/scripts/filmkit.py",
+   "find": "        spoken = apply_pronunciations(orig_text, pronunciation)",
+   "replace": "        spoken = apply_pronunciations(orig_text, None)",
+   "why": "tts.pronunciations 读音词典不再作用到实际朗读文本，多音字读音契约失效（#143 必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc144-cover-wrap-disabled",
+   "group": "delta",
+   "targets": [
+    "sc:144"
+   ],
+   "file": "skills/video-studio/scripts/publishkit.py",
+   "find": "            if not cur or _text_width(draw, trial.strip(), font) <= max_w:",
+   "replace": "            if not cur or _text_width(draw, trial.strip(), font) <= max_w * 100:",
+   "why": "封面标题折行宽度上限失效，整条标题挤进一行；发布封面的词边界折行门禁变空（#144 必须红）",
+   "equivalent": false
+  }
+ ]
+}

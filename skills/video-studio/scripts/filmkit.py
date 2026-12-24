@@ -2144,6 +2144,30 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
     d = os.path.dirname(os.path.abspath(out_mp3))
     if d:
         os.makedirs(d, exist_ok=True)
+
+    def _spoken_match(meta, spoken):
+        """缓存里的「读出来的文字」是否等于这次要读的文字（不是显示文字）。
+
+        以前命中判据拿 m["text"] 与传入的 text 比：带读音词典时 m["text"] 存的是
+        display_text（原文）、传入的 text 是替换后的读音文本 -> 永远不等 -> 每次
+        --stage tts 都重新联网合成（即使 key 相同）。现在优先比 spoken_text；
+        旧缓存没有该字段时回退 m["text"]（退化成旧行为，不误命中）。
+        """
+        if not isinstance(meta, dict):
+            return False
+        was = meta.get("spoken_text")
+        if was is None:
+            was = meta.get("text")
+        return str(was) == str(spoken)
+
+    def _cache_hit(meta, spoken):
+        """命中缓存时返回的副本：显示文本随本次调用刷新（语音没变）。"""
+        hit = dict(meta)
+        hit["text"] = display_text if display_text is not None else spoken
+        if pronunciation:
+            hit["pronunciation"] = pronunciation
+        return hit
+
     # 可替换后端：接口只规定"返回音频 + 词表 + 实测时长"，
     # 默认仍是 edge 的内联实现（逐字节不变）。
     backend = str(backend or "edge")
@@ -2153,11 +2177,16 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         bkey = tts_key_v2(text, voice, rate, pitch, volume=volume, trim=trim,
                           trim_db=trim_db, backend=backend)
         meta_path = out_mp3 + ".json"
-        if cache and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 2000:
+        # 自定义后端不保证写 out_mp3 本身（协议只承诺返回 path）：命中判据看 meta
+        # 里记录的 path 是否存在，不再额外要求 out_mp3 存在且 >2000 字节（那会让
+        # 写 .wav 的自定义后端每次都被判成未缓存、重复调用）。
+        if cache:
             try:
                 old = json.load(open(meta_path, encoding="utf-8"))
-                if old.get("key") == bkey and old.get("backend") == backend and old.get("path") and os.path.exists(old.get("path")):
-                    return old
+                if (old.get("key") == bkey and old.get("backend") == backend
+                        and old.get("path") and os.path.exists(old.get("path"))
+                        and _spoken_match(old, text)):
+                    return _cache_hit(old, text)
             except Exception:
                 pass
         impl = (TTS_BACKENDS.get(backend) or {}).get("fn")
@@ -2201,26 +2230,28 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
     if cache and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 2000:
         try:
             m = json.load(open(meta_path, encoding="utf-8"))
-            # v2 命中：key 已经含 volume/trim，不需要再分叉判断 trimmed
-            if m.get("key") == key and m.get("text") == text:
+            # v2 命中：key 已经含 volume/trim，不需要再分叉判断 trimmed。
+            # 文字判据用 spoken_text（读音替换后的实际朗读文本），不能用 display_text：
+            # 否则带 tts.pronunciations 的句子每次都不会命中缓存、反复联网重读。
+            if m.get("key") == key and _spoken_match(m, text):
                 if m.get("trimmed") and m.get("path") and os.path.exists(m["path"]):
                     if _words_ok(m):
-                        return m
+                        return _cache_hit(m, text)
                     audio_cached = m          # 有音频、缺词级：断网时降级复用它
                 if not m.get("trimmed") and not trim:
                     if _words_ok(m):
-                        return m
+                        return _cache_hit(m, text)
                     audio_cached = m
             # v1 老缓存（v1 键合成的）只有在参数完全等于 v1 语义时才复用，
             # 避免"改了一个 volume 却拿到老音频"这种静默错配。
             # trim 也必须一致：v1 的 key 里没有 trim，旧记录若 trimmed=True，用户把
             # trim_silence 改成 false 后仍会命中并返回**裁剪版**音频（与 v2 键要防的是
             # 同一类"关了裁剪其实没关"，只是漏在 v1 兼容分支上）。
-            elif (str(m.get("key") or "") == legacy_key and m.get("text") == text
+            elif (str(m.get("key") or "") == legacy_key and _spoken_match(m, text)
                   and vol in ("+0%", "") and m.get("voice") == voice
                   and bool(m.get("trimmed")) == bool(trim)):
                 if m.get("trimmed") and m.get("path") and os.path.exists(m["path"]):
-                    return m
+                    return _cache_hit(m, text)
         except Exception:
             pass
 
@@ -3931,6 +3962,97 @@ def _selftest():
                 pass
     finally:
         globals().update(_saved)
+
+    # --- TTS 缓存：读音词典/显示文本不同不得让缓存永不命中（#2） ---
+    # 用假 edge_tts + 假 decode_pcm 验证真实 tts() 命中分支，不联网、不依赖 ffmpeg。
+    _tts_td = tempfile.mkdtemp(prefix="filmkit-tts-selftest-")
+    _saved_tts = {k: globals().get(k) for k in ("decode_pcm", "audio_dur")}
+    _saved_edge = sys.modules.get("edge_tts")
+    try:
+        import types as _types
+        _calls = {"save": 0}
+
+        class _Communicate(object):
+            def __init__(self, text, voice, **kw):
+                self.text = text
+
+            async def save(self, path):
+                _calls["save"] += 1
+                with open(path, "wb") as fh:
+                    fh.write(b"0" * 6000)
+
+        _fake_edge = _types.ModuleType("edge_tts")
+        _fake_edge.Communicate = _Communicate
+        sys.modules["edge_tts"] = _fake_edge
+        globals()["decode_pcm"] = lambda *a, **k: np.full(48000, 0.1, dtype=np.float32)
+        globals()["audio_dur"] = lambda *a, **k: 1.0
+        _mp3 = os.path.join(_tts_td, "l01.mp3")
+        _mp = os.path.join(_tts_td, "l01_b.mp3")
+        _kw = dict(voice="zh-CN-YunxiNeural", rate="+0%", pitch="+0Hz",
+                   trim=True, words=False)
+        _m1 = tts("伟景航来了", _mp3, display_text="伟景行来了",
+                  pronunciation='{"伟景行": "伟景航"}', **_kw)
+        _m2 = tts("伟景航来了", _mp3, display_text="伟景行来了",
+                  pronunciation='{"伟景行": "伟景航"}', **_kw)
+        ck("TTS 读音词典/显示文本相同两次只合成一次（edge 缓存命中）",
+           _calls["save"] == 1 and _m2.get("spoken_text") == "伟景航来了",
+           "save=%d key_eq=%s" % (_calls["save"], _m1.get("key") == _m2.get("key")))
+        # 仅显示文本改字、读音文本不变：音频可复用，但返回的 text 要更新为新显示文本。
+        _m3 = tts("伟景航来了", _mp3, display_text="伟景行来了！",
+                  pronunciation='{"伟景行": "伟景航"}', **_kw)
+        ck("TTS 只改显示文本仍命中且刷新 text",
+           _calls["save"] == 1 and _m3.get("text") == "伟景行来了！",
+           "save=%d text=%r" % (_calls["save"], _m3.get("text")))
+        # v1 旧缓存（无 spoken_text，text=读音文本）：参数等价时仍应命中。
+        _v1_audio = os.path.join(_tts_td, "v1.mp3")
+        with open(_v1_audio, "wb") as fh:
+            fh.write(b"0" * 6000)
+        _v1_wav = os.path.join(_tts_td, "v1.trim.wav")
+        wav_write(_v1_wav, np.full(48000, 0.1, dtype=np.float32))
+        _v1_meta = dict(path=_v1_wav, text="伟景航来了", voice="zh-CN-YunxiNeural",
+                        spec_version=1, key=tts_key("伟景航来了", "zh-CN-YunxiNeural", "+0%", "+0Hz"),
+                        trimmed=True, dur=1.0)
+        with open(_v1_audio + ".json", "w", encoding="utf-8") as fh:
+            json.dump(_v1_meta, fh, ensure_ascii=False)
+        _m4 = tts("伟景航来了", _v1_audio, display_text="伟景行来了", **_kw)
+        ck("TTS v1 旧缓存（无 spoken_text）仍可命中",
+           _calls["save"] == 1 and _m4.get("spec_version") == 1,
+           "save=%d spec=%r" % (_calls["save"], _m4.get("spec_version")))
+        # 自定义后端：读音/显示文本不同也应命中，不能每次重新调后端。
+        _be = {"n": 0}
+
+        def _be_tts(text, out_mp3, **kw):
+            _be["n"] += 1
+            w = out_mp3 + ".wav"
+            wav_write(w, np.full(48000, 0.1, dtype=np.float32))
+            return {"path": w, "dur": 1.0, "words": [], "trimmed": False}
+
+        register_tts_backend("_selftest_be", _be_tts)
+        _bmp3 = os.path.join(_tts_td, "be.mp3")
+        _bkw = dict(voice="v", rate="+0%", pitch="+0Hz", trim=True, words=False,
+                    backend="_selftest_be")
+        _b1 = tts("伟景航来了", _bmp3, display_text="伟景行来了",
+                  pronunciation='{"伟景行": "伟景航"}', **_bkw)
+        _b2 = tts("伟景航来了", _bmp3, display_text="伟景行来了",
+                  pronunciation='{"伟景行": "伟景航"}', **_bkw)
+        ck("TTS 自定义后端读音词典下缓存命中且刷新 text",
+           _be["n"] == 1 and _b2.get("text") == "伟景行来了" and _b2.get("backend") == "_selftest_be",
+           "calls=%d text=%r" % (_be["n"], _b2.get("text")))
+    except Exception as exc:                               # noqa: BLE001
+        ck("TTS 缓存回归用例执行", False, "%s: %s" % (type(exc).__name__, exc))
+    finally:
+        TTS_BACKENDS.pop("_selftest_be", None)
+        for k, v in _saved_tts.items():
+            if v is not None:
+                globals()[k] = v
+        if _saved_edge is None:
+            sys.modules.pop("edge_tts", None)
+        else:
+            sys.modules["edge_tts"] = _saved_edge
+        try:
+            shutil.rmtree(_tts_td)
+        except OSError:
+            pass
 
     ok = 0
     for name, cond, detail in checks:

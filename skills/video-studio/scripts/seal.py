@@ -36,6 +36,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -388,6 +389,63 @@ def _read_json(path):
         return None
 
 
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _manifest_file_path(dest, dst_rel):
+    """校验清单 dst 是快照内的相对路径 -> 绝对路径；不合法/越界/穿过符号链接返回 None。"""
+    if not isinstance(dst_rel, str) or not dst_rel.strip():
+        return None
+    norm = dst_rel.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+        return None
+    parts = norm.split("/")
+    if any(p in ("", ".", "..") for p in parts) or norm == MANIFEST:
+        return None
+    full = os.path.join(dest, *parts)
+    try:
+        root_real = os.path.normcase(os.path.realpath(dest))
+        full_real = os.path.normcase(os.path.realpath(full))
+        if full_real == root_real:
+            return None
+        if os.path.commonpath([root_real, full_real]) != root_real:
+            return None
+    except (OSError, ValueError):
+        return None
+    return full
+
+
+def _manifest_files_error(dest, files):
+    """清单 files 每项的结构校验 -> 错误串（"" 表示通过）。
+
+    坏 MANIFEST 应给可读失败而不是 traceback，也不能靠畸形条目让 --verify 跳过检查。
+    """
+    if not isinstance(files, list):
+        return "files 不是数组"
+    seen = set()
+    for i, row in enumerate(files):
+        where = "files[%d]" % i
+        if not isinstance(row, dict):
+            return "%s 不是对象（%r）" % (where, str(row)[:40])
+        dst_rel = row.get("dst")
+        if not isinstance(dst_rel, str) or not dst_rel.strip():
+            return "%s 缺 dst（必须是非空相对路径字符串）" % where
+        norm = dst_rel.replace("\\", "/")
+        if _manifest_file_path(dest, dst_rel) is None:
+            return ("%s 的 dst=%r 不是快照内的安全相对路径（禁止绝对路径、..、./空段、MANIFEST 自身或越界链接）"
+                    % (where, dst_rel))
+        if norm in seen:
+            return "%s 的 dst=%r 重复登记" % (where, dst_rel)
+        seen.add(norm)
+        sha = row.get("sha256")
+        if not isinstance(sha, str) or not _SHA256_RE.match(sha):
+            return "%s 的 sha256=%r 不是 64 位十六进制字符串" % (where, sha)
+        nbytes = row.get("bytes")
+        if isinstance(nbytes, bool) or not isinstance(nbytes, int) or nbytes < 0:
+            return "%s 的 bytes=%r 不是非负整数" % (where, nbytes)
+    return ""
+
+
 def _stale_reason(manifest, work, out_dir):
     """快照与当前交付是否对得上：对不上返回原因串，对得上返回 ""。
 
@@ -430,10 +488,23 @@ def cmd_verify(a):
     if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
         print("[verify] %s 不是合法清单（JSON 坏了或结构不对）" % path)
         return 2
+    schema_raw = manifest.get("schema")
+    if isinstance(schema_raw, bool) or not isinstance(schema_raw, int) or schema_raw not in (1, SCHEMA):
+        print("[verify] %s 的 schema=%r 不认识（只认 1 或 %d）：清单结构被改过或版本过新，不判通过"
+              % (path, schema_raw, SCHEMA))
+        return 2
+    files_err = _manifest_files_error(dest, manifest["files"])
+    if files_err:
+        print("[verify] %s 的清单结构不合法：%s；不判通过（损坏/篡改的 MANIFEST 不会被当成通过）"
+              % (path, files_err))
+        return 2
     diffs = []
     for row in manifest["files"]:
         dst_rel = str(row.get("dst") or "")
-        full = os.path.join(dest, dst_rel.replace("/", os.sep))
+        full = _manifest_file_path(dest, dst_rel)
+        if full is None:
+            diffs.append("%s：dst 不安全或越界" % dst_rel)
+            continue
         if not os.path.isfile(full):
             diffs.append("%s：文件不见了" % dst_rel)
             continue

@@ -22,7 +22,7 @@
  * 依赖说明：仅 Node 内置模块；Node >= 20。
  */
 import { spawn } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, existsSync, statSync } from "node:fs";
 import { access, lstat, mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -195,8 +195,26 @@ export function resolveNativeOptions(raw) {
     else warnings.push("native.projectRoot 必须是非空字符串（省略时用会话工作目录）");
   }
   if (raw.python !== undefined) {
-    if (typeof raw.python === "string" && raw.python.trim() !== "") options.python = raw.python.trim();
-    else warnings.push("native.python 必须是非空字符串，用默认 " + JSON.stringify(options.python));
+    if (typeof raw.python === "string" && raw.python.trim() !== "") {
+      const candidate = raw.python.trim();
+      // 单路径允许含空格（如 C:\Program Files\Python\python.exe，必须是真实存在的文件）；
+      // 其余含空白的值（"py -3"、"python -u"）是多词命令——spawn 用 shell:false 会把它当
+      // 一个可执行文件名查 ENOENT。这种配置以前 apply 成功却让所有工具报 python_unavailable，
+      // 现在明确告警并回退默认解释器，绝不静默接受。
+      let spacePathOk = false;
+      if (/\s/.test(candidate) && /[\\/]/.test(candidate)) {
+        try { spacePathOk = existsSync(candidate) && statSync(candidate).isFile(); } catch { spacePathOk = false; }
+      }
+      if (/\s/.test(candidate) && !spacePathOk) {
+        warnings.push("native.python 只接受单个可执行文件名/路径，不接受命令参数（收到 " + JSON.stringify(candidate)
+          + "，如 \"py -3\"）；已回退默认 " + JSON.stringify(options.python)
+          + "。请改为 python.exe 的完整路径，或用 DSH_VIDEO_PYTHON 指向解释器（子进程不经 shell）。");
+      } else {
+        options.python = candidate;
+      }
+    } else {
+      warnings.push("native.python 必须是非空字符串，用默认 " + JSON.stringify(options.python));
+    }
   }
   options.timeoutMs = readInteger(raw, "timeoutMs", defaults.timeoutMs, MIN_READ_TIMEOUT_MS, MAX_READ_TIMEOUT_MS, warnings);
   options.previewTimeoutMs = readInteger(raw, "previewTimeoutMs", defaults.previewTimeoutMs,

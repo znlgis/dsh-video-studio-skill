@@ -1,0 +1,25 @@
+{
+ "group": "gamma",
+ "mutants": [
+  {
+   "id": "m-g17-fail-branch-downgraded",
+   "group": "gamma",
+   "targets": [
+    "ledger:G17"
+   ],
+   "file": "skills/video-studio/scripts/render.py",
+   "find": "        lg.fail(\"G17\", title, detail)",
+   "replace": "        lg.ok(\"G17\", title, \"（变异：fail 分支被写成通过）\" + detail)",
+   "why": "G17 的 fail 分支被写成 ok：平台尺寸/时长/未知平台失败仍记 pass，平台交付规格门禁失效；tools/platform_gate_selftest.py 的 fail 断言必须红。",
+   "equivalent": false,
+   "probe": {
+    "kind": "script",
+    "argv": [
+     "@python",
+     "tools/platform_gate_selftest.py"
+    ],
+    "fail_must": "FAIL 平台门禁 G17 自测："
+   }
+  }
+ ]
+}

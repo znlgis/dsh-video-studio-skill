@@ -265,14 +265,21 @@ def _intake_state(work):
         need = [q.get("id") for q in qs if q.get("required") and q.get("id") not in answers]
     if not need and str(d.get("status") or "") == "draft":
         need = ["（见 intake.py --show）"]
-    brief = ""
-    try:
-        with open(os.path.join(work, "intake.brief.txt"), encoding="utf-8") as fh:
-            brief = fh.read().strip()
-    except OSError:
-        brief = ""
     if need:
         return "partial", "还差 %d 题：%s" % (len(need), "、".join(str(x) for x in need[:6]))
+    # brief 的唯一真源是 intake.json 的 status/brief：intake.py 每次 --set/--defaults/--finalize
+    # 保存都会重算它；intake.brief.txt 只是 finalize 时落的副本。定稿后又 --set 改了答案
+    # （没再 --finalize）时副本会是旧文本——不能拿旧 brief 去提案，否则 make auto 用旧题材/
+    # 旧时长/旧气质。旧版 intake.json 没有 brief 字段才回退读副本。
+    json_brief = d.get("brief") if isinstance(d.get("brief"), str) else ""
+    json_brief = json_brief.strip()
+    file_brief = ""
+    try:
+        with open(os.path.join(work, "intake.brief.txt"), encoding="utf-8") as fh:
+            file_brief = fh.read().strip()
+    except OSError:
+        file_brief = ""
+    brief = json_brief or file_brief
     if not brief:
         return "ready", "答完了，还没 --finalize"
     return "finalized", brief
@@ -315,6 +322,71 @@ def _signoff_summary(work):
 
 def _has(path):
     return os.path.exists(path)
+
+
+REVIEW_LOOP_FILES = ("REVIEW.json", "SCORE.json", "LOOP.json")
+
+
+def _has_review_loop(work):
+    rvdir = os.path.join(work, "review")
+    return any(os.path.isfile(os.path.join(rvdir, n)) for n in REVIEW_LOOP_FILES)
+
+
+def _script_cmd(cmd):
+    """reviewloop 输出里的仓库相对脚本前缀 -> 文档占位符（与其它 next 命令同一口径）。"""
+    return str(cmd or "").replace("skills/video-studio/scripts/", "<SKILL_DIR>/scripts/")
+
+
+def _review_loop_gate(work, film, out):
+    """只读查审片闭环：只有 scored-pass 算通过。-> dict(ready, step, why, cmd, detail, review)。
+
+    白名单口径：reviewloop.status 的任何非 scored-pass 状态（template / no-receipt /
+    scored-fail / stale / no-packet / LOOP_STATE_INVALID / 未知 / 读不出）一律阻断，
+    绝不回落到“人工签核齐了就算 done”。reviewloop 的 next.command 原样透传（只换脚本
+    前缀），所以 LOOP.json 损坏等场景会得到带 --reset-loop 的可执行恢复命令，而不是
+    一条必然失败的 prepare。
+    """
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    try:
+        import reviewloop as _RL
+        rv = _RL.status(work=work, film=film, out=out)
+    except Exception as _e:                                 # noqa: BLE001 —— 读不出也必须阻断
+        why = "审片闭环状态读不出（%s: %s）：不能凭人工签核绕过，先修复并重跑 reviewloop.py status" % (
+            type(_e).__name__, str(_e)[:160])
+        return dict(ready=False, step="review-fix", why=why,
+                    cmd="python <SKILL_DIR>/scripts/reviewloop.py status --work %s --json" % work,
+                    detail="reviewloop.status 抛异常：不要签核/交付；先看 status 与 work/review/LOOP.json 的可读性",
+                    review=None)
+    state = str(rv.get("state") or "")
+    nxt = rv.get("next") if isinstance(rv.get("next"), dict) else {}
+    cmd = _script_cmd(nxt.get("command") or "")
+    if state == "scored-pass":
+        return dict(ready=True, step="", why="", cmd="", detail="", review=rv)
+    if state == "template":
+        return dict(ready=False, step="review",
+                    why="评审回执模板已发放、尚未完成独立评审与复算：%s" % (rv.get("message") or ""),
+                    cmd=cmd or ("派独立评审者填好 work/review/REVIEW.json 后运行：python <SKILL_DIR>/scripts/reviewloop.py score --work %s --json" % work),
+                    detail="保留模板的 loop 绑定块；没有视觉证据就不能给 visual 打分。回执复算通过前不要签核。",
+                    review=rv)
+    if state == "no-receipt":
+        return dict(ready=False, step="review",
+                    why="已有评审包但未发放结构化回执模板：%s" % (rv.get("message") or ""),
+                    cmd=cmd or ("python <SKILL_DIR>/scripts/reviewloop.py prepare --work %s --json" % work),
+                    detail="prepare 会刷新证据包并发放绑定当前材料的 REVIEW.json；之后交独立评审者填写并 score。",
+                    review=rv)
+    why_head = "审片回执闭环未通过" if state == "scored-fail" else "审片回执闭环未就绪"
+    if state == "scored-fail":
+        detail = ("先处理 SCORE.json 的 codes/errors/ledger 阻断项；修后重出评审包并 prepare 下一轮。"
+                  "审片未过不能凭人工签核绕过；detail=%s" % (rv.get("codes") or [])[:6])
+    else:
+        detail = ("审片闭环状态=%s：按下方 next 命令处理后重跑 make.py next"
+                  "（该状态未达 scored-pass，不能签核/交付）；detail=%s"
+                  % (state or "unknown", (rv.get("codes") or [])[:6]))
+    return dict(ready=False, step="review-fix",
+                why="%s（%s）：%s" % (why_head, state or "unknown", rv.get("message") or ""),
+                cmd=cmd or ("python <SKILL_DIR>/scripts/reviewloop.py status --work %s --json" % work),
+                detail=detail, review=rv)
 
 
 def _side_line_cmds(mode, work, film, out):
@@ -419,44 +491,32 @@ def _state(film="film.json", work="work", out=""):
                     detail="重建 timeline 后再跑 make.py verify --review；不想重渲画面就别动 out/")
     # 结构化审片回执：只有存在闭环文件时才启用，不影响没有 REVIEW/SCORE/LOOP 的旧工程。
     # 闭环未通过（或过期）优先于人工签核；next 只读，不代评审填写或修改台账。
-    rvdir = os.path.join(work, "review")
-    if any(os.path.isfile(os.path.join(rvdir, n)) for n in ("REVIEW.json", "SCORE.json", "LOOP.json")):
-        try:
-            import reviewloop as _RL
-            rv = _RL.status(work=work, film=film, out=out_path)
-            rv_state = str(rv.get("state") or "")
-            if rv_state in ("scored-fail", "stale"):
-                nxt = rv.get("next") or {}
-                cmd = str(nxt.get("command") or "").replace("skills/video-studio/scripts/", "<SKILL_DIR>/scripts/")
-                return dict(step="review-fix", why="审片回执闭环未通过（%s）：%s" % (rv_state, rv.get("message") or ""),
-                            cmd=cmd or "python <SKILL_DIR>/scripts/reviewloop.py prepare --work %s --json" % work,
-                            detail="先处理 SCORE.json 的 codes/errors/ledger 阻断项；修后重出评审包并 prepare 下一轮。审片未过不能凭人工签核绕过；detail=%s" % (rv.get("codes") or [])[:6],
-                            review=rv)
-            if rv_state == "template":
-                return dict(step="review", why="评审回执模板已发放、尚未完成独立评审与复算：%s" % (rv.get("message") or ""),
-                            cmd="派独立评审者填好 work/review/REVIEW.json 后运行：python <SKILL_DIR>/scripts/reviewloop.py score --work %s --json" % work,
-                            detail="保留模板的 loop 绑定块；没有视觉证据就不能给 visual 打分。回执未复算通过前不要签核。",
-                            review=rv)
-            if rv_state == "no-receipt":
-                return dict(step="review", why="已有评审包但未发放结构化回执模板：%s" % (rv.get("message") or ""),
-                            cmd="python <SKILL_DIR>/scripts/reviewloop.py prepare --work %s --json" % work,
-                            detail="prepare 会刷新证据包并发放绑定当前材料的 REVIEW.json；之后交独立评审者填写并 score。",
-                            review=rv)
-        except Exception as _e:                              # noqa: BLE001
-            pass
+    # 白名单：只有 scored-pass 可继续看人工签核；其余（含 no-packet / LOOP_STATE_INVALID / 未知）都阻断。
+    if _has_review_loop(work):
+        gate = _review_loop_gate(work, film, out_path)
+        if not gate["ready"]:
+            return dict(step=gate["step"], why=gate["why"], cmd=gate["cmd"],
+                        detail=gate["detail"], review=gate["review"])
     n_sign, gates = _signoff_summary(work)
     if n_sign >= len(gates):
-        pub_ok, pub_missing, pub_dir = _publish_state(out, work)
-        if not pub_ok:
-            return dict(step="publish", why="成片、QC 报告与 %d 道人工签核都齐了，但 B 站发布物料缺 %d 项：%s"
-                                              % (n_sign, len(pub_missing), "、".join(pub_missing)),
+        pinfo = _publish_info(out, work, film)
+        if not pinfo["ready"]:
+            why_pub = ("成片、QC 报告与 %d 道人工签核都齐了，但 B 站发布物料%s：%s"
+                       % (n_sign, "与当前材料不一致（过期）" if pinfo["state"] == "stale" else "缺 %d 项" % len(pinfo["missing"]),
+                          "；".join(pinfo["missing"])))
+            if pinfo.get("reason"):
+                why_pub += "（%s）" % pinfo["reason"]
+            return dict(step="publish", why=why_pub,
                         cmd="python <SKILL_DIR>/scripts/make.py publish-kit && python <SKILL_DIR>/scripts/make.py cover",
                         detail="发布物料默认输出到 %s（封面 1920x1080 与 1146x717 PNG/JPG、标题/要点/章节简介）。"
-                               "新版 --stage all 出片时已自动生成；旧项目或清理过 out/ 时补跑上面两条命令即可。"
-                               % pub_dir)
+                               "新版 --stage all 出片时已自动生成；旧项目或清理过 out/、或改了 film/timeline 后，补跑上面两条命令即可。"
+                               % pinfo["dir"])
+        verified_note = ("发布物料与当前 film/timeline 一致（verified）" if pinfo["state"] == "verified" else
+                         "发布物料已跳过（--no-publish）" if pinfo["state"] == "skipped" else
+                         "发布物料存在但未验证（旧版/非 JSON 产物，无法核对与当前材料一致）")
         return dict(step="done", why="成片、QC 报告、%d 道人工签核与 B 站发布物料都齐了" % n_sign,
                     cmd="python <SKILL_DIR>/scripts/make.py report",
-                    detail="发布物料在 %s；要改内容就重跑；改了任何内容指纹，旧签核会自动失效" % pub_dir)
+                    detail="发布物料在 %s（%s）；要改内容就重跑；改了任何内容指纹，旧签核会自动失效" % (pinfo["dir"], verified_note))
     missing = [g for g in gates if g not in _signed_ids(work)]
     return dict(step="review", why="成片与 QC 报告都在，人工签核 %d/%d 道" % (n_sign, len(gates)),
                 cmd="python <SKILL_DIR>/scripts/make.py verify --review",
@@ -464,11 +524,12 @@ def _state(film="film.json", work="work", out=""):
                        + " / ".join(missing[:5]))
 
 
-def _publish_state(out, work="work"):
-    """检查 B 站发布物料是否齐全 -> (ready, missing, publish_dir)。
+def _publish_info(out, work="work", film=None):
+    """检查 B 站发布物料是否齐且可验证 -> dict(ready, missing, dir, state, reason, kit_checked)。
 
-    若出片时显式传了 --no-publish（render.py 在 work/publish.json 写 skipped 标记），
-    尊重作者选择，不再把 step 卡在 publish（仍会列出物料目录供参考）。
+    state: skipped（--no-publish 显式跳过）/ missing（文件缺失或空）/ stale（JSON 的
+    verification 与当前 film/timeline 不一致）/ unverified（旧版或非 JSON 产物，无法核对；
+    不据此判 done 已验证，但保留旧行为不卡 step）/ verified（与当前材料一致）。
     """
     pub = os.path.join(os.path.dirname(os.path.abspath(out or "out/film.mp4")), "publish")
     if work:
@@ -476,14 +537,41 @@ def _publish_state(out, work="work"):
             with open(os.path.join(work, "publish.json"), encoding="utf-8") as fh:
                 meta = json.load(fh)
             if isinstance(meta, dict) and meta.get("skipped"):
-                return True, [], pub
+                return dict(ready=True, missing=[], dir=pub, state="skipped", reason="", kit_checked=False)
         except (OSError, ValueError):
             pass
     need = ["cover-bilibili-1920x1080.png", "cover-bilibili-1920x1080.jpg",
             "cover-bilibili-1146x717.png", "cover-bilibili-1146x717.jpg",
             "bilibili-publish.json", "bilibili-publish.md"]
     missing = [n for n in need if not _has(os.path.join(pub, n)) or os.path.getsize(os.path.join(pub, n)) <= 0]
-    return (not missing), missing, pub
+    if missing:
+        return dict(ready=False, missing=missing, dir=pub, state="missing", reason="", kit_checked=False)
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    try:
+        import publishkit as _PK
+        info = _PK.verify_kit(film, work, pub)
+    except Exception as _e:                                 # noqa: BLE001
+        return dict(ready=False, missing=["bilibili-publish.json(无法校验: %s)" % str(_e)[:80]], dir=pub,
+                    state="stale", reason="发布物料无法校验：%s: %s" % (type(_e).__name__, str(_e)[:160]),
+                    kit_checked=True)
+    if info.get("state") == "stale":
+        return dict(ready=False, missing=info.get("stale") or ["bilibili-publish.json"], dir=pub,
+                    state="stale", reason=info.get("reason") or "发布物料与当前材料不一致", kit_checked=True)
+    return dict(ready=True, missing=[], dir=pub, state=info.get("state") or "unverified",
+                reason=info.get("reason") or "", kit_checked=True)
+
+
+def _publish_state(out, work="work", film=None):
+    """检查 B 站发布物料是否齐全 -> (ready, missing, publish_dir)。
+
+    若出片时显式传了 --no-publish（render.py 在 work/publish.json 写 skipped 标记），
+    尊重作者选择，不再把 step 卡在 publish（仍会列出物料目录供参考）。
+    旧版/非 JSON 产物（无 verification）仍按“存在”放行，但 detail 里会标未验证；
+    带 verification 却与当前 film/timeline 不符的产物视为过期（ready=False）。
+    """
+    info = _publish_info(out, work, film)
+    return bool(info["ready"]), list(info["missing"]), info["dir"]
 
 
 def _paths(a):
@@ -1238,10 +1326,14 @@ def cmd_auto(a):
             print(tail)
         return 1
     counts, fails, skips = _gate_summary(text, work, out)
+    pinfo = _publish_info(out, work, film)
     if a.json:
         print(json.dumps(dict(ok=True, out=out, seconds=round(time.time() - t0, 1),
                               gates=counts, skipped=skips,
-                              publish=_publish_state(out, work)[2],
+                              publish=pinfo["dir"],
+                              publishState=pinfo["state"],
+                              publishVerified=pinfo["state"] in ("verified", "skipped"),
+                              publishDetail=pinfo.get("reason") or "",
                               report=os.path.join(os.path.dirname(os.path.abspath(out)),
                                                   "QC-REPORT.md")),
                          ensure_ascii=False))
@@ -1255,12 +1347,13 @@ def cmd_auto(a):
     qc = os.path.join(os.path.dirname(os.path.abspath(out)), "QC-REPORT.md")
     if _has(qc):
         print("  交付凭据：" + qc)
-    _pub_ok, _pub_missing, _pub_dir = _publish_state(out, work)
-    if _pub_ok:
-        print("  B 站发布物料：" + _pub_dir + "（封面 2 尺寸 PNG/JPG + 标题/要点/章节简介）")
+    if pinfo["ready"]:
+        _pv = "verified" if pinfo["state"] == "verified" else ("skipped" if pinfo["state"] == "skipped" else "未验证-unverified")
+        print("  B 站发布物料：" + pinfo["dir"] + "（封面 2 尺寸 PNG/JPG + 标题/要点/章节简介；%s）" % _pv)
     else:
-        print("  [WARN] B 站发布物料缺失（%s）；可重跑 --stage all 或 make publish-kit + make cover"
-              % "、".join(_pub_missing[:3]))
+        print("  [WARN] B 站发布物料%s（%s）；可重跑 --stage all 或 make publish-kit + make cover"
+              % ("过期/与当前材料不一致" if pinfo["state"] == "stale" else "缺失",
+                 "、".join(pinfo["missing"][:3])))
     if quick:
         print("  交付前必跑：python <SKILL_DIR>/scripts/make.py verify --strict --full-qa"
               "（补 VMAF/ASR，skipped 也算失败）")
@@ -1276,10 +1369,21 @@ def _delivery_flow(a, film, work, out):
                           "review", work=work)
     if rc != 0:
         return _fail("review", rc, tail, "review", a, work)
+    steps = ["评审包：work/review/PACKET.md（请独立评审者阅读并按 PACKET 要求作答；不得主 agent 自行代评）"]
+    # 白名单：只有 reviewloop scored-pass 才进入签核/交付视图；其余状态（template/stale/
+    # no-packet/LOOP_STATE_INVALID/读不出）一律返回非零并给出 reviewloop.next 的恢复命令。
+    gate = _review_loop_gate(work, film, out)
+    if not gate["ready"]:
+        rv = gate.get("review") or {}
+        steps.append("审片闭环未达 scored-pass（state=%s）：%s"
+                     % (rv.get("state") or "unknown", rv.get("message") or gate["why"]))
+        steps.append("下一步：" + gate["cmd"])
+        steps.append("说明：" + gate["detail"])
+        for ln in steps:
+            print("[delivery] " + ln)
+        return 2
     n, gates = _signoff_summary(work)
     missing = [g for g in gates if g not in _signed_ids(work)]
-    steps = []
-    steps.append("评审包：work/review/PACKET.md（请独立评审者阅读并按 PACKET 要求作答；不得主 agent 自行代评）")
     steps.append("人工签核 %d/%d：%s" % (n, len(gates), "、".join(gates)))
     if missing:
         steps.append("还差签核：" + " / ".join(missing))

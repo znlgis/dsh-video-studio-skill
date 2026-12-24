@@ -120,12 +120,28 @@ async function main() {
       const bad = mod.resolveNativeOptions("oops");
       eq(bad.options.enabled, false, "非对象配置 => 安全禁用");
       check(bad.warnings.length > 0, "非对象配置有告警");
-      const clamped = mod.resolveNativeOptions({ timeoutMs: 1, previewTimeoutMs: 1e9, previewMaxFrames: 99, python: "  py -3  ", unknownKey: 1 });
+      const clamped = mod.resolveNativeOptions({ timeoutMs: 1, previewTimeoutMs: 1e9, previewMaxFrames: 99, python: "  python  ", unknownKey: 1 });
       eq(clamped.options.timeoutMs, 1000, "timeoutMs 下界 1000");
       eq(clamped.options.previewTimeoutMs, 900000, "previewTimeoutMs 上界 900000");
       eq(clamped.options.previewMaxFrames, 8, "previewMaxFrames 上界 8");
-      eq(clamped.options.python, "py -3", "python 去空白");
+      eq(clamped.options.python, "python", "python 单可执行名去空白");
       check(clamped.warnings.some((w) => w.includes("unknownKey")), "未知配置项有告警");
+      // 多词命令（"py -3"）不再被静默接受：spawn 用 shell:false 无法执行，旧实现让所有 native 工具
+      // 报 python_unavailable；现在明确告警并回退默认解释器。真实存在、含空格的单路径仍放行。
+      const envPy = (process.env.DSH_VIDEO_PYTHON || "").trim();
+      const multi = mod.resolveNativeOptions({ python: "  py -3  " });
+      check(multi.warnings.some((w) => w.includes("只接受单个可执行文件名/路径") && w.includes("py -3") && w.includes("DSH_VIDEO_PYTHON")),
+        "native.python 多词命令必须给出可操作告警（" + JSON.stringify(multi.warnings) + "）");
+      eq(multi.options.python, envPy || "python", "多词命令回退默认解释器而不是把整串当命令");
+      const spacedDir = join(fixture, "dir with space");
+      await mkdir(spacedDir, { recursive: true });
+      const spacedPy = join(spacedDir, "python.exe");
+      await writeFile(spacedPy, "not-a-real-exe", "utf8");
+      const spaced = mod.resolveNativeOptions({ python: "  " + spacedPy + "  " });
+      eq(spaced.options.python, spacedPy, "带空格的已存在可执行文件完整路径仍被接受");
+      check(!spaced.warnings.some((w) => w.includes("native.python")), "带空格路径不应产生 python 告警");
+      const handleWarn = mod.applyNative(makeStubCtx(fixture).ctx, { python: "py -3" });
+      check(handleWarn.warnings.some((w) => w.includes("只接受单个可执行文件名/路径")), "多词命令告警经 applyNative 暴露给宿主");
       eq(mod.resolveNativeOptions({ enabled: false }).options.enabled, false, "显式禁用");
     }
 

@@ -139,6 +139,45 @@ class ChangekitTests(unittest.TestCase):
             st = CK.status(d, eid)["experiment"]
             self.assertEqual(st["status"], "discarded"); self.assertFalse(st["applied"])
 
+    def test_film_branch_precheck_uses_real_work_for_g17(self):
+        """film 目标的 precheck 必须带真实 work：否则 G17 平台时长超限被降级 skipped、候选误判 ok。"""
+        import contextlib, io
+        with tempfile.TemporaryDirectory() as d:
+            self._project(d)
+            film = os.path.join(d, "film.json")
+            with open(film, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            doc.pop("voice", None)  # 旧顶层单值 voice 会被 filmcheck 提前拒，与 G17 无关
+            doc["platform"] = "bilibili"
+            with open(film, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, ensure_ascii=False, indent=1)
+            with open(os.path.join(d, "work", "timeline.json"), "w", encoding="utf-8") as fh:
+                json.dump({"total": 3900.0, "fps": 30, "frames": 117000, "scenes": []}, fh)
+            c = CK.create(d)
+            self.assertTrue(c["ok"], c)
+            CK.patch(d, c["id"], [{"op": "set", "path": "/title", "value": "平台时长超限候选"}])
+            old_preview = CK._preview
+            CK._preview = lambda *a, **k: {"ok": False, "error": "skipped-in-test"}
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    r = CK.run(d, c["id"], frames=1)
+            finally:
+                CK._preview = old_preview
+            self.assertTrue(r["ok"], r)
+            with open(os.path.join(d, r["compare"]), encoding="utf-8") as fh:
+                comp = json.load(fh)
+            cand = comp["checks"]["candidate"]["precheck"]
+            base = comp["checks"]["baseline"]["precheck"]
+            plat = cand.get("platform") or {}
+            self.assertEqual(plat.get("status"), "fail", cand)
+            self.assertIn("platform_duration_exceeded",
+                          [e.get("code") for e in (cand.get("errors") or [])])
+            self.assertFalse(cand.get("ok"), "真实 work 下 G17 时限超限必须 precheck ok=False")
+            self.assertFalse(base.get("ok"), base)
+            self.assertEqual((base.get("platform") or {}).get("status"), "fail", base)
+            self.assertFalse(r["verdict"]["precheckOk"])
+            self.assertFalse(r["verdict"]["hardChecksOk"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

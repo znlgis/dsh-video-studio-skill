@@ -95,6 +95,10 @@ jobs:
           python tools/review_integration_selftest.py
           python tools/changekit_selftest.py
           python tools/platform_delivery_selftest.py
+          python tools/platform_gate_selftest.py
+          python tools/asset_license_selftest.py
+          python tools/design_contract_selftest.py
+          python tools/render_core_selftest.py
           node tools/native_entry_selftest.mjs
       - name: repo check
         env:
@@ -110,7 +114,7 @@ jobs:
       - name: 'falsify: 门禁证伪矩阵（仓库体检项）'
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python tools/falsify.py --run --group lead,gamma --jobs 4 --env-skip --scope --strict
+        run: python tools/falsify.py --run --group lead,gamma --jobs 4 --env-skip --scope repo --strict
 
   skill:
     name: skill selfcheck (Linux)
@@ -198,7 +202,7 @@ jobs:
       - name: 'falsify: 门禁证伪矩阵（selfcheck + 账本）'
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python tools/falsify.py --run --group alpha,beta,gamma --jobs 4 --env-skip --scope --strict
+        run: python tools/falsify.py --run --group alpha,beta,gamma,delta --jobs 4 --env-skip --scope skill --strict
 
       # hybrid 包装模板的三条铁律（留原件 / 返回副本 / 缓存键一致）以前只有一个独立
       # 脚本在守，而它**从未被任何 job 调用**——脚本里第 6 条还是 check(..., True)

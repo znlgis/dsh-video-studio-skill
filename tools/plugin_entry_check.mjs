@@ -22,6 +22,7 @@
  * 退出码：0 = 通过；1 = 失败（消息里写明哪一步不成立）。
  */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -251,6 +252,14 @@ async function main() {
     [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] },
       balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
       costGate: { cacheHitMin: "inf" } } }, "costGate 数值为 inf 字符串"],
+    // JS/Python routing 对称矩阵的拒绝用例（与下面 legalRoutingCases 成对；Python 侧同一批
+    // 用例由本脚本里的 Python 对照一次性跑了，llmroute._validate_routing 必须同样拒绝）。
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] }, balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      stages: { "script.draft": [] } } }, "stages[阶段] 为数组（Python 侧 isinstance(spec, dict) 拒绝）"],
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] }, balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      stages: ["script.draft"] } }, "stages 为非空数组（只有空数组/null 表示无覆盖）"],
+    [{ routing: { schema: 1, tiers: { fast: { impls: [{ id: "x" }] }, balanced: { impls: [{ id: "y" }] }, quality: { impls: [{ id: "z" }] } },
+      costGate: [] } }, "costGate 为数组"],
     ["footage", "config 不是对象"],
   ];
   for (const [bad, why] of badConfigs) {
@@ -261,6 +270,87 @@ async function main() {
       threw = true;
     }
     check(threw, "非法配置（" + why + "）必须抛错，不能静默忽略");
+  }
+  // ---- routing JS/Python 对称矩阵（stages.spec=[]、stages:null、stages:[]、costGate:null、tier:null） ----
+  // 4.1.0 曾声称两侧同口径；实测 JS 接受 stages.spec=[] 而 Python 拒绝，Python 接受 null/[] 而 JS
+  // 拒绝。现在以 llmroute._validate_routing 当前语义为准：null/空数组视作无覆盖，非映射/数组拒绝。
+  const routingBase = { schema: 1, tiers: { fast: { impls: [{ id: "a" }] }, balanced: { impls: [{ id: "b" }] }, quality: { impls: [{ id: "c" }] } } };
+  const routingCases = {
+    stages_spec_array: { stages: { "script.draft": [] } },
+    stages_spec_string: { stages: { "script.draft": "fast" } },
+    stages_null: { stages: null },
+    stages_empty_array: { stages: [] },
+    stages_nonempty_array: { stages: ["script.draft"] },
+    costGate_null: { costGate: null },
+    costGate_array: { costGate: [] },
+    stage_tier_null: { stages: { "script.draft": { tier: null } } },
+    tiers_array: { tiers: [] },
+    impl_id_array: { tiers: { fast: { impls: [{ id: [] }] }, balanced: { impls: [{ id: "b" }] }, quality: { impls: [{ id: "c" }] } } },
+    impl_caps_number: { tiers: { fast: { impls: [{ id: "a", capabilities: 1 }] }, balanced: { impls: [{ id: "b" }] }, quality: { impls: [{ id: "c" }] } } },
+  };
+  const jsVerdicts = {};
+  for (const [name, extra] of Object.entries(routingCases)) {
+    const testCtx = makeContext();
+    const routing = { ...routingBase, ...extra };
+    let verdict = "accepted";
+    try {
+      await mod.apply(testCtx.ctx, { routing });
+      if (testCtx.registered.length !== 1) throw new Error("no provider registered");
+      const p = testCtx.registered[0]({});
+      const c = (await p.list({})).candidates.find((x) => x && x.name === SKILL_NAME);
+      const d = await p.get(c, {});
+      if (!d || !d.content.includes("能力档位路由")) throw new Error("routing block missing");
+    } catch {
+      verdict = "throw";
+    }
+    jsVerdicts[name] = verdict;
+  }
+  const expectVerdicts = {
+    stages_spec_array: "throw", stages_spec_string: "throw", stages_null: "accepted", stages_empty_array: "accepted",
+    stages_nonempty_array: "throw", costGate_null: "accepted", costGate_array: "throw", stage_tier_null: "accepted",
+    tiers_array: "throw", impl_id_array: "throw", impl_caps_number: "throw",
+  };
+  for (const [name, want] of Object.entries(expectVerdicts)) {
+    check(jsVerdicts[name] === want, "JS routing 对称矩阵 " + name + " 应为 " + want + "（实际 " + jsVerdicts[name] + "）");
+  }
+  const pyScript = [
+    "import sys, json, copy",
+    "sys.path.insert(0, \"skills/video-studio/scripts\")",
+    "import llmroute as L",
+    "cases = json.load(sys.stdin)",
+    "base = {\"schema\": 1, \"tiers\": {\"fast\": {\"impls\": [{\"id\": \"a\"}]}, \"balanced\": {\"impls\": [{\"id\": \"b\"}]}, \"quality\": {\"impls\": [{\"id\": \"c\"}]}}}",
+    "out = {}",
+    "for name, extra in cases.items():",
+    "    cfg = copy.deepcopy(base); cfg.update(extra)",
+    "    try:",
+    "        L._validate_routing(cfg); L.resolve_all(cfg); L.routing_table(cfg)",
+    "        out[name] = \"accepted\"",
+    "    except Exception:",
+    "        out[name] = \"throw\"",
+    "print(json.dumps(out))",
+  ].join("\n");
+  let pyCmd = null;
+  for (const candidate of [process.env.PYTHON, process.platform === "win32" ? "python" : "python3", "python", "python3"]) {
+    if (!candidate) continue;
+    const probeRes = spawnSync(candidate, ["-c", "print(1)"], { encoding: "utf8", timeout: 15000 });
+    if (!probeRes.error && probeRes.status === 0) { pyCmd = candidate; break; }
+  }
+  if (pyCmd === null) {
+    console.log("SKIP 与 Python llmroute._validate_routing 的对称矩阵对照（找不到 python；未执行不等于通过）");
+  } else {
+    const pr = spawnSync(pyCmd, ["-c", pyScript], {
+      cwd: ROOT, input: JSON.stringify(routingCases), encoding: "utf8", timeout: 30000,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONIOENCODING: "utf-8" },
+    });
+    check(!pr.error && pr.status === 0, "调用 Python llmroute 对称矩阵失败：" + String(pr.error ? pr.error.message : (pr.stderr || "").trim().slice(0, 200)));
+    let pyVerdicts = null;
+    try { pyVerdicts = JSON.parse((pr.stdout || "").trim().split(/\r?\n/).pop()); } catch { pyVerdicts = null; }
+    check(pyVerdicts !== null && typeof pyVerdicts === "object", "Python llmroute 对称矩阵输出不是 JSON 对象");
+    for (const name of Object.keys(expectVerdicts)) {
+      check(pyVerdicts[name] === jsVerdicts[name],
+        "JS/Python routing 口径不一致 " + name + "：JS=" + jsVerdicts[name] + " Python=" + pyVerdicts[name]);
+    }
+    console.log("routing JS/Python 对称矩阵：" + Object.keys(expectVerdicts).length + " 个用例两侧结论一致（stages.spec=[]/null/[]、costGate=null/[]、tier=null、tiers=[] 等）");
   }
   // native 是可选项：有合法配置仍注册技能；没有 tools/commands 的桩上不阻塞、不拖垮技能。
   const nativeCtx = makeContext();

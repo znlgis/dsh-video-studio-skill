@@ -335,6 +335,13 @@ def _run_deep_check(work, out, tl):
     shots_json.parent.mkdir(parents=True, exist_ok=True)
     shots_json.write_text(json.dumps(shots), encoding="utf-8")
     report = Path(work) / "qa" / "deep.json"
+    # 先删旧报告：qa_frames 缺 numpy/Pillow 时会打印 [SKIP] 并 return 0、完全不写 --out
+    # 文件（qa_frames.main 的缺依赖分支）。磁盘上若留着上一轮的 deep.json，就会被当成本次
+    # 结论读取，深检于是"看起来通过"。删掉后"没有新报告"必须判失败，不能退化成 {} -> ok。
+    try:
+        report.unlink()
+    except OSError:
+        pass
     cmd = [sys.executable, str(Path(__file__).with_name("qa_frames.py")), str(Path(out).resolve()),
            "--shots", str(shots_json), "--out", str(report)]
     cues = Path(work) / "cues.json"
@@ -343,7 +350,24 @@ def _run_deep_check(work, out, tl):
     p = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if p.returncode != 0:
         return {"ok": False, "error": (p.stderr or p.stdout or "")[-400:].strip()}
-    data = _load_json(report) if report.exists() else {}
+    if not report.is_file():
+        # exit 0 但没有报告 = 深检没有真的运行（qa_frames 缺依赖走 [SKIP] 分支）：
+        # 这是"没查"，不是"查了没问题"。返回 ok=False，让报告与 --strict-qa 都能看见。
+        detail = ((p.stderr or "") + (p.stdout or "")).strip()[-400:]
+        return {"ok": False,
+                "error": "帧级深检没有产出报告（qa_frames exit=0 但缺 %s）：%s"
+                         % (report.name, detail or "无输出")}
+    try:
+        data = _load_json(report)
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": "帧级深检报告读不出来：%s（%s）" % (report, exc)}
+    # 结构校验：三个列表是 write_report / summary 与"是否通过"判定的输入。缺了/类型错
+    # 说明这不是一份完整的 qa_frames 报告（或来自别处），不能按"errors=[]"当通过。
+    if not isinstance(data, dict) or not all(
+            isinstance(data.get(k), list) for k in ("errors", "black_windows", "flicker")):
+        return {"ok": False,
+                "error": "帧级深检报告结构不合法（缺 errors/flicker/black_windows 数组）：%s"
+                         % report}
     errs = data.get("errors") or []
     blacks = data.get("black_windows") or []
     fl = data.get("flicker") or []

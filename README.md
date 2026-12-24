@@ -346,7 +346,7 @@ tools/silhouette_qa.py       剪影可区分门禁 S13（离线检查，不进�
 tools/audio_similarity.py    音频差异/相似度验收（--strict 阈值判定，改音频代码后必跑）
 tools/selftest_noscipy.py    无 scipy 兜底路径自检（CI 用；屏蔽 scipy 后跑 sfxkit/musicgen 自检）
 tools/falsify.py             门禁证伪矩阵（给每条检查注入 mutant，要求对应用例当场变红；--run / --self-test / --strict）
-tools/mutants/               mutant 契约与数据（README.md 是契约；targets.json 由 --enumerate 生成；benched.json 单列证明不了的项）
+tools/mutants/               mutant 契约与数据（README.md 是契约；targets.json 由 --enumerate 生成；benched.json 单列证明不了的项；scope.json 显式责任矩阵；gamma-g17.json 是 G17 script 探针 mutant）
 tools/footage_selftest.py    素材线自检（自己造带烧录字幕/水印的素材，跑 probe→qa 全链 + F1–F9）
 tools/matchstyle_selftest.py hybrid 风格对齐自检（素材画像 -> 图文段配色，含左右黑带回归）
 tools/scenes_hybrid_selftest.py 包装内置渲染器的真回归（留原件 / 返回副本 / 缓存键三坑）
@@ -361,6 +361,10 @@ tools/reviewloop_selftest.py 审片证据包/回执/复算/台账闭环自测（
 tools/review_integration_selftest.py 审片闭环与 make/render 接线回归（next 阻断优先、只读、幂等重放）
 tools/changekit_selftest.py 受控修改沙盒回归（补丁白名单、前后预览、确认/过期/备份与写回）
 tools/platform_delivery_selftest.py 平台交付规格接入自测（解析优先级 / pass / skipped / fail / n/a / precheck / G17 报告，纯标准库）
+tools/render_core_selftest.py 渲染与编排核心回归（竖屏混合逐类停留、带读音词典 TTS 缓存命中、hybrid 可执行定位、--no-subs 分段指纹、batch 参数透传、外挂字幕 max_hold）
+tools/platform_gate_selftest.py G17 平台交付门禁自测（真实调用 render._qa_platform_gate：超规 fail / 合规 pass / 未确认 skipped 与 platform.json 落盘；不联网）
+tools/asset_license_selftest.py 素材授权 CLI 回归（--check 只读检查模式与坏授权退出码、布尔 commercial 严格校验）
+tools/design_contract_selftest.py 设计契约一致性回归（design.schema.json 与 designkit.validate_design 的合法/非法夹具对照）
 docs/compatibility.md        兼容性证据报告（生成物：DSH 版本 + 证据脚本 + 本轮真实执行结果）
 docs/OPEN-SOURCE-BENCHMARK.md 开源对标：20 个同类项目的优劣分析、8 项已落地增强的出处与未做清单（v3.9.0 的依据）
 .github/workflows/ci.yml     CI：repo 体检（ubuntu+windows）+ 技能自检（ubuntu，含 VMAF/素材线/hybrid/web）+ py39 + Windows advisory

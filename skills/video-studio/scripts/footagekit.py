@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,18 @@ def _now():
 # ============================================================================
 # 1. 契约
 # ============================================================================
+_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def valid_id(value):
+    """契约里的 id 是否合法（schema: ^[A-Za-z0-9_.-]+$）。
+
+    id 不是只给人看的标签：它会拼进 dl/<id>_<文件名>（source_path）、
+    work/segs/<n>_<id>.mp4（cut_shots）和 work/tts/<id>.mp3。带路径分隔符 / .. 的
+    id 能把下载或切镜写出项目与 work 目录，所以运行期必须和 schema 同口径校验。
+    """
+    return isinstance(value, str) and bool(_ID_RE.fullmatch(value))
+
 
 def load_footage(path):
     """读 footage.json（或直接给 dict）。
@@ -83,9 +96,14 @@ def load_footage(path):
     for ln in lines:
         if not isinstance(ln, dict):
             raise SystemExit("lines[] 里有一项不是对象")
-        lid = str(ln.get("id") or "").strip()
+        raw_lid = ln.get("id")
+        lid = str(raw_lid or "").strip()
         if not lid:
             raise SystemExit("lines[] 有一项缺 id")
+        if not valid_id(raw_lid):
+            raise SystemExit("lines[%s].id=%r 非法：只允许字母、数字、下划线、点、连字符"
+                             "（^[A-Za-z0-9_.-]+$），首尾不能有空白（id 会拼进 tts/segs 文件名）"
+                             % (lid, raw_lid))
         if lid in seen:
             raise SystemExit("lines[] 的 id 重复：%s" % lid)
         seen.add(lid)
@@ -96,9 +114,14 @@ def load_footage(path):
         raise SystemExit("footage.json 的 sources 必须是非空数组（至少一个素材源）")
     ids = set()
     for s in srcs:
-        sid = str(s.get("id") or "").strip()
+        raw_sid = s.get("id")
+        sid = str(raw_sid or "").strip()
         if not sid:
             raise SystemExit("sources[] 有一项缺 id")
+        if not valid_id(raw_sid):
+            raise SystemExit("sources[%s].id=%r 非法：只允许字母、数字、下划线、点、连字符"
+                             "（^[A-Za-z0-9_.-]+$），不能用路径分隔符或 ..（id 会拼进 dl/ 文件名）"
+                             % (sid, raw_sid))
         if sid in ids:
             raise SystemExit("sources[] 的 id 重复：%s" % sid)
         ids.add(sid)
@@ -110,6 +133,16 @@ def load_footage(path):
         if kind not in ("video", "audio", "image"):
             raise SystemExit("sources[%s].kind=%r 非法（video / audio / image）"
                              % (sid, s.get("kind")))
+        # clean 的布尔值不能靠 bool() 猜：字符串 "false" 是真值，会被 F2/F3 当成"已核实干净"。
+        # 与 footageqa._clean_claim 同口径：不是 dict / 不是真布尔，直接当契约硬错误拒绝。
+        clean = s.get("clean")
+        if clean is not None:
+            if not isinstance(clean, dict):
+                raise SystemExit("sources[%s].clean 必须是对象（收到 %r）" % (sid, clean))
+            for ck in ("burned_subs", "watermark"):
+                if ck in clean and clean.get(ck) is not None and not isinstance(clean.get(ck), bool):
+                    raise SystemExit("sources[%s].clean.%s 必须是 true/false（收到 %r）"
+                                     % (sid, ck, clean.get(ck)))
     for ln in lines:
         shot = ln.get("shot")
         if not shot:
@@ -1366,14 +1399,20 @@ def transcribe(media, work, *, model="small", lang="zh", force=False,
                allow_missing=False, source_id=None):
     """转写音轨/视频 -> work/transcripts/<key>.json，带内容指纹缓存。
 
-    缓存键 = 文件名 + 大小 + mtime + 模型 + 语种。改素材或换模型都不会复用旧转写
-    （"文件存在就用"这种缓存是会骗人的，TTS 那边踩过一次）。
+    缓存键 = 解析后的绝对路径 + 大小 + mtime_ns + 模型 + 语种。改素材或换模型都不会
+    复用旧转写（"文件存在就用"这种缓存是会骗人的，TTS 那边踩过一次）。
+    必须带路径：只按 basename+size+mtime 时，两个目录下同名同大小且恰好同一秒 mtime 的
+    文件会撞键，第二个文件直接拿到第一个的转写（src 还指着另一个文件）。
     """
     media = Path(media)
     if not media.exists():
         raise SystemExit("要转写的文件不存在：%s" % media)
     st = media.stat()
-    key = _cache_key([media.name, st.st_size, int(st.st_mtime), model, lang])
+    try:
+        resolved = str(media.resolve())
+    except OSError:
+        resolved = os.path.abspath(str(media))
+    key = _cache_key([resolved, st.st_size, st.st_mtime_ns, model, lang])
     out = Path(work) / "transcripts" / (key + ".json")
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists() and not force:

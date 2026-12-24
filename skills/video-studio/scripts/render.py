@@ -193,6 +193,11 @@ def _scene_chunk_stamp(tl, script, scenes_path, idx, f0, f1, crf, preset, engine
     script_slim = {k: script.get(k)
                    for k in ("video", "subtitle", "_total", "title", "end_text")
                    if script.get(k) is not None}
+    # _no_subs 是烧录开关：同一段带字幕/不带字幕的帧完全不同，必须进指纹
+    # （否则先 --resume 出过带字幕的段、再 --no-subs --resume 会直接复用旧段）。
+    # 只在为真时写入：_no_subs=False 与未设置应与历史指纹一致（旧段仍可复用）。
+    if script.get("_no_subs"):
+        script_slim["_no_subs"] = True
     payload = dict(f0=int(f0), f1=int(f1), fps=int(tl["fps"]), frames=int(tl["frames"]),
                    crf=int(crf), preset=str(preset), engine=str(engine),
                    scenes=_file_sha1(scenes_path),
@@ -892,12 +897,15 @@ def st_layout(script, work, lines=None):
         print("   [WARN] 验收帧没算出来（阶段仍继续，--stage review 会因此报错）：%s" % e)
     json.dump(tl, open(os.path.join(work, "timeline.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=1)
-    n_srt = K.write_srt(tl["scenes"], os.path.join(work, "sub.srt"))
+    _max_hold = script.get("sub_max_hold")
+    # 外挂字幕与烧录字幕必须同一窗口：render 的烧录分支读 script["sub_max_hold"]，
+    # 以前写 srt/ass 没传 max_hold，成片字幕被钳短、外挂字幕却仍显示到句尾。
+    n_srt = K.write_srt(tl["scenes"], os.path.join(work, "sub.srt"), max_hold=_max_hold)
     _lint_srt(work, tl)
     # 同上：设计计划自带 theme，不能假定 theme_id 一定在内置表里（见 _theme_for 的注释）
     # 没有内置主题表：theme 必须由计划自带（design 路径一定有）
     theme = (plan.get("theme") if not plan["legacy"] else None)
-    n_ass = K.write_ass(tl["scenes"], os.path.join(work, "sub.ass"), theme=theme)
+    n_ass = K.write_ass(tl["scenes"], os.path.join(work, "sub.ass"), max_hold=_max_hold, theme=theme)
     print("   总时长 %.2fs / %d 帧 / %d 段 / srt %d 条 / ass %d 条"
           % (tl["total"], tl["frames"], len(tl["scenes"]), n_srt, n_ass))
     # 安全区自查：字幕一旦越界，mux 前就能发现
@@ -1025,12 +1033,16 @@ def _apply_type_hold(tl, script, plan):
     shift = 0.0
     applied = {}
     for s in scenes:
+        # 本轮已经累计的停留必须平移**每一段**（不只是后面也有 hold 的段）：
+        # 以前 _shift_scene 写在 `if s["id"] in raw_holds` 里，chart 之后紧跟的
+        # hero/statement/quote 不进 raw_holds -> 它的 start/end 不动，与前一段
+        # 延长后的 end 重叠；再后面那一段又只补上它自己的 hold，偏移越滚越少。
+        if shift:
+            _shift_scene(s, shift)
         if s["id"] in raw_holds:
             stype, extra = raw_holds[s["id"]]
             # 与旧实现同序的舍入：先 round(extra*_k, 3) 得 hold_type，再累计。
             h = round(extra * _k, 3) if _k < 1.0 else extra
-            if shift:
-                _shift_scene(s, shift)
             s["end"] = round(float(s["end"]) + h, 4)
             s["hold_type"] = round(h, 3)
             applied[s["id"]] = (stype, round(h, 3))
@@ -2508,9 +2520,14 @@ def _qa_gates(lg, rep, deep, tl, work):
         si = deep.get("sync_info") if isinstance(deep.get("sync_info"), dict) else {}
         judged = si.get("judged")
         n_cues = int(si.get("cues") or 0)
+        # qa_frames 在 cues 缺失/无 cue 时给出 judged=0 + blockers（为什么没判）；它比
+        # “n_cues==0”优先：没有 cues 时旧逻辑落到 else 的「同步查了 0 条」并把 G9 记 pass。
+        blockers = si.get("blockers") if isinstance(si.get("blockers"), list) else []
         # 子项状态要如实进 detail：同步一条都没判时绝不能写成「同步超差 0」冒充通过。
         if judged is None:
             sync_note = "同步未判（没有 sync_info）"
+        elif blockers:
+            sync_note = "同步未判（%s）" % blockers[0]
         elif n_cues > 0 and int(judged or 0) <= 0:
             sync_note = "同步未判（%d 条 cue 中 0 条可判定：缺 visual_at/events）" % n_cues
         else:
@@ -2528,7 +2545,7 @@ def _qa_gates(lg, rep, deep, tl, work):
         ok9 = n_err == 0
         detail9 = "问题 %d 条（闪烁候选 %d 已按符号一致度分档）· 空窗 %d · 同步超差 %d（%s）" % (
             n_err, nf, nb, ns, sync_note) + warn_note
-        sync_unjudged = (n_cues > 0 and int(judged or 0) <= 0) or judged is None
+        sync_unjudged = bool(blockers) or (n_cues > 0 and int(judged or 0) <= 0) or judged is None
         if ok9 and sync_unjudged and os.environ.get("QA_REQUIRE_SYNC"):
             # 与 SKILL 的 QA_REQUIRE_SYNC 同义：要求"真的查过"，而不是"没报错"
             lg.fail("G9", "帧级深检（闪烁/空窗/同步超差）",
@@ -3584,9 +3601,18 @@ def st_review(tl, work, script, out_mp4, report_path=""):
             import reviewscore as RS
             with open(receipt, encoding="utf-8") as fh:
                 payload = json.load(fh)
-            _dims0 = payload.get("dimensions") if isinstance(payload, dict) and isinstance(payload.get("dimensions"), dict) else {}
-            _is_template = (isinstance(payload, dict) and not isinstance(payload.get("claimed"), dict)
-                            and not (payload.get("issues") or [])
+            # 模板判据与 reviewloop.score 同口径（空模板守卫）：读**解包后的 body**，且只把
+            # carried is True 的种子 issues 视为“还没作答”——第 2 轮模板自带种子问题，
+            # 旧判据 `issues 非空 = 已填写` 会把它送进 RL.score → RECEIPT_TEMPLATE_UNSCORED
+            # → 被当成评分不通过记 R1 fail。
+            _body0 = payload
+            if isinstance(payload, dict) and "dimensions" not in payload and isinstance(payload.get("review"), dict):
+                _body0 = payload["review"]
+            _dims0 = _body0.get("dimensions") if isinstance(_body0, dict) and isinstance(_body0.get("dimensions"), dict) else {}
+            _issues0 = _body0.get("issues") if isinstance(_body0, dict) and isinstance(_body0.get("issues"), list) else []
+            _seeded_only0 = all(isinstance(it, dict) and it.get("carried") is True for it in _issues0)
+            _is_template = (isinstance(_body0, dict) and not isinstance(_body0.get("claimed"), dict)
+                            and _seeded_only0
                             and all((not isinstance(v, dict)) or v.get("score") is None for v in _dims0.values()))
             use_loop = os.path.exists(os.path.join(outdir, "LOOP.json")) \
                 or (isinstance(payload, dict) and isinstance(payload.get("loop"), dict))
@@ -3600,7 +3626,14 @@ def st_review(tl, work, script, out_mp4, report_path=""):
                 import reviewloop as RL
                 score_payload = RL.score(work=work)
                 codes = score_payload.get("codes") or []
-                if not score_payload.get("passed"):
+                if "RECEIPT_TEMPLATE_UNSCORED" in codes:
+                    # 与 reviewloop 单一口径：未填写的模板（含第 2 轮的 carried 种子模板）不是
+                    # “评分不通过”。RL.score 本身不写盘/不归档/不消耗轮次；这里也不改 R1、
+                    # 不打印“不通过”、不覆盖 SCORE.json，只按模板待填提示。
+                    score_payload = None
+                    score_note = "回执模板已发放、尚未评分（评审者填写 dimensions/claimed 后再运行 score）"
+                    print("   [note]", score_note)
+                elif not score_payload.get("passed"):
                     score_note = "闭环复算不通过（%s 分，阻断 %s，codes=%s）-> %s" % (
                         score_payload.get("weighted_score"),
                         (score_payload.get("blocking") or ["无"])[:3], codes[:4], score_json)
@@ -4295,16 +4328,35 @@ def run_batch(a):
             cmd += ["--segments", ",".join(str(int(x)) for x in a.segments)]
         if getattr(a, "segments", None) or getattr(a, "only_stale", False):
             cmd.append("--resume")
+        # 逐条也成立的开关必须全部透传（CLI 写了什么，子进程就该收到什么）：
+        # 以前 --qa-quick/--no-asr/--no-publish/--deterministic/--llm-*/--reset-segments/
+        # --frame-chunks/--no-subs/--only-stale 只被父进程解析，批量下静默失效。
         for _flag, _on in (("--resume", a.resume),
+                           ("--no-subs", getattr(a, "no_subs", False)),
+                           ("--frame-chunks", getattr(a, "frame_chunks", False)),
+                           ("--reset-segments", getattr(a, "reset_segments", False)),
+                           ("--only-stale", getattr(a, "only_stale", False)),
                            ("--force-tts", a.force_tts),
                            ("--force-music", a.force_music),
                            ("--strict-stale", a.strict_stale),
                            ("--allow-stale", a.allow_stale),
                            ("--no-gate", a.no_gate),
                            ("--require-proposal", a.require_proposal),
-                           ("--strict-scenes", a.strict_scenes)):
+                           ("--strict-scenes", a.strict_scenes),
+                           ("--qa-quick", getattr(a, "qa_quick", False)),
+                           ("--no-asr", getattr(a, "no_asr", False)),
+                           ("--no-publish", getattr(a, "no_publish", False)),
+                           ("--deterministic", getattr(a, "deterministic", False))):
             if _on:
                 cmd.append(_flag)
+        # 带数值的路由参数：0 是合法覆盖值（--llm-cache-min 0 / --llm-output-budget 0），
+        # 不能用真假值判断，否则显式 0 会被悄悄丢掉、子进程按默认值跑。
+        if getattr(a, "llm_routing", ""):
+            cmd += ["--llm-routing", str(a.llm_routing)]
+        if getattr(a, "llm_cache_min", None) is not None:
+            cmd += ["--llm-cache-min", str(a.llm_cache_min)]
+        if getattr(a, "llm_output_budget", None) is not None:
+            cmd += ["--llm-output-budget", str(a.llm_output_budget)]
         t0 = time.time()
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace")
@@ -4707,6 +4759,7 @@ def main():
                                         ("--stills", bool(a.stills)),
                                         ("--script", a.script != "film.json"),
                                         ("--scenes", bool(a.scenes)),
+                                        ("--plate", bool(a.plate)),
                                         ("--out", a.out != "out/film.mp4"),
                                         ("--work", a.work != "work")) if on]
         if _clash:

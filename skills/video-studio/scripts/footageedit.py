@@ -249,6 +249,12 @@ def cut_shots(footage, edl, work, *, crf=16, preset="veryfast"):
     out = []
     cum = 0.0
     for i, s in enumerate(edl["shots"]):
+        # edl.json 可以手改/来自别的工具：id 会进 segs/<n>_<id>.mp4 文件名，必须在落盘前
+        # 和 sources[].id 同口径校验（load_footage 已守正常路径，这里守被改过的 EDL）。
+        if not footagekit.valid_id(s.get("id")):
+            raise SystemExit("[cut] 第 %02d 镜的 id=%r 非法：只允许字母、数字、下划线、点、连字符"
+                             "（^[A-Za-z0-9_.-]+$）。edl.json 被手改过？改回合法 id 再切"
+                             % (i, s.get("id")))
         src = footagekit.source_path(footage, srcs[s["source"]])
         if not src.exists():
             raise SystemExit("[cut] 素材不存在：%s（source=%s，先跑 --stage fetch）"
@@ -465,7 +471,13 @@ def mix_tracks(tts_rows, timeline, cut_rows, footage, work):
     if music_gain > 0:
         mf = audio.get("music_file")
         if mf:
-            add(mf, 0.0, music_gain, loop=True, dest=music_bus,
+            # 相对路径以 footage.json 所在目录（load_footage 写入 _base）为基准，与零素材线
+            # filmkit.music_file_path 的口径一致；不能按 cwd 解析——同一份配置换目录运行
+            # （如 --footage proj/footage.json）会找不到配乐或拿到 cwd 下同名的另一首。
+            mf_path = Path(str(mf))
+            if not mf_path.is_absolute():
+                mf_path = Path(str(footage.get("_base") or ".")) / mf_path
+            add(str(mf_path), 0.0, music_gain, loop=True, dest=music_bus,
                 label="audio.music_file（footage.json 指定的配乐）")
         else:
             mpath = work / "music.wav"

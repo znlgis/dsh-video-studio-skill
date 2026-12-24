@@ -924,10 +924,33 @@ def _metric(pass_, warn_):
             "status": "skipped", "detail": "未执行", "min": None}
 
 
+def _finite_threshold(value, name):
+    """阈值必须是有限实数。NaN 与任何数比较都是 False，会让 _grade 恒判 pass——
+    必须在这里拒绝，而不是把"比较全不成立"当成"通过"（与 qa_metrics 的 NaN 口径一致）。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("%s 必须是有限实数，收到 %r" % (name, value)) from None
+    if not math.isfinite(v):
+        raise ValueError("%s 必须是有限实数，收到 %r（NaN/inf 会让阈值比较恒为 False）"
+                         % (name, value))
+    return v
+
+
 def _grade(score, pass_, warn_) -> str:
-    if score < float(pass_):
+    # 阈值非有限直接报错（fail-closed）；分数非有限记 fail：NaN 分数说明 VMAF 数据坏了，
+    # 绝不能因为 score < threshold 恒为 False 而落到 pass。
+    p = _finite_threshold(pass_, "pass")
+    w = _finite_threshold(warn_, "warn")
+    try:
+        s = float(score)
+    except (TypeError, ValueError):
         return "fail"
-    if score < float(warn_):
+    if not math.isfinite(s):
+        return "fail"
+    if s < p:
+        return "fail"
+    if s < w:
         return "warn"
     return "pass"
 
@@ -940,6 +963,12 @@ def report(film_mp4, tl, scenes_mod, script, *, mode="full", out_json=None,
     """全片 VMAF/SSIM 门禁（详见模块 docstring 的"契约"与"三档语义"）。"""
     t_start = time.perf_counter()
     log = log or (lambda *_a, **_k: None)
+    # 阈值入口校验：NaN/inf 会让所有 < 比较恒 False → _grade 恒 pass / gate 恒 pass。
+    # filmcheck 现在拒收 NaN，但 qavmaf 是公开 API / CLI（--vmaf-pass nan），必须自己兜底。
+    vmaf_pass = _finite_threshold(vmaf_pass, "vmaf_pass")
+    vmaf_warn = _finite_threshold(vmaf_warn, "vmaf_warn")
+    ssim_pass = _finite_threshold(ssim_pass, "ssim_pass")
+    ssim_warn = _finite_threshold(ssim_warn, "ssim_warn")
     mode = str(mode or "full").strip().lower()
     if mode not in ("full", "sample"):
         raise ValueError("mode 只能是 full / sample（收到 %r）" % (mode,))
@@ -1596,6 +1625,29 @@ def draw_frame(scene, t_local, dur, t_global, script, frame):
             ok = (rep["gate"]["status"] == "fail" and "16:9" in msg)
             return ok, rep["gate"]["detail"]
 
+        def c_bad_thresholds():
+            """NaN/inf 阈值不得被当成通过（_grade 曾经因 NaN 比较恒 False 恒 pass）。"""
+            for v in (float("nan"), float("inf"), float("-inf"), "abc"):
+                try:
+                    _grade(50.0, v, 96.0)
+                except ValueError:
+                    pass
+                else:
+                    return False, "_grade(50, %r, 96) 没有拒绝非有限阈值" % (v,)
+            if _grade(float("nan"), 92.0, 96.0) != "fail":
+                return False, "NaN 分数应记 fail（不能落到 pass）"
+            try:
+                report(os.path.join(tmp, "nope.mp4"), tl, mod, script, vmaf_pass=float("nan"))
+            except ValueError:
+                pass
+            else:
+                return False, "report(vmaf_pass=nan) 应抛 ValueError（当前会恒判 pass）"
+            # 合法阈值仍按原区间判：50 < 92 -> fail；94 -> warn；97 -> pass
+            if _grade(50.0, 92.0, 96.0) != "fail" or _grade(94.0, 92.0, 96.0) != "warn" \
+                    or _grade(97.0, 92.0, 96.0) != "pass":
+                return False, "合法阈值分档被改动"
+            return True, "NaN/inf 阈值被 ValueError 拒绝；NaN 分数 fail；92/96 分档不变"
+
         # 依赖 VMAF **分数**的检查：本机 ffmpeg 不带 libvmaf 时只能 SKIP
         # （没分数就没法判"高/低/区分度"）。它们被单独列出来，是为了让
         # "环境不具备"和"代码坏了"在输出上永远分得开。
@@ -1620,6 +1672,7 @@ def draw_frame(scene, t_local, dur, t_global, script, frame):
         check("上采样成片 -> fail（不是合法交付）", c_upscale_fail)
         check("成片尺寸与 timeline.video 声明不符 -> fail", c_declared_fail)
         check("非 16:9 成片 -> fail", c_aspect_fail)
+        check("阈值 NaN/inf 必须拒绝（不能恒 pass）", c_bad_thresholds)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

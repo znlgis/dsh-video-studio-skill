@@ -32,6 +32,7 @@ from __future__ import annotations
 import os
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -570,6 +571,14 @@ def _check(val, rule, path, rep, ctx):
         return
 
     if isinstance(val, (int, float)) and not isinstance(val, bool):
+        # NaN / Infinity 是 json.loads 默认接受的扩展字面量（标准 JSON 不允许，但 Python
+        # 侧照单全收），而 NaN 与任何 min/max 比较都恒为 False —— 只查上下界会把
+        # qa.vmaf.pass=NaN 这类配置静默放行，下游 qavmaf._grade 的 `<` 也全为 False → 恒 pass。
+        # 这类非有限值没有可比的语义，直接报 error 并停止后续范围判断。
+        if isinstance(val, float) and not math.isfinite(val):
+            rep.err(path, "必须是有限实数（收到 %r）：NaN / Infinity 会让所有阈值比较恒为 False，"
+                           "下游门禁会静默失效（请改成合法数值）" % (val,), "not_finite")
+            return
         if rule.get("positive") and val <= 0:
             rep.err(path, "必须大于 0（收到 %r；bpm 这类字段也可以写 \"auto\"）" % val, "bad_range")
         if rule.get("min") is not None and val < rule["min"]:
@@ -1064,11 +1073,67 @@ def _default_path():
     return None
 
 
+
+def _selftest():
+    """纯内存自检：数值规则必须拒绝 NaN/Infinity，且不误伤合法值与超大整数。"""
+    def run(raw, path="$"):
+        data = json.loads(raw)
+        rep = Report()
+        _check(data, SCRIPT_SPEC, path, rep, {"timeline": None})
+        return rep
+
+    cases = [
+        ('{"title":"t","lines":[{"id":"l01","text":"x"}],"qa":{"vmaf":{"pass":NaN}}}',
+         "$.qa.vmaf.pass"),
+        ('{"title":"t","lines":[{"id":"l01","text":"x"}],"qa":{"vmaf":{"warn":Infinity}}}',
+         "$.qa.vmaf.warn"),
+        ('{"title":"t","lines":[{"id":"l01","text":"x"}],"sfx":{"cues":[{"at":"l01","type":"impact","gain":-Infinity}]}}',
+         "$.sfx.cues[0].gain"),
+        ('{"title":"t","lines":[{"id":"l01","text":"x","hold":NaN}]}',
+         "$.lines[0].hold"),
+    ]
+    ok = 0
+    failures = []
+    for raw, path in cases:
+        try:
+            rep = run(raw)
+        except Exception as e:
+            failures.append("%s 抛异常 %s: %s" % (path, type(e).__name__, e))
+            continue
+        hits = [e for e in rep.errors if e.get("path") == path and e.get("code") == "not_finite"]
+        if not hits:
+            failures.append("%s 没报 not_finite（errors=%r）" % (path, rep.errors[:2]))
+        else:
+            ok += 1
+    # 合法阈值仍通过
+    good = run('{"title":"t","lines":[{"id":"l01","text":"x"}],'
+               '"qa":{"vmaf":{"pass":92.0,"warn":96.0}}}', "$")
+    if good.errors:
+        failures.append("合法阈值被拒：%r" % good.errors[:2])
+    else:
+        ok += 1
+    # 超大整数（JSON 合法整数）不能因为 float 转换 OverflowError 而崩，也不该报 not_finite
+    try:
+        big = run('{"title":"t","lines":[{"id":"l01","text":"x"}],'
+                  '"sfx":{"cues":[{"at":"l01","type":"impact","gain":' + ('9' * 400) + '}]}}', "$")
+        if big.errors:
+            failures.append("超大整数被误拒：%r" % big.errors[:2])
+        else:
+            ok += 1
+    except Exception as e:
+        failures.append("超大整数抛异常 %s: %s" % (type(e).__name__, e))
+    for f in failures:
+        print("  FAIL " + f)
+    print("filmcheck --selftest: PASS %d / FAIL %d" % (ok, len(failures)))
+    return 0 if not failures else 1
+
+
 def main(argv=None):
     _setup_stdio()
     ap = argparse.ArgumentParser(
         description="film.json 契约校验器（未知键 WARN + 枚举/范围 ERROR + 跨字段对账）")
     ap.add_argument("path", nargs="?", default="", help="film.json 路径（缺省找 cwd/film.json）")
+    ap.add_argument("--selftest", action="store_true", help="纯内存自检（NaN/Inf 数值规则）")
     ap.add_argument("--strict", action="store_true", help="warning 也算失败（退出码 1）")
     ap.add_argument("--layout", default="", choices=("", "landscape", "portrait"),
                     help="画布布局：landscape=1920x1080（默认）；portrait=1080x1920"
@@ -1078,6 +1143,8 @@ def main(argv=None):
     ap.add_argument("--scenes", default="",
                     help="自定义渲染器 scenes.py（缺省读技能内置 assets/scenes.py）")
     args = ap.parse_args(argv)
+    if args.selftest:
+        return _selftest()
     global _SCENES_PATH
     if args.scenes:
         _SCENES_PATH = Path(args.scenes).expanduser().resolve()

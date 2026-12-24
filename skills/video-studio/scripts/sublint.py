@@ -230,16 +230,25 @@ def weighted_cues(text, start, end, *, max_chars=MAX_CHARS_PER_LINE, min_dur=0.4
         return [dict(text=pieces[0], start=t0, end=t1)]
     weights = [max(0.5, disp_len(_strip_punct(p))) for p in pieces]
     wsum = sum(weights)
-    if total < min_dur * len(pieces):
+    n = len(pieces)
+    if total < min_dur * n:
         return [dict(text=str(text or "").strip(), start=t0, end=t1)]
+    # 先把每条的保底 min_dur 扣掉，再把剩余时长按权重分给所有条。
+    # 旧实现先按原权重给前面的条分时长、不足 min_dur 时再把 cur 直接抬到 +min_dur，
+    # 但后面仍按原 total 的比例累加 → cur 可越过 t1，最后一条只把 end 改回 t1，
+    # 得到 start>end 的负时长尾条（实测 total=1.25 权重 1/7/2 → -0.025s）。
+    # 单趟分配 + 尾部兜底（不足处从前面已分配的余量里挤？不，这里直接按剩余配额夹紧）：
+    extra = total - min_dur * n
+    raw = [min_dur + extra * (w / wsum) for w in weights]
     out, cur = [], t0
-    for i, (p, w) in enumerate(zip(pieces, weights)):
-        if i == len(pieces) - 1:
+    for i, p in enumerate(pieces):
+        if i == n - 1:
             nxt = t1
         else:
-            nxt = cur + total * (w / wsum)
-        if nxt - cur < min_dur:
-            nxt = min(t1, cur + min_dur)
+            # 前面已经为后面每条预留 min_dur；这里再夹一次防止浮点误差把尾条挤成负的。
+            remains_min = min_dur * (n - 1 - i)
+            nxt = min(t1 - remains_min, cur + raw[i])
+            nxt = max(cur, nxt)
         out.append(dict(text=p, start=round(cur, 3), end=round(nxt, 3)))
         cur = nxt
     if out:
@@ -331,6 +340,18 @@ def _selftest():
         got = weighted_cues("一二三四五六。七八九十", 0.0, 0.2, max_chars=4)
         assert len(got) == 1, "总时长不足时必须退回一条整句：%r" % got
 
+    def t_weighted_no_negative():
+        # 回归：权重 1/7/2、总时长 1.25 曾产生 [0.4, 0.875, -0.025] 的负时长尾条。
+        txt = "甲。乙乙乙乙乙乙乙。丙丙"
+        for total in (1.2, 1.25, 1.3, 2.0, 5.0):
+            got = weighted_cues(txt, 0.0, total, max_chars=8, min_dur=0.4)
+            durs = [c["end"] - c["start"] for c in got]
+            assert all(d > 0 for d in durs), "出现非正时长：%r（total=%r）" % (durs, total)
+            assert abs(got[0]["start"]) < 1e-9 and abs(got[-1]["end"] - total) < 1e-9, got
+            for a, b in zip(got, got[1:]):
+                assert b["start"] >= a["end"] - 1e-9, "首尾重叠：%r / %r" % (a, b)
+            assert "".join(c["text"] for c in got) == txt, "拆条丢字/改字：%r" % got
+
     def t_portrait_limit():
         rows = lint_cues([dict(index=1, start=0.0, end=2.0, text="一" * 14)], max_chars=12)
         assert any(r["code"] == "line_too_long" for r in rows), "竖屏 12 字必须生效"
@@ -348,6 +369,7 @@ def _selftest():
         ("坏块报错并指块号", t_parse_bad_block),
         ("SRT 正常解析", t_parse_ok),
         ("按字数分配时长", t_weighted),
+        ("权重分配不产生负时长/重叠尾条", t_weighted_no_negative),
         ("总时长不足退回整句", t_weighted_too_short),
         ("竖屏 12 字阈值", t_portrait_limit),
     ]:

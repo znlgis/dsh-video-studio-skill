@@ -62,6 +62,7 @@ CI_CHECK = os.path.join(ROOT, "tools", "ci_check.py")
 MUT_DIR = os.path.join(ROOT, "tools", "mutants")
 TARGETS_JSON = os.path.join(MUT_DIR, "targets.json")
 BENCHED_JSON = os.path.join(MUT_DIR, "benched.json")
+SCOPE_JSON = os.path.join(MUT_DIR, "scope.json")
 REPORT_JSON = os.path.join(ROOT, "work", "falsify-report.json")
 
 # 判据本体与测试本体不许被 mutant 改：能改测试的变异测试是"自证通过"。
@@ -166,7 +167,7 @@ def load_mutants(group=None):
     if not os.path.isdir(MUT_DIR):
         return mutants
     for fn in sorted(os.listdir(MUT_DIR)):
-        if not fn.endswith(".json") or fn in ("targets.json", "benched.json"):
+        if not fn.endswith(".json") or fn in ("targets.json", "benched.json", "scope.json"):
             continue
         data = json.load(open(os.path.join(MUT_DIR, fn), encoding="utf-8"))
         rows = data.get("mutants") if isinstance(data, dict) else data
@@ -184,6 +185,83 @@ def load_benched():
         return []
     data = json.load(open(BENCHED_JSON, encoding="utf-8"))
     return data.get("benched", data if isinstance(data, list) else [])
+
+
+def load_scope_config(path=None):
+    """读取显式责任矩阵 tools/mutants/scope.json（与 mutants 声明无关）。
+
+    格式：{"schema": 1, "jobs": {<job>: {"groups": [...], "targets": [...]}}}。
+    旧实现把 `--scope` 定义成"本次选中 mutant 的 targets 并集"，于是新增的目标只要没有
+    任何 mutant 声明，就永远不在责任范围内（UNCOVERED 恒 0）——那是假绿。现在范围只来自
+    这份显式配置；配置缺失/格式错直接报错，不回落成从 mutants 反推。
+    """
+    p = path or SCOPE_JSON
+    if not os.path.isfile(p):
+        raise ValueError("缺 scope 配置：%s（--scope 需要显式的责任矩阵，不能从选中 mutants 反推）" % p)
+    try:
+        with open(p, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ValueError("scope 配置读不了/不是合法 JSON：%s" % exc) from None
+    if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("jobs"), dict) or not data["jobs"]:
+        raise ValueError("scope 配置格式不对：需要 {schema: 1, jobs: {name: {groups: [...], targets: [...]}}}")
+    jobs = {}
+    for name, spec in data["jobs"].items():
+        if not isinstance(name, str) or not name or name == "all":
+            raise ValueError("scope.jobs 的 job 名必须是非空字符串且不能叫 all：%r" % (name,))
+        if not isinstance(spec, dict):
+            raise ValueError("scope.jobs.%s 必须是对象" % name)
+        groups, targets = spec.get("groups"), spec.get("targets")
+        if not isinstance(groups, list) or not all(isinstance(g, str) and g for g in groups):
+            raise ValueError("scope.jobs.%s.groups 必须是非空字符串数组" % name)
+        if not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets):
+            raise ValueError("scope.jobs.%s.targets 必须是非空字符串数组" % name)
+        if len(set(groups)) != len(groups):
+            raise ValueError("scope.jobs.%s.groups 有重复项" % name)
+        if len(set(targets)) != len(targets):
+            raise ValueError("scope.jobs.%s.targets 有重复项" % name)
+        jobs[name] = {"groups": list(groups), "targets": list(targets)}
+    return jobs
+
+
+def scope_problems(jobs, target_index, mutants):
+    """核对显式 scope 配置与当前 targets/mutants 的一致性；返回问题列表（空=通过）。
+
+    三类硬约束：
+      1. 所有 job 的 targets 并集必须恰好覆盖当前枚举出的全部目标（不能漏）。
+      2. scope 里不能有枚举不存在的目标（改 ID 后忘了改 scope 会立刻报）。
+      3. mutants 自己声明的 target 必须都存在于枚举结果里（拼错 target 会立刻报，
+         不再出现"声明了一个不存在的目标却显示已证伪"的虚高）。
+    注意这里只做校验，不把 mutants 的声明写回 scope。各 job 的分工（如 gamma 的 sc
+    目标归 repo、alpha/beta 的同名目标归 skill）以 scope.json 的 targets 为准。
+    """
+    universe = set(target_index)
+    group_targets = {}
+    for m in mutants:
+        g = str(m.get("group"))
+        group_targets.setdefault(g, set()).update(resolve_targets(m))
+    problems = []
+    declared = set()
+    for ts in group_targets.values():
+        declared |= ts
+    unknown_declared = sorted(declared - universe)
+    if unknown_declared:
+        problems.append("mutants 声明了枚举中不存在的目标：%s" % ", ".join(unknown_declared[:12]))
+    union = set()
+    for name, spec in jobs.items():
+        ts = set(spec["targets"])
+        union |= ts
+        unknown = sorted(ts - universe)
+        if unknown:
+            problems.append("scope.jobs.%s 含枚举中不存在的目标：%s" % (name, ", ".join(unknown[:12])))
+        for g in spec["groups"]:
+            if g not in group_targets:
+                problems.append("scope.jobs.%s 列出的 group=%r 没有任何 mutant" % (name, g))
+    missing = sorted(universe - union)
+    if missing:
+        problems.append("scope 各 job 的 targets 并集漏了 %d 个枚举目标：%s"
+                        % (len(missing), ", ".join(missing[:20])))
+    return problems
 
 
 def _sha256(path):
@@ -232,6 +310,32 @@ def _case_run(scratch, selector, timeout):
 
 def _ci_run(scratch, timeout):
     return _run([PY, os.path.join(scratch, "tools", "ci_check.py")], scratch, timeout)
+
+
+def _script_argv(argv, scratch):
+    """把 script probe 的 argv 变成真实命令行：@python -> sys.executable；相对脚本路径按副本根。
+
+    显式写 "python" 在 Windows 上可能不存在；"@python" 让自证/CI 始终用启动本工具的
+    同一个解释器。argv[1:] 里以 tools/ 或 skills/ 开头的相对路径补成副本内绝对路径，
+    其余原样传给被测脚本。
+    """
+    out = []
+    for i, token in enumerate(list(argv or [])):
+        s = str(token)
+        if i == 0:
+            out.append(PY if s == "@python" else s)
+            continue
+        if s.startswith(("tools/", "skills/")) or s.startswith(("tools\\", "skills\\")):
+            out.append(os.path.join(scratch, *s.replace("\\", "/").split("/")))
+        else:
+            out.append(s)
+    return out
+
+
+def _script_baseline(scratch, probe, timeout):
+    """script 探针基线：未注入时必须 rc=0；否则探针自己坏了，注入后的红不能算 KILLED。"""
+    r = _run(_script_argv(probe.get("argv"), scratch), scratch, timeout)
+    return r, r["rc"] == 0
 
 
 SUMMARY_RE = re.compile(r"PASS (\d+) / FAIL (\d+) / SKIP (\d+)")
@@ -355,8 +459,13 @@ def _target_failed(scratch, meta, probe, timeout):
                   for line in r["out"].splitlines())
         return r, (r["rc"] != 0 and hit)
     if probe["kind"] == "script":
-        r = _run(probe["argv"], scratch, timeout)
-        return r, (r["rc"] != 0)
+        r = _run(_script_argv(probe.get("argv"), scratch), scratch, timeout)
+        # 语法炸/import 崩也会 rc!=0：可选的 fail_must 子串把"被测判据真的报红"与
+        # "探针自己崩了"分开（script probe 用于 CI 都不跑的接线层，如 render 的 G17）。
+        marker = probe.get("fail_must")
+        if r["rc"] == 0:
+            return r, False
+        return r, (not isinstance(marker, str) or not marker or marker in (r["out"] or ""))
     raise ValueError("unknown probe kind: %r" % (probe,))
 
 
@@ -409,21 +518,12 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
     if not probe:
         verdict["detail"] = "无法推断 probe（ledger 目标必须显式写 probe）"
         return verdict
-    env_skip = bool(mutant.get("env_skip_aware"))
-    if env_skip:
-        baseline_ok = _baseline_runnable(scratch, probe, timeout)
-        if baseline_ok is None:
+    if probe["kind"] == "script":
+        br, baseline_ok = _script_baseline(scratch, probe, timeout)
+        if not baseline_ok:
             verdict["verdict"] = "DIRTY"
-            verdict["detail"] = "基线探针自身崩溃/非零退出/缺汇总行，不能按缺依赖记 ENV_SKIP"
-            verdict["elapsed"] = round(time.time() - t0, 2)
-            return verdict
-        if baseline_ok is False:
-            verdict["verdict"] = "ENV_SKIP"
-            verdict["eventual"] = "这台机器缺依赖，基线探针本身就没跑起来（SKIP != 通过，也不等于假门禁）"
-            verdict["elapsed"] = round(time.time() - t0, 2)
-            return verdict
-    # 只记"这次真的被 probe 的那个目标"被杀死了：plural targets 共享一个 probe 时，
-    # 把 targets 全部算 killed 会让覆盖率虚高（复核 agent 实测 sc:20+sc:21 只跑 20 却记 2）。
+            verdict["detail"] = "script 探针基线未通过（未注入时 rc=%s）：%s" % (
+                br["rc"], (br.get("out") or "").strip().splitlines()[-1][:160] if br.get("out") else "")
     probed = None
     for t in resolve_targets(mutant):
         meta = target_index.get(t) or {}
@@ -442,12 +542,18 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
         return verdict
     test_hashes = {p: _sha256(os.path.join(scratch, p)) for p in
                    ("skills/video-studio/scripts/selfcheck.py", "tools/ci_check.py")}
+    env_skip = bool(mutant.get("env_skip_aware"))
+    patched_bytes = src_before.decode("utf-8").replace(find, repl, 1).encode("utf-8")
     try:
         with open(path, "wb") as fh:
-            fh.write(src_before.decode("utf-8").replace(find, repl, 1).encode("utf-8"))
+            fh.write(patched_bytes)
         # 只有 .py 需要编译：对 README / schema 做 py_compile 会把正常文本记成 SyntaxError。
         if path.endswith(".py"):
-            comp = _run([PY, "-m", "py_compile", path], scratch, 120)
+            # 用内存 compile 做语法检查，不写 __pycache__：py_compile 会为**变异后的**源码落 .pyc，
+            # 随后还原 src_before 跑基线时若文件大小与 mtime（秒）都没变，Python 会命中这份
+            # 变异字节码，把正常基线误判成失败（--env-skip 下大量 DIRTY，实测 14 条）。
+            comp = _run([PY, "-c", "import sys; p=sys.argv[1]; compile(open(p,'rb').read(), p, 'exec')", path],
+                        scratch, 120)
             if comp["rc"] != 0:
                 verdict["verdict"] = "DIRTY"
                 lines = comp["out"].strip().splitlines()
@@ -457,6 +563,25 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
             if _sha256(os.path.join(scratch, p)) != h:
                 verdict["verdict"] = "DIRTY"
                 verdict["detail"] = "测试文件被改动：" + p
+                return verdict
+        if env_skip:
+            # 基线（未注入）必须用**原文件**跑，所以先还原、跑完再重新打补丁；
+            # 该判断必须放在补丁语法编译之后——否则语法炸的补丁在缺 ffmpeg 的机器上会先命中
+            # “基线 ENV_SKIP”而被放过（自测 broken/lying 在无 ffmpeg 环境实测假绿）。
+            with open(path, "wb") as fh:
+                fh.write(src_before)
+            baseline_ok = _baseline_runnable(scratch, probe, timeout)
+            with open(path, "wb") as fh:
+                fh.write(patched_bytes)
+            if baseline_ok is None:
+                verdict["verdict"] = "DIRTY"
+                verdict["detail"] = "基线探针自身崩溃/非零退出/缺汇总行，不能按缺依赖记 ENV_SKIP"
+                verdict["elapsed"] = round(time.time() - t0, 2)
+                return verdict
+            if baseline_ok is False:
+                verdict["verdict"] = "ENV_SKIP"
+                verdict["eventual"] = "这台机器缺依赖，基线探针本身就没跑起来（SKIP != 通过，也不等于假门禁）"
+                verdict["elapsed"] = round(time.time() - t0, 2)
                 return verdict
         meta = target_index.get(resolve_targets(mutant)[0])
         tr, failed = _target_failed(scratch, meta, probe, timeout)
@@ -493,6 +618,11 @@ def run_mutant(mutant, target_index, scratch, timeout=240):
         elif failed:
             verdict["verdict"] = "KILLED"
             verdict["detail"] = (tr["out"].strip().splitlines() or [""])[-1][:200]
+        elif probe["kind"] == "script" and tr["rc"] != 0:
+            # 非零退出但输出里没有 fail_must 标记：多半是探针崩了，不能算判据被杀。
+            verdict["verdict"] = "DIRTY"
+            verdict["detail"] = "script 探针 rc=%s 但输出缺少 fail_must=%r：%s" % (
+                tr["rc"], probe.get("fail_must", ""), (tr["out"].strip().splitlines() or [""])[-1][:160])
         elif declared_equiv:
             # 补丁真的应用了、编译通过、哨兵与目标探针都绿，才承认作者声明的等价。
             verdict["verdict"] = "EQUIVALENT"
@@ -584,11 +714,13 @@ def summarize(mutants, results, target_index, benched, allow_env_skip=False, sco
             env_skipped.update(resolve_targets(m))
         elif r["verdict"] == "EQUIVALENT":
             equiv_targets.update(resolve_targets(m))
-    benched_targets = {b["target"] for b in benched if b.get("target")}
-    # scope：CI 按 job 拆跑时，每个 job 只负责一部分目标。UNCOVERED 的"责任范围"必须跟着
-    # scope 收窄，否则 repo job 会因为"没跑 selfcheck 的 125 条"而永远红——那不是漏网，
-    # 是另一个 job 在跑。本地全量不传 scope，语义仍是"一个都不能少"。
+    benched_all = {b["target"] for b in benched if b.get("target")}
+    # scope：CI 按 job 拆跑时，每个 job 只负责一部分目标。范围由调用方传入的显式配置
+    # （tools/mutants/scope.json）或全量 target_index 决定，**不再**从本次选中 mutants
+    # 反推；不收窄 benched 也会让 targets_covered 扣出负数（旧实现实测 = -2）。
     all_targets = [t for t in target_index if not scope or t in scope]
+    in_scope = set(all_targets)
+    benched_targets = benched_all & in_scope
     injected = set()
     survived = set()
     for m, r in zip(mutants, results):
@@ -623,9 +755,12 @@ def summarize(mutants, results, target_index, benched, allow_env_skip=False, sco
             counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
     return {
         "targets": len(all_targets),
+        "targets_universe": len(target_index),
+        "targets_out_of_scope": sorted(set(target_index) - in_scope),
         "targets_covered": len(all_targets) - len(survivors) - len(benched_targets),
         "killed_targets": len(killed_targets & set(all_targets)),
         "benched": len(benched_targets),
+        "benched_total": len(benched_all),
         "survivors": survivors,
         "injected_targets": len(injected & set(all_targets)),
         "survived_targets": sorted(survived & set(all_targets)),
@@ -712,9 +847,13 @@ def self_test(target_index, scratch):
     checks = []
     noop = {"id": "selftest-noop", "targets": ["sc:3"], "file": "skills/video-studio/scripts/filmkit.py",
             "find": "def loudness(", "replace": "def loudness(",
+            "env_skip_aware": True,
             "why": "no-op：没有破坏任何语义，必须判 SURVIVED"}
     r1 = run_mutant(noop, target_index, scratch)
-    checks.append(("no-op mutant 被标 SURVIVED", r1["verdict"] == "SURVIVED", r1["verdict"]))
+    # 没装 ffmpeg 的 repo job：case 3 基线自身 FileNotFoundError -> ENV_SKIP（不是 killed）。
+    # 装了 ffmpeg 时必须 SURVIVED。两种环境都不允许把 no-op 记成 KILLED。
+    checks.append(("no-op mutant 被标 SURVIVED（或环境缺 ffmpeg 时 ENV_SKIP）",
+                   r1["verdict"] in ("SURVIVED", "ENV_SKIP"), r1["verdict"]))
     tamper = {"id": "selftest-tamper", "targets": ["sc:3"],
               "file": "skills/video-studio/scripts/selfcheck.py",
               "find": "def t_true_peak():", "replace": "def t_true_peak():  # tampered",
@@ -724,6 +863,7 @@ def self_test(target_index, scratch):
     broken = {"id": "selftest-broken", "targets": ["sc:3"],
               "file": "skills/video-studio/scripts/filmkit.py",
               "find": "def loudness(", "replace": "def loudness(:",
+              "env_skip_aware": True,
               "why": "语法炸：必须记 DIRTY 而不是 KILLED"}
     r3 = run_mutant(broken, target_index, scratch)
     checks.append(("语法炸记 DIRTY 不是 KILLED", r3["verdict"] == "DIRTY", r3["verdict"]))
@@ -738,6 +878,7 @@ def self_test(target_index, scratch):
     lying = {"id": "selftest-lying-equiv", "targets": ["sc:3"],
              "file": "skills/video-studio/scripts/filmkit.py",
              "find": "def loudness(", "replace": "def loudness(:",
+             "env_skip_aware": True,
              "equivalent": True, "equivalent_reason": "自称等价"}
     r4 = run_mutant(lying, target_index, scratch)
     checks.append(("自称等价但补丁坏被拒 (DIRTY)", r4["verdict"] == "DIRTY", r4["verdict"]))
@@ -777,7 +918,73 @@ def self_test(target_index, scratch):
     checks.append(("目标因缺 ffmpeg 记 FAIL+rc=1 判缺依赖 (False)", dep_fail is False, dep_fail))
     checks.append(("目标普通断言失败不判缺依赖 (None)", real_fail is None, real_fail))
     checks.append(("别的用例报 FileNotFoundError 不判缺依赖 (None)", other_fail is None, other_fail))
-    print("falsify self-test")
+    # ---- 显式 scope：范围来自 scope.json，不从选中 mutants 反推；benched 按 scope 过滤 ----
+    try:
+        jobs = load_scope_config()
+        scope_err = scope_problems(jobs, target_index, load_mutants())
+    except Exception as exc:                                    # noqa: BLE001
+        jobs, scope_err = {}, ["加载 scope 配置抛异常：%s" % exc]
+    checks.append(("scope.json 与枚举 targets/mutants 一致（并集=全集、无未知目标）",
+                   scope_err == [], scope_err[:1]))
+    try:
+        _union = set()
+        _sum = 0
+        for _j in jobs.values():
+            _union.update(_j["targets"])
+            _sum += len(_j["targets"])
+        scope_shape_ok = _union == set(target_index) and _sum == len(_union)
+    except Exception:                                          # noqa: BLE001
+        scope_shape_ok = False
+    checks.append(("repo/skill 的 targets 不重不漏覆盖全部 %d 个目标（并集=全集）" % len(target_index),
+                   scope_shape_ok, scope_shape_ok))
+    try:
+        _broken = {"one": {"groups": ["lead"], "targets": list(jobs["repo"]["targets"])[:-1]}}
+        _bp = scope_problems(_broken, target_index, load_mutants())
+        _caught = any("并集漏了" in p for p in _bp)
+    except Exception:                                          # noqa: BLE001
+        _caught = False
+    checks.append(("scope 配置漏一个 target 会被 scope_problems 当场发现", _caught, _caught))
+    _fake_index = {"sc:1": {"id": "sc:1", "kind": "selfcheck"},
+                   "sc:2": {"id": "sc:2", "kind": "selfcheck"},
+                   "ci:1": {"id": "ci:1", "kind": "ci"}}
+    _fake_mut = [{"id": "fake-m", "group": "x", "targets": ["sc:1"]}]
+    _fake_res = [{"id": "fake-m", "verdict": "KILLED", "targets": ["sc:1"], "probed": "sc:1", "expect": "KILLED"}]
+    _s1 = summarize(_fake_mut, _fake_res, _fake_index, [{"target": "sc:2"}], scope={"sc:1", "ci:1"})
+    _ok1 = (_s1["targets"] == 2 and _s1["benched"] == 0 and _s1["benched_total"] == 1)
+    checks.append(("summarize 的 benched 只统计 scope 内目标（scope 外 sc:2 不扣 covered）", _ok1,
+                   (_s1["targets"], _s1["benched"], _s1["benched_total"], _s1["targets_covered"])))
+    _ok2 = (_s1["targets_covered"] == 1 and _s1["targets_universe"] == 3
+            and _s1["uncovered_targets"] == ["ci:1"])
+    checks.append(("scope 内未注入的 ci:1 如实记 UNCOVERED；covered 不因 scope 外 benched 变负", _ok2,
+                   (_s1["targets_covered"], _s1["uncovered_targets"])))
+    _s2 = summarize(_fake_mut, _fake_res, _fake_index, [{"target": "sc:2"}], scope={"sc:1", "sc:2"})
+    _ok3 = (_s2["targets_covered"] == 1 and _s2["benched"] == 1 and _s2["targets_universe"] == 3
+            and _s2["uncovered_targets"] == [])
+    checks.append(("scope 内 benched=1 时 targets_covered=1（不再负值）", _ok3,
+                   (_s2["targets_covered"], _s2["benched"], _s2["targets_out_of_scope"])))
+    _argv = _script_argv(["@python", "tools/platform_gate_selftest.py", "literal"], scratch)
+    _argv_ok = (_argv[0] == PY and _argv[1] == os.path.join(scratch, "tools", "platform_gate_selftest.py")
+                and _argv[2] == "literal")
+    checks.append(("script probe 的 @python 解析为当前解释器、相对路径锚定副本根", _argv_ok, _argv[:2]))
+    _sr, _sok = _target_failed(scratch, {}, {"kind": "script",
+                                              "argv": ["@python", "-c", "import sys; print('FAIL marker'); sys.exit(1)"],
+                                              "fail_must": "FAIL marker"}, 30)
+    checks.append(("script probe 输出带 fail_must 的非零退出才算 killed", _sok is True, _sok))
+    _sr, _sok = _target_failed(scratch, {}, {"kind": "script",
+                                              "argv": ["@python", "-c", "import sys; sys.exit(2)"],
+                                              "fail_must": "FAIL marker"}, 30)
+    checks.append(("script probe 崩溃(rc!=0)但缺 fail_must 不算 killed", _sok is False, _sok))
+    _br, _bok = _script_baseline(scratch, {"argv": ["@python", "tools/platform_gate_selftest.py"]}, 120)
+    checks.append(("G17 platform_gate_selftest 基线在副本里为绿（注入前 rc=0）", _bok is True, _br["rc"]))
+    # --env-skip 下真实可杀死的 mutant 必须仍记 KILLED：语法检查不能留下变异字节码污染基线。
+    # （回归：m-a07 同尺寸替换 + 同秒内恢复曾让 14 个 mutant 全记 DIRTY。）
+    env_kill = {"id": "selftest-envskip-real-kill", "targets": ["sc:7"],
+                "file": "skills/video-studio/scripts/filmkit.py",
+                "find": '        "PlayResX: %d" % W,', "replace": '        "PlayResX: %d" % H,',
+                "env_skip_aware": True, "why": "真实变异：PlayResX 写错必须让 #7 真红"}
+    r5 = run_mutant(env_kill, target_index, scratch)
+    checks.append(("--env-skip 下真实变异仍记 KILLED（基线不命中变异字节码）",
+                   r5["verdict"] == "KILLED", r5["verdict"] + ":" + str(r5.get("detail"))[:80]))
     for name, ok, got in checks:
         print("  %s %s（实际 %s）" % ("PASS" if ok else "FAIL", name, got))
     return 0 if all(c[1] for c in checks) else 1
@@ -794,8 +1001,8 @@ def main():
                     help="把对抗组（group=review，带 expect）也并入本次运行")
     ap.add_argument("--env-skip", action="store_true", dest="env_skip",
                     help="允许 ENV_SKIP：基线探针在本机就 SKIP 的目标不算失败（CI 分 job 跑时用）")
-    ap.add_argument("--scope", action="store_true", dest="scope",
-                    help="UNCOVERED 只按本次选中的 mutant 责任范围结算（CI 分 job 跑时用）")
+    ap.add_argument("--scope", nargs="?", const="all", default=None, metavar="JOB", dest="scope",
+                    help="按 tools/mutants/scope.json 的显式责任矩阵结算（JOB=repo/skill；省略 JOB 或 all=全部 job 的并集）")
     ap.add_argument("--jobs", type=int, default=4, help="并发数（默认 4）")
     ap.add_argument("--timeout", type=int, default=240, help="单次探测超时秒（默认 240）")
     ap.add_argument("--self-test", action="store_true", help="证明本工具自己会红")
@@ -820,6 +1027,7 @@ def main():
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
 
+    all_mutants = load_mutants()
     mutants = load_mutants(group=a.group or None)
     if a.env_skip:
         for m in mutants:
@@ -841,15 +1049,56 @@ def main():
     elapsed = time.time() - t0
     benched = load_benched()
     scope = None
-    if a.scope:
+    scope_name = "full"
+    partial = False
+    if a.scope is not None:
+        try:
+            jobs = load_scope_config()
+        except ValueError as exc:
+            print("FAIL scope 配置：%s" % exc)
+            return 2
+        problems = scope_problems(jobs, index, all_mutants)
+        if problems:
+            print("FAIL scope 配置与当前 targets/mutants 不一致：")
+            for problem in problems:
+                print("  - " + problem)
+            return 2
+        if a.scope == "all":
+            scope_name = "all"
+            scope = set()
+            for spec in jobs.values():
+                scope.update(spec["targets"])
+        elif a.scope in jobs:
+            scope_name = a.scope
+            scope = set(jobs[a.scope]["targets"])
+        else:
+            print("FAIL 未知 scope %r（可选：all 或 %s；见 tools/mutants/scope.json）"
+                  % (a.scope, " / ".join(sorted(jobs))))
+            return 2
+        partial = bool(a.only)
+    elif a.only:
+        # --only 是本地局部探测：范围 = 所选 mutants 声明的 targets，且报告必须显式标
+        # partial；未选目标不能被当成"已完成"。要核对某个 CI job 的完整责任范围，
+        # 应显式传 `--scope JOB`（此时范围来自文件，未选目标会如实报 UNCOVERED）。
         scope = set()
         for m in mutants:
             scope.update(resolve_targets(m))
+        scope_name = "only"
+        partial = True
     summary = summarize(mutants, results, index, benched,
                         allow_env_skip=a.env_skip, scope=scope)
+    summary["scope"] = scope_name
+    summary["partial"] = partial
+    summary["probe_only"] = bool(a.only)
     groups = sorted({str(m.get("group")) for m in mutants if m.get("group")})
     write_report(summary, results, benched, elapsed, groups)
     print_report(summary, results, benched, elapsed)
+    if partial and not a.scope:
+        print("\n注意：--only 局部探测只核对所选 targets（%d/%d），未选目标不在本次责任范围；"
+              "报告已标 partial，不等于全矩阵通过。"
+              % (summary["targets"], summary["targets_universe"]))
+    elif summary.get("partial"):
+        print("\n注意：--only 只跑了选中 mutants；scope=%s 的其余目标会按配置如实记为 UNCOVERED。" % scope_name)
     print("\n报告：%s" % REPORT_JSON)
     # benched 是"显式承认证不了"的记录，不是失败：它已经在报告里单列，也有 reason + evidence。
     # --strict 只对**说得出却没做到**的东西报错：幸存目标、MISMATCH、DIRTY、ERROR。

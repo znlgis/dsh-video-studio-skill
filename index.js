@@ -238,18 +238,19 @@ function normalizeConfig(raw) {
       throw new Error("video-studio: config.routing.schema 必须是 1（收到 "
         + JSON.stringify(routing.schema) + "）");
     }
-    if (!routing.tiers || typeof routing.tiers !== "object") {
+    if (!routing.tiers || typeof routing.tiers !== "object" || Array.isArray(routing.tiers)) {
       throw new Error("video-studio: config.routing 缺 tiers 对象");
     }
     // 三档齐全 + 每档至少一个 impl：与 providers/flash.js 的校验同口径。
     // 少一档在 get() 里也能报，但那是异步注入阶段；配置错该在 apply 就炸。
     for (const tid of ["fast", "balanced", "quality"]) {
       const spec = routing.tiers[tid];
-      if (!spec || typeof spec !== "object") {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
         throw new Error("video-studio: config.routing 缺档位 " + tid);
       }
       if (!Array.isArray(spec.impls) || spec.impls.length === 0
-          || spec.impls.some((im) => !im || typeof im !== "object" || !String(im.id || "").trim())) {
+          || spec.impls.some((im) => !im || typeof im !== "object" || Array.isArray(im)
+            || !String(im.id || "").trim())) {
         throw new Error("video-studio: config.routing 的档位 " + tid + " 至少要有一个带 id 的 impl");
       }
       for (const im of spec.impls) {
@@ -261,15 +262,21 @@ function normalizeConfig(raw) {
         }
       }
     }
-    // stages 必须是对象：写成数组/null 时旧代码会静默跳过（配置看着"配了"，
-    // 实际一条阶段覆盖都没生效），而 llmroute.py 会直接报错——两边必须同口径。
-    if (routing.stages !== undefined
-        && (!routing.stages || typeof routing.stages !== "object" || Array.isArray(routing.stages))) {
-      throw new Error("video-studio: config.routing.stages 必须是对象（阶段 id -> {tier}）");
+    // stages 的对齐口径以 llmroute._validate_routing 为准（audit-media 归一化后语义未变）：
+    //   null / [] / {} 都是「没有阶段覆盖」（Python 侧 `raw.get("stages") or {}`）；
+    //   非空数组、字符串、数字等非映射直接抛错；stages[sid] 必须是非数组对象，
+    //   tier 为 null 视同缺省（Python 侧 `tier is not None` 才校验）。
+    if (routing.stages !== undefined && routing.stages !== null) {
+      const stagesIsMapping = typeof routing.stages === "object" && !Array.isArray(routing.stages);
+      const stagesIsEmptyArray = Array.isArray(routing.stages) && routing.stages.length === 0;
+      if (!stagesIsMapping && !stagesIsEmptyArray) {
+        throw new Error("video-studio: config.routing.stages 必须是对象（阶段 id -> {tier}）");
+      }
     }
     const COST_KEYS = ["cacheHitMin", "outputBudgetBase", "outputBudgetPerMinute", "staleIsFail"];
     const cg = routing.costGate;
-    if (cg !== undefined) {
+    // Python 侧 `if cg is not None`：costGate: null 等同缺省，不校验也不覆盖默认阈值。
+    if (cg !== undefined && cg !== null) {
       if (!cg || typeof cg !== "object" || Array.isArray(cg)) {
         throw new Error("video-studio: config.routing.costGate 必须是对象");
       }
@@ -303,15 +310,16 @@ function normalizeConfig(raw) {
     const STAGE_IDS = ["intake.classify", "script.draft", "script.polish", "storyboard.prompts",
       "scene.code", "timeline.replan", "qc.assertion", "qc.attribution", "review.final",
       "delivery.report", "aesthetic.final"];
-    for (const [sid, spec] of Object.entries(routing.stages || {})) {
+    const stagesObj = routing.stages && !Array.isArray(routing.stages) ? routing.stages : {};
+    for (const [sid, spec] of Object.entries(stagesObj)) {
       if (!STAGE_IDS.includes(sid)) {
         throw new Error("video-studio: config.routing.stages 里有未知阶段 " + JSON.stringify(sid)
           + "（可选：" + STAGE_IDS.join(" / ") + "）");
       }
-      if (!spec || typeof spec !== "object") {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
         throw new Error("video-studio: config.routing 的 stages." + sid + " 必须是对象");
       }
-      if (spec.tier !== undefined && !["fast", "balanced", "quality"].includes(spec.tier)) {
+      if (spec.tier !== undefined && spec.tier !== null && !["fast", "balanced", "quality"].includes(spec.tier)) {
         throw new Error("video-studio: config.routing 的 stages." + sid + " tier="
           + JSON.stringify(spec.tier) + " 非法（fast / balanced / quality）");
       }

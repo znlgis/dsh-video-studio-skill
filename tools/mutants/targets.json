@@ -847,6 +847,24 @@
    "kind": "selfcheck"
   },
   {
+   "id": "sc:142",
+   "name": "142 voice/tts.voice 契约与有 design 旧写法提前拒绝",
+   "fn": "t_voice_tts_contract",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:143",
+   "name": "143 TTS 读音词典、后端模块加载与缓存隔离",
+   "fn": "t_tts_pronunciation_cache",
+   "kind": "selfcheck"
+  },
+  {
+   "id": "sc:144",
+   "name": "144 make 题目 JSON/归属隔离与 B 站物料本地生成",
+   "fn": "t_make_project_questions_publish",
+   "kind": "selfcheck"
+  },
+  {
    "id": "ci:1",
    "name": "1  Python 语法",
    "fn": "t_syntax_py",
@@ -959,112 +977,112 @@
    "name": "G0 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:1703"
+   "where": "render.py:1717"
   },
   {
    "id": "ledger:G5",
    "name": "G5 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2435"
+   "where": "render.py:2449"
   },
   {
    "id": "ledger:G6",
    "name": "G6 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2444"
+   "where": "render.py:2458"
   },
   {
    "id": "ledger:G7",
    "name": "G7 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2458"
+   "where": "render.py:2472"
   },
   {
    "id": "ledger:G8",
    "name": "G8 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2484"
+   "where": "render.py:2498"
   },
   {
    "id": "ledger:G9",
    "name": "G9 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2498"
+   "where": "render.py:2512"
   },
   {
    "id": "ledger:G10",
    "name": "G10 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2558"
+   "where": "render.py:2577"
   },
   {
    "id": "ledger:G13",
    "name": "G13 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2653"
+   "where": "render.py:2672"
   },
   {
    "id": "ledger:G11",
    "name": "G11 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2785"
+   "where": "render.py:2804"
   },
   {
    "id": "ledger:G12",
    "name": "G12 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:2903"
+   "where": "render.py:2922"
   },
   {
    "id": "ledger:G16",
    "name": "G16 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3099"
+   "where": "render.py:3118"
   },
   {
    "id": "ledger:G17",
    "name": "G17 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3146"
+   "where": "render.py:3165"
   },
   {
    "id": "ledger:R1",
    "name": "R1 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3667"
+   "where": "render.py:3702"
   },
   {
    "id": "ledger:G15",
    "name": "G15 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3727"
+   "where": "render.py:3762"
   },
   {
    "id": "ledger:G14",
    "name": "G14 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3785"
+   "where": "render.py:3820"
   },
   {
    "id": "ledger:G4",
    "name": "G4 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "selfcheck.py:5516"
+   "where": "selfcheck.py:5523"
   }
  ]
 }

@@ -3,7 +3,7 @@
 一句话：**全绿只能证明判据没报错，证伪矩阵证明判据会报错。** 做法是只改生产代码注入一个
 mutant，要求对应用例当场变红；跑不红的目标 = "看着在查、其实查不出"的可疑门禁。
 
-## 1. 六种 verdict 语义
+## 1. verdict 语义
 
 | verdict | 含义 | 怎么产生 |
 |---|---|---|
@@ -11,11 +11,12 @@ mutant，要求对应用例当场变红；跑不红的目标 = "看着在查、�
 | SURVIVED | 注入后目标用例仍 PASS（未红） | 判据没守住 → 假门禁，或 mutant 写错 |
 | DIRTY | 变异本身不合法：补丁后语法错、改了 selfcheck.py / ci_check.py、哨兵被弄红、主组偷写 expect | 不算 killed，不算通过 |
 | ERROR | mutant 结构/环境问题：缺字段、find 命中数 != 1、找不到文件、无法推断 probe、超时/并发异常 | 矩阵未完成，必须修 |
-| EQUIVALENT | 作者声明"语义等价"并写 reason | 不跑用例，**不证明任何判据** |
-| MISMATCH | 用 expect 声明了预期，实际 verdict 与预期不符 | 内部 actual 记录真实结果；--strict 视为失败 |
+| EQUIVALENT | 作者声明"语义等价"并写 reason | **仍照常注入、编译并跑哨兵与目标探针**，坏补丁记 DIRTY；全绿才记 EQUIVALENT，不证明判据会红 |
+| MISMATCH | 对抗组用 expect 声明了预期，实际 verdict 与预期不符 | 记录真实结果；--strict 视为失败 |
 
 判定"目标是否真红"当前要求：进程退出码非 0 + 输出里**行首** `FAIL <用例编号>` + 汇总行
 `FAIL >= 1`。只抓子串或只看 exit code 会把"import 崩了 / 用例 SKIP"错记成 killed。
+`probe.kind="script"` 用于 CI 之外必须真实接线的门禁（如 G17 平台门禁）：`argv[0]` 写 `@python` 时解析为当前解释器，`tools/`、`skills/` 开头的相对路径锚定变异副本根；注入前先对原文件跑基线必须 rc=0（否则 DIRTY），注入后要求 rc!=0 且输出含 `fail_must` 子串才算 KILLED（探针自身崩溃不算）。
 
 ## 2. 跑法
 
@@ -25,9 +26,9 @@ python tools/falsify.py --run                      # 跑全部 mutant（默认 4
 python tools/falsify.py --run --group alpha --jobs 4
 python tools/falsify.py --run --only m-g5-tp-headroom   # 逗号分隔 id / target
 python tools/falsify.py --run --group review --jobs 2   # 对抗组（见 §5）
-python tools/falsify.py --run --group lead,gamma --jobs 4 --env-skip --scope --strict  # CI repo job
-python tools/falsify.py --run --group alpha,beta,gamma --jobs 4 --env-skip --scope --strict  # CI skill job
-python tools/falsify.py --self-test                # 工具自身的 5 条负例（必须全绿）
+python tools/falsify.py --run --group lead,gamma --jobs 4 --env-skip --scope repo --strict  # CI repo job
+python tools/falsify.py --run --group alpha,beta,gamma,delta --jobs 4 --env-skip --scope skill --strict  # CI skill job
+python tools/falsify.py --self-test                # 工具自身的 24 条自证（必须全绿）
 ```
 
 注意：文件头 docstring 里写的 `--report` 并未实现（argparse 无此参数，跑了会报
@@ -36,20 +37,21 @@ unrecognized arguments）；结果只能读 `work/falsify-report.json`。每次 
 
 ## 3. 统计口径（别把 UNCOVERED 当"漏网"）
 
-- targets：从代码枚举的目标数（当前 174 = selfcheck 141 + ci 18 + ledger 15）
+- targets：从代码枚举的目标数（当前 178 = selfcheck 144 + ci 18 + ledger 16）；新增 selfcheck 用例必须同时补 mutant（或 benched）并登记进责任矩阵，否则完整矩阵会报 UNCOVERED
+- `--scope <job>`：责任范围来自 `tools/mutants/scope.json` 的显式矩阵（repo 47 / skill 131，不重不漏覆盖 178），不再由本次选中的 mutant 反推；运行前校验并集=全集、无未知目标/组，配置损坏直接 exit 2。`--scope` 不带值或 `all` 是全部 job 的并集；不带 `--scope` 是本地全量严格结算。
+- `--only`：不带 `--scope` 时是局部探测（范围=所选 mutant 声明的 targets，报告 `partial=true`、`scope="only"`，打印“不等于全矩阵通过”）；与显式 `--scope JOB` 同用时按完整责任范围结算，未选目标如实记 UNCOVERED 并 exit 1。
 - 三分：injected（至少被一个 mutant 声明覆盖）/ survived（注入过但 SURVIVED/DIRTY/ERROR）/
   uncovered（从没注入 → 矩阵未完成）
 - killed_targets：被 KILLED mutant 声明覆盖的目标数（控制台的"已证伪"）
 - benched：显式承认证不了的目标（单列，不算通过）
 - 注意控制台"幸存目标（= 假门禁）"列表当前 = 未被 KILLED/EQUIVALENT/benched 的全部目标，
   把 UNCOVERED 也列进去了；请以 survived_targets / uncovered_targets 两个字段为准。
-- targets_covered 公式 = targets - len(survivors) - benched，benched 与 killed 有重叠时会重复
-  扣减；当前无重叠时数值上等于 killed+equiv。
+- targets_covered 公式 = scope 内 targets - len(survivors) - scope 内 benched；benched 只统计 `scope.json` 责任范围内的目标（scope 外不扣），报告另带 `targets_universe` / `targets_out_of_scope` / `benched_total`。
 
 ## 4. benched != pass
 
-`tools/mutants/benched.json` 里的目标 = 作者声明"无法离线证伪"，必须写 reason + 证据行号。
-报告单列并计入 --strict 失败条件；它不表示通过，也不表示该判据正确，只表示"本矩阵到此为止"。
+- `tools/mutants/benched.json` 里的目标 = 作者声明"无法离线证伪"，必须写 reason + 证据行号。
+- 报告单列、不计入 `survivors`（所以不触发 `--strict` 失败）；它不表示通过，也不表示该判据正确，只表示"本矩阵到此为止"。
 
 ## 5. 对抗组与 expect
 

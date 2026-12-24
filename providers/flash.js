@@ -130,17 +130,17 @@ export function validateRouting(raw) {
   if (raw.schema !== 1) {
     throw new Error("flash: 路由配置 schema 必须是 1（收到 " + JSON.stringify(raw.schema) + "）");
   }
-  if (!raw.tiers || typeof raw.tiers !== "object") {
+  if (!raw.tiers || typeof raw.tiers !== "object" || Array.isArray(raw.tiers)) {
     throw new Error("flash: 路由配置缺 tiers 对象");
   }
   for (const tid of TIER_ORDER) {
     const spec = raw.tiers[tid];
-    if (!spec || typeof spec !== "object") throw new Error("flash: 路由配置缺档位 " + tid);
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw new Error("flash: 路由配置缺档位 " + tid);
     if (!Array.isArray(spec.impls) || spec.impls.length === 0) {
       throw new Error("flash: 档位 " + tid + " 至少要有一个 impl");
     }
     spec.impls.forEach((im, i) => {
-      if (!im || typeof im !== "object" || !String(im.id || "").trim()) {
+      if (!im || typeof im !== "object" || Array.isArray(im) || !String(im.id || "").trim()) {
         throw new Error("flash: 档位 " + tid + " 的第 " + (i + 1) + " 个 impl 缺 id");
       }
       const caps = im.capabilities;
@@ -162,10 +162,16 @@ export function validateRouting(raw) {
     }
   }
   const stages = raw.stages;
-  if (stages !== undefined) {
-    if (!stages || typeof stages !== "object" || Array.isArray(stages)) {
+  // 与 llmroute._validate_routing 对齐：null / [] / {} 都视作"没有阶段覆盖"
+  // （Python 侧 `raw.get("stages") or {}`）；非空数组或非对象拒绝；tier=null 等同缺省。
+  if (stages !== undefined && stages !== null) {
+    const stagesIsMapping = typeof stages === "object" && !Array.isArray(stages);
+    const stagesIsEmptyArray = Array.isArray(stages) && stages.length === 0;
+    if (!stagesIsMapping && !stagesIsEmptyArray) {
       throw new Error("flash: 路由配置的 stages 必须是对象");
     }
+  }
+  if (stages && !Array.isArray(stages)) {
     const STAGE_IDS = ["intake.classify", "script.draft", "script.polish", "storyboard.prompts",
       "scene.code", "timeline.replan", "qc.assertion", "qc.attribution", "review.final",
       "delivery.report", "aesthetic.final"];
@@ -174,10 +180,10 @@ export function validateRouting(raw) {
         throw new Error("flash: 路由配置里有未知阶段 " + JSON.stringify(sid)
           + "（可选：" + STAGE_IDS.join(" / ") + "）");
       }
-      if (!spec || typeof spec !== "object") {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
         throw new Error("flash: 阶段 " + sid + " 的配置必须是对象");
       }
-      if (spec.tier !== undefined && !TIER_ORDER.includes(spec.tier)) {
+      if (spec.tier !== undefined && spec.tier !== null && !TIER_ORDER.includes(spec.tier)) {
         throw new Error("flash: 阶段 " + sid + " 的 tier=" + JSON.stringify(spec.tier)
           + " 非法（可选：" + TIER_ORDER.join(" / ") + "）");
       }
@@ -186,7 +192,7 @@ export function validateRouting(raw) {
   // costGate：G16 阈值覆盖。llmroute.py 对未知键 / 非数字 / 越界直接报错，
   // 这里以前放行，于是 `cacheHitMin: "high"` 会让注入块打印 "≥ NaN%" 而不报错。
   const cg = raw.costGate;
-  if (cg !== undefined) {
+  if (cg !== undefined && cg !== null) {
     if (!cg || typeof cg !== "object" || Array.isArray(cg)) {
       throw new Error("flash: 路由配置的 costGate 必须是对象");
     }
@@ -254,4 +260,3 @@ export function summarize(routing) {
     + "/分钟；旧内容记录 " + (cg.staleIsFail === false ? "skipped" : "fail"));
   return lines;
 }
-

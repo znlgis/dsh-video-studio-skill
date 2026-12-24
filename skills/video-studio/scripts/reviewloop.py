@@ -599,18 +599,50 @@ def _supersede(review_abs, stamp):
     return dest, moved
 
 
+def _archive_loop_state(review_abs, loop_path):
+    """把现有 LOOP.json 原样归档到 history/superseded/ 后再移除（--reset-loop 用）。
+
+    损坏的 LOOP.json 不能直接删：里面可能还有可人工恢复的轮次/发放记录。先按字节
+    备份（即使不是合法 UTF-8 也保留原样），写成功后才删除原文件；归档失败则抛 OSError，
+    原 LOOP.json 保持不动（不留“已删但没备份”的窗口）。
+    """
+    if not os.path.isfile(loop_path):
+        return ""
+    hist = os.path.join(review_abs, "history", "superseded")
+    os.makedirs(hist, exist_ok=True)
+    dest = os.path.join(hist, "LOOP-%s.json" % _stamp())
+    n = 1
+    while os.path.exists(dest):
+        n += 1
+        dest = os.path.join(hist, "LOOP-%s-%d.json" % (_stamp(), n))
+    with open(loop_path, "rb") as fh:
+        raw = fh.read()
+    with open(dest, "wb") as fh:
+        fh.write(raw)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.remove(loop_path)
+    return dest
+
+
 def _stamp():
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
 
 
 # ---------------------------------------------------------------- prepare
-def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None):
+def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None, reset_loop=False):
     """刷新证据包并（必要时）发放绑定当前材料的新回执模板 -> dict（含 created/kept/round/binding...）。"""
     paths = _paths(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
     root = paths["root"]
     review_abs = paths["review"]
     files = _review_files(review_abs)
     bundle = collect_bundle(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
+    # LOOP.json 损坏时不能“就地重置”成默认状态：先归档原件，再由下面的流程重新发放
+    # （旧 REVIEW/SCORE 会按普通过期回执归档，不丢原件）。仅在显式 --reset-loop 时走这条路。
+    archived_loop = None
+    if reset_loop:
+        _archived = _archive_loop_state(review_abs, files["loop"])
+        archived_loop = _rel(_archived, root) if _archived else None
     state, _had = _load_state(files["loop"])
     prev_ledger, _present = _load_ledger_file(paths["ledger"])
 
@@ -714,6 +746,7 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None)
         "carriedForward": [i.get("id") for i in seeded],
         "superseded": superseded,
         "supersededFiles": moved,
+        "archivedLoop": archived_loop,
         "message": "已发放第 %d 轮审片回执模板（绑定 %s；如需重评/过期重来请重新 prepare）"
                    % (round_no, binding["bundleSha256"][:12]),
         "next": {"step": "review", "reason": "派独立评审填写 %s 后运行 reviewloop.py score" % _rel(files["receipt"], root)},
@@ -790,15 +823,17 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
     # 尚未填写的已发放模板（全部维度 score=null、无 issues、claimed=null）：score 只做
     # 复算与归档，绝不能把一份空模板当成"评分不通过"去归档——那会白白消耗这一轮，
     # 评审者随后填好的内容反而被判 RECEIPT_ALREADY_SCORED。直接拒绝，不写盘。
-    _dims = raw.get("dimensions") if isinstance(raw.get("dimensions"), dict) else {}
+    # 判据必须读**解包后的 body**：score 接受 {"review": {...}, "loop": {...}} 包装形态，
+    # 读 raw 会把已填写的包装回执误判成“没有维度评分的空模板”（永远评不了）。
+    _dims = body.get("dimensions") if isinstance(body.get("dimensions"), dict) else {}
     _scored = any(isinstance(v, dict) and v.get("score") is not None for v in _dims.values())
     # prepare 会给第 2 轮起的模板带入上轮未闭合项（每条带 carried=true）。它们只是种子，
     # 不代表评审者已作答：真正的作答要么给了任一维度分数，要么填了 claimed，要么新增/改写了
     # 非种子问题（carried 不为 True）。只认“没有任何非种子作答的模板”为空模板，
     # 否则有 OPEN 阻断项的工程从第 2 轮起，未填写的模板就会被当评分不通过归档掉。
-    _issues = raw.get("issues") if isinstance(raw.get("issues"), list) else []
+    _issues = body.get("issues") if isinstance(body.get("issues"), list) else []
     _seeded_only = all(isinstance(it, dict) and it.get("carried") is True for it in _issues)
-    if (not _scored and raw.get("claimed") is None
+    if (not _scored and body.get("claimed") is None
             and _seeded_only):
         return _invalid_result(["RECEIPT_TEMPLATE_UNSCORED"],
                                "这份 REVIEW.json 仍是尚未填写的回执模板（没有维度评分）：由独立评审填写后再 score；本次不归档、不消耗轮次",
@@ -1101,8 +1136,12 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
         res["message"] = "LOOP.json 损坏：无法核对回执发放记录（失败关闭）"
         res["state"] = "stale"
         res["stale"] = True
-        res["next"] = {"step": "prepare", "reason": "LOOP.json 损坏，需要重新准备回执（必要时先人工备份/移除损坏状态）",
-                       "command": "python %s/reviewloop.py prepare --work %s --json" % (rel_script, work_arg)}
+        # 直接 prepare 会在 _load_state 处保留失败（坏 LOOP.json 不会被静默覆盖）；
+        # 给出带 --reset-loop 的可执行恢复命令：先原样归档损坏状态到 history/superseded/，
+        # 再发放新一轮回执（旧轮次历史留在归档里，不会悄悄丢）。
+        res["next"] = {"step": "reset-loop",
+                       "reason": "LOOP.json 损坏：用 --reset-loop 先把损坏状态原样归档到 work/review/history/superseded/，再重新 prepare 发放回执（不要直接删文件）",
+                       "command": "python %s/reviewloop.py prepare --work %s --json --reset-loop" % (rel_script, work_arg)}
         return res
     state = state or _default_state()
     if not os.path.isfile(files["receipt"]):
@@ -1399,12 +1438,15 @@ def main(argv=None):
         if name == "score":
             p.add_argument("--revisions", default="", metavar="JSON",
                            help='本轮各 owner_stage 的 revision，如 {"visual": "r2"}')
+        if name == "prepare":
+            p.add_argument("--reset-loop", action="store_true", dest="reset_loop",
+                           help="归档现有 LOOP.json（含损坏文件）后重新发放回执；旧状态保存在 history/superseded/LOOP-*.json")
     args = ap.parse_args(argv)
     common = dict(work=args.work, film=args.film or None, review_dir=args.review_dir or None,
                   out=args.out or None, ledger_path=args.ledger or None)
     if args.cmd == "prepare":
         try:
-            payload = prepare(**common)
+            payload = prepare(reset_loop=bool(getattr(args, "reset_loop", False)), **common)
         except (OSError, ValueError) as exc:
             _input_error(exc, args.as_json)
             return 2

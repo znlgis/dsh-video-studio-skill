@@ -1196,8 +1196,9 @@ def _load_cues(cues_json):
     warns = []
     info = {"cues": 0, "anchors": 0, "same": 0, "judged": 0, "blockers": []}
     if cues_json is None:
-        info["blockers"].append(
-            "没有提供 cues.json：音画同步对照没有执行（传 --cues work/cues.json 才能检查）")
+        msg = "没有提供 cues.json：音画同步对照没有执行（传 --cues work/cues.json 才能检查）"
+        info["blockers"].append(msg)
+        warns.append(msg)
         return [], [], warns, info
     data = cues_json
     if not isinstance(data, dict):
@@ -2253,6 +2254,16 @@ def selftest() -> int:
                 return False, "require_sync 没把'没查'升级成 error：%s" % (rep_rs_bad["errors"],)
             if any("没有 events 字段" in w for w in rep_rs_bad["warnings"]):
                 return False, "升级为 error 后 warning 没有去重：%s" % (rep_rs_bad["warnings"],)
+            # 没有 cues.json 的契约：judged 保持 0（数值口径，依赖它的消费方/测试不变），
+            # 但 blockers 必须非空——render.py 的 G9 改为 `bool(blockers) or ...` 才能判未判，
+            # 只靠 `judged is None` 会在缺整个 cues.json 时漏掉（cues=0 → 旧的 n_cues>0 也不成立）。
+            _c_none, _e_none, _w_none, _i_none = _load_cues(None)
+            if _i_none.get("judged") != 0 or not _i_none.get("blockers"):
+                return False, "缺 cues.json 的 judged/blockers 口径不对：%r" % (_i_none,)
+            if not any("没有提供 cues.json" in w for w in _w_none):
+                return False, "缺 cues.json 没有 warning：%r" % (_w_none,)
+            if not bool(_i_none.get("blockers")):
+                return False, "缺 cues.json 时 bool(blockers) 应 True（render G9 判未判）"
             # 同 kind 窗外 + 异 kind 近命中：near 只是佐证，不能把 judged 冲抵成 1（require_sync 必须报未判）。
             near_only = {"cues": [{"t": 0.5, "type": "impact"}],
                          "events": [{"t": 100.0, "type": "impact", "src": "pil"},

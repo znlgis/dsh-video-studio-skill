@@ -1475,6 +1475,7 @@ def report(film_mp4, tl, script=None, *, model_size="small", lang="zh", out_json
         "film": film, "judged": False, "engine": None, "engine_detail": None,
         "model_size": str(model_size), "model_bytes": None, "lang": str(lang or "zh"),
         "audio_s": None, "limit_seconds": (float(limit_seconds) if limit_seconds else None),
+        "limited": bool(limit_seconds), "limited_scenes": 0,
         "load_s": None, "asr_s": None, "elapsed_s": 0.0,
         "recall": None, "ref_chars": 0, "hit_chars": 0,
         # coverage / confidence / timing 是 1.2.0 起的**附加**字段（见模块 docstring
@@ -1516,6 +1517,7 @@ def report(film_mp4, tl, script=None, *, model_size="small", lang="zh", out_json
         rep["gate"]["detail"] = "时间轴不可用，ASR 回读没有执行"
         rep["warnings"].append("ASR 回读**没有执行**，这不等于通过")
         return finish()
+    clipped_limited = 0
     if limit_seconds:
         lim = float(limit_seconds)
         if lim <= 0:
@@ -1529,13 +1531,34 @@ def report(film_mp4, tl, script=None, *, model_size="small", lang="zh", out_json
             row["voice_end"] = min(float(sc["voice_end"]), lim)
             if row["end"] - row["start"] <= 1e-6:
                 continue
+            # 限时口径：截断后的行只应拿“限时窗口内那部分文本”当原稿。旧实现只裁
+            # 时间不裁 text，音频/ASR 只覆盖前 N 秒，分母却是整行全文 → 召回被截断稀释，
+            # 一个原本完全对齐的成片在 --limit-seconds 冒烟里被判 fail。
+            # 按语音窗口里被保留的比例裁字符（中文旁白按时间比例近似足够）。
+            vs = float(row.get("voice_start", row["start"]))
+            ve_orig = float(sc.get("voice_end", sc["end"]))
+            span = ve_orig - vs
+            cut = lim - vs
+            if span > 1e-6 and cut < span - 1e-6:
+                frac = max(0.0, min(1.0, cut / span))
+                text = str(row.get("text") or "")
+                keep = int(len(text) * frac + 0.999999)
+                row["text"] = text[:keep]
+                row["limited"] = True
+                row["limited_text_chars"] = [len(text), keep]
+                clipped_limited += 1
             clipped.append(row)
         scenes = clipped
+        rep["limited"] = True
+        rep["limited_scenes"] = clipped_limited
         if not scenes:
             rep["errors"].append("limit_seconds=%.3f 把时间轴裁空了" % lim)
             rep["gate"]["detail"] = "时间轴被裁空，ASR 回读没有执行"
             rep["warnings"].append("ASR 回读**没有执行**，这不等于通过")
             return finish()
+        rep["warnings"].append(
+            "--limit-seconds=%.2fs 限时口径：只判定前 %.2fs 的文本（%d 行文本按语音窗口比例"
+            "截断）；结论不代表全片" % (lim, lim, clipped_limited))
     ref_chars_total = sum(len(_norm_text(sc.get("text"))) for sc in scenes)
     if ref_chars_total <= 0:
         rep["errors"].append("timeline/剧本里没有任何可对照的文本（去标点后为空）")
@@ -1712,6 +1735,15 @@ def report(film_mp4, tl, script=None, *, model_size="small", lang="zh", out_json
                 "offsets", "offset_ref", "gate", "warnings", "errors",
                 "coverage", "confidence", "timing"):
         rep[key] = judged[key]
+    if rep.get("limited"):
+        # _judge 的 warnings 覆盖了上面裁剪块里 append 的提示；覆盖后重新补，
+        # 否则限时口径的 warning 被静默丢掉（selftest 实测抓到过）。
+        rep["warnings"].append(
+            "--limit-seconds=%.2fs 限时口径：只判定前 %.2fs 的文本（%d 行文本按语音窗口比例"
+            "截断）；结论不代表全片" % (float(limit_seconds), float(limit_seconds),
+                                      int(rep.get("limited_scenes") or 0)))
+        rep["gate"]["detail"] = "[limited 前 %.2fs] " % float(limit_seconds) + str(
+            rep["gate"].get("detail") or "")
     if asr.get("parse_skipped"):
         rep["warnings"].append("ffmpeg whisper 输出里有 %d 行解析不了（格式变了？已跳过）"
                                % asr["parse_skipped"])
@@ -2163,6 +2195,34 @@ def selftest() -> int:
             return False, "成片不存在应 exit 2，实际 %d" % p3.returncode
         return True, "pass -> 0；丢句 -> 1；用法错误（成片缺失）-> 2"
 
+    def c_limit_seconds():
+        """--limit-seconds 裁剪文本口径：截断音频不能把完整旁白判成丢句/错字。"""
+        mp4 = os.path.join(tmp, "limit_dummy.mp4")
+        open(mp4, "wb").write(b"not a real video: asr_json replay needs no ffmpeg")
+        text = "人工智能正在改变视频创作，从写稿到配音都能自动完成，成片仍需逐句回读。"
+        sc = [{"id": "l01", "start": 0.0, "end": 6.0, "voice_start": 0.2,
+               "voice_end": 5.8, "text": text}]
+        segs = {"segments": [{"start": 0.2, "end": 3.0, "text": text[:18]}]}
+        rep = report(mp4, {"scenes": sc}, asr_json=segs, limit_seconds=3.0, log=None)
+        errs = []
+        if rep.get("gate", {}).get("status") != "pass":
+            errs.append("限时后仍判 %s（recall=%s）" % (rep["gate"].get("status"), rep.get("recall")))
+        if rep.get("limited") is not True or rep.get("limited_scenes") != 1:
+            errs.append("limited 标记不对：%r / %r" % (rep.get("limited"), rep.get("limited_scenes")))
+        if not any("限时口径" in w for w in rep.get("warnings") or []):
+            errs.append("没有 限时口径 warning")
+        if not (0 < rep.get("ref_chars", 0) < 32):
+            errs.append("限时原稿没有按窗口截短：ref_chars=%r" % (rep.get("ref_chars"),))
+        # 不截断的完整回放必须仍为 pass 且 limited_scenes=0
+        full = report(mp4, {"scenes": sc}, asr_json={"segments": [{"start": 0.2, "end": 5.8, "text": text}]},
+                      limit_seconds=10.0, log=None)
+        if full.get("gate", {}).get("status") != "pass" or full.get("limited_scenes") != 0:
+            errs.append("未截断限时回放异常：%s / %r" % (full["gate"].get("status"), full.get("limited_scenes")))
+        if errs:
+            return False, "；".join(errs)
+        return True, "limit=3s：pass recall=%.3f ref_chars=%r；不限时仍 pass" % (
+            rep.get("recall") or 0.0, rep.get("ref_chars"))
+
     def c_import():
         p = subprocess.run([sys.executable, "-c", "import qaasr"], cwd=HERE,
                            capture_output=True, timeout=120)
@@ -2192,6 +2252,7 @@ def selftest() -> int:
         check("引擎不可用 -> skipped（不冒充 pass）", c_no_engine)
         check("无音轨 -> skipped", c_no_audio)
         check("离线回放 + 报告 JSON 字段", c_replay)
+        check("limit_seconds 按窗口裁文本、不误判", c_limit_seconds)
         check("CLI 端到端（退出码）", c_cli)
         check("import 无副作用", c_import)
     finally:

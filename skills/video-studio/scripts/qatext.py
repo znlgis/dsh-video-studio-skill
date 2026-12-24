@@ -160,7 +160,13 @@ def scan(tl, scenes_mod, script, safe=None, sub_band=None, max_scenes=None):
         scenes = scenes[:int(max_scenes)]
     for s in scenes:
         stype = str(s.get("scene_type") or s.get("type") or "")
+        # 字段白名单必须覆盖渲染器真的会用 _draw_text 画的文本字段，否则只有
+        # chapter/midcap/lead/by/sub 的段会被当成"无文字"跳过——实测 chapter-only
+        # 段确实画出章节标题（big 为空时回退 chapter），midcap-only 的 statement
+        # 段画出中部副标，旧白名单把两者都标"本段无文字"，G13 整段跳过。
         any_txt = bool(s.get("big") or s.get("text") or s.get("kicker")
+                       or s.get("chapter") or s.get("midcap") or s.get("lead")
+                       or s.get("by") or s.get("sub")
                        or s.get("items") or s.get("stats") or s.get("series")
                        or s.get("steps") or s.get("sides") or s.get("quote"))
         if not any_txt:
@@ -262,3 +268,61 @@ def gate_result(rep, name="G13"):
     return dict(gate=name, status="pass",
                 detail="%d 段 / %d 个文字框，0 处压盖" % (rep["checked"], rep["boxes"]),
                 values={"scenes": rep["checked"], "boxes": rep["boxes"]})
+
+
+# ---------------------------------------------------------------- 自检
+def _selftest():
+    """字段白名单回归：只含 chapter / midcap 的段也必须进入扫描（不能标“本段无文字”）。"""
+    class FakeScenes:
+        def __init__(self):
+            self.drawn = []
+            self._boxes = []
+
+        def text_qa_start(self):
+            self._boxes = []
+
+        def text_qa_take(self):
+            out, self._boxes = self._boxes, []
+            return out
+
+        def draw_frame(self, scene, t_local, dur, t_global, script, frame):
+            self.drawn.append(scene.get("id"))
+            self._boxes = [(str(scene.get("big") or scene.get("chapter") or scene.get("midcap")),
+                           100.0, 100.0, 400.0, 160.0, 40, "body")]
+            return None
+
+        def display_cap(self, scene):
+            return None
+
+    mod = FakeScenes()
+    tl = {"fps": 30, "total": 6.0, "scenes": [
+        {"id": "s_chapter", "type": "chapter", "start": 0.0, "end": 2.0, "dur": 2.0,
+         "chapter": "03 · 章节"},
+        {"id": "s_midcap", "type": "statement", "scene_type": "statement", "start": 2.0,
+         "end": 4.0, "dur": 2.0, "midcap": "仅中部副标"},
+        {"id": "s_none", "type": "chapter", "start": 4.0, "end": 6.0, "dur": 2.0},
+    ]}
+    rep = scan(tl, mod, {})
+    skipped = " ".join(rep["skipped"])
+    fails = []
+    if rep["checked"] != 2 or rep["failed"]:
+        fails.append("checked=%r failed=%r" % (rep["checked"], rep["failed"]))
+    if "s_chapter" in skipped or "s_midcap" in skipped:
+        fails.append("chapter/midcap 段仍被标无文字：%r" % rep["skipped"])
+    if "s_none" not in skipped:
+        fails.append("真正无文字的段没有被跳过：%r" % rep["skipped"])
+    if sorted(set(mod.drawn)) != ["s_chapter", "s_midcap"]:
+        fails.append("渲染器实际被调用的段不对：%r" % mod.drawn)
+    for f in fails:
+        print("  FAIL " + f)
+    print("qatext --selftest: %s（checked=%d boxes=%d skipped=%r）"
+          % ("PASS" if not fails else "FAIL", rep["checked"], rep["boxes"], rep["skipped"]))
+    return 0 if not fails else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv[1:]:
+        sys.exit(_selftest())
+    print("qatext.py 是 G13 门禁库（被 render.py 导入）；自检：python qatext.py --selftest")
+    sys.exit(0)

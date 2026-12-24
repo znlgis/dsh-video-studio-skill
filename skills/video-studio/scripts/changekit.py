@@ -269,10 +269,14 @@ def run(project, eid, frames=2):
     before_hash, after_hash = {}, {}
     # 只有对 film.json 的改动能直接用 filmcheck/precheck；design.json 修改用 film.json + 对应设计检查。
     if rel == "film.json":
+        # 预检必须用**真实工程 work** 读 intake/timeline（G17 平台时长等）：design 快照在实验目录
+        # 下，不传 --work 时 precheck 会把 design 的父目录当 work，真实时长读不到、时长超限被降级成
+        # skipped（实测 3900s>B站3600s 的候选在 changekit 侧 ok=True）。与 design 分支保持一致。
+        real_work = os.path.join(root, "work")
         checks["baseline"] = {"filmcheck": _check_film(os.path.join(bdir, fname), root),
-                              "precheck": _check_precheck(os.path.join(bdir, fname), os.path.join(d, "design.json"), root)}
+                              "precheck": _check_precheck(os.path.join(bdir, fname), os.path.join(d, "design.json"), root, work=real_work)}
         checks["candidate"] = {"filmcheck": _check_film(os.path.join(cdir, fname), root),
-                               "precheck": _check_precheck(os.path.join(cdir, fname), os.path.join(d, "design.json"), root)}
+                               "precheck": _check_precheck(os.path.join(cdir, fname), os.path.join(d, "design.json"), root, work=real_work)}
         pre_b = _preview(_read_json(os.path.join(d, "design.json")), base_doc, os.path.join(rdir, "before"), root, frames) if os.path.isfile(os.path.join(d, "design.json")) else {"ok": False, "error": "no_design"}
         pre_a = _preview(_read_json(os.path.join(d, "design.json")), cand_doc, os.path.join(rdir, "after"), root, frames) if os.path.isfile(os.path.join(d, "design.json")) else {"ok": False, "error": "no_design"}
     else:
