@@ -44,6 +44,27 @@ class ReviewIntegrationTests(unittest.TestCase):
             fx = _fixture_with_state(d)
             # Gate 文件 contentHash=hash-a；此夹具的 signed 也 hash-a，应保持旧 done
             st = MK._state(fx.film, fx.work, fx.mp4)
+            # 签核齐但默认发布物料尚未生成：state 机要求先补 publish（不是静默 done）
+            self.assertEqual(st['step'], 'publish', st)
+            self.assertIn('publish-kit', st['cmd'])
+            pub = os.path.join(fx.out, 'publish')
+            os.makedirs(pub, exist_ok=True)
+            for n in ('cover-bilibili-1920x1080.png', 'cover-bilibili-1920x1080.jpg',
+                      'cover-bilibili-1146x717.png', 'cover-bilibili-1146x717.jpg',
+                      'bilibili-publish.json', 'bilibili-publish.md'):
+                with open(os.path.join(pub, n), 'wb') as fh:
+                    fh.write(b'x')
+            st = MK._state(fx.film, fx.work, fx.mp4)
+            self.assertEqual(st['step'], 'done', st)
+
+    def test_no_publish_skip_marker_is_respected(self):
+        with tempfile.TemporaryDirectory() as d:
+            fx = _fixture_with_state(d)
+            st = MK._state(fx.film, fx.work, fx.mp4)
+            self.assertEqual(st['step'], 'publish', st)
+            # render --stage all --no-publish 会写 work/publish.json 的 skipped 标记
+            _write(os.path.join(fx.work, 'publish.json'), {'ok': True, 'skipped': True, 'reason': '--no-publish'})
+            st = MK._state(fx.film, fx.work, fx.mp4)
             self.assertEqual(st['step'], 'done', st)
 
     def test_template_blocks_done_and_points_to_score(self):
@@ -91,6 +112,15 @@ class ReviewIntegrationTests(unittest.TestCase):
             r3 = fx.score(revisions={'visual': 'r2'})
             self.assertTrue(r3['passed'], r3)
             self.assertEqual(fx.status()['state'], 'scored-pass')
+            st = MK._state(fx.film, fx.work, fx.mp4)
+            self.assertEqual(st['step'], 'publish', st)
+            pub = os.path.join(fx.out, 'publish')
+            os.makedirs(pub, exist_ok=True)
+            for n in ('cover-bilibili-1920x1080.png', 'cover-bilibili-1920x1080.jpg',
+                      'cover-bilibili-1146x717.png', 'cover-bilibili-1146x717.jpg',
+                      'bilibili-publish.json', 'bilibili-publish.md'):
+                with open(os.path.join(pub, n), 'wb') as fh:
+                    fh.write(b'x')
             st = MK._state(fx.film, fx.work, fx.mp4)
             self.assertEqual(st['step'], 'done', st)
 

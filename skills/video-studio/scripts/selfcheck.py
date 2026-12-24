@@ -4851,7 +4851,14 @@ def t_make_state_machine():
                     g: {"verdict": "approved", "contentHash": "h1"}
                     for g in ("style", "stills", "facts", "review", "release")}}, fh)
             st = mod._state("film.json", "work", "out/film.mp4")
-            assert st["step"] == "done", "签核齐了 next 仍停在 review：%r" % st
+            assert st["step"] == "publish", "签核齐但缺发布物料应指 publish：%r" % st
+            os.makedirs(os.path.join("out", "publish"), exist_ok=True)
+            for n in ("cover-bilibili-1920x1080.png", "cover-bilibili-1920x1080.jpg",
+                      "cover-bilibili-1146x717.png", "cover-bilibili-1146x717.jpg",
+                      "bilibili-publish.json", "bilibili-publish.md"):
+                open(os.path.join("out", "publish", n), "wb").write(b"x")
+            st = mod._state("film.json", "work", "out/film.mp4")
+            assert st["step"] == "done", "签核齐 + 发布物料齐后 next 仍停在 %r：%r" % (st["step"], st)
             with open(os.path.join("work", "gates.json"), "w", encoding="utf-8") as fh:
                 json.dump({"schema": 1, "contentHash": "h2"}, fh)
             st = mod._state("film.json", "work", "out/film.mp4")
@@ -6387,7 +6394,7 @@ def t_make_project_questions_publish():
     with open(os.path.join(td, "work", "intake.json"), "w", encoding="utf-8") as fh:
         json.dump({"topic": "旧主题"}, fh, ensure_ascii=False)
     with open(os.path.join(td, "film.json"), "w", encoding="utf-8") as fh:
-        json.dump({"title": "新片", "lines": [{"id": "l01", "text": "开场"}]}, fh, ensure_ascii=False)
+        json.dump({"title": "新片", "lines": [{"id": "l01", "text": "开场", "sub": "版本更新速览"}]}, fh, ensure_ascii=False)
     p = subprocess.run([sys.executable, make, "auto", "--json-questions"], cwd=td,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert p.returncode == 2, "json-questions 应退 2（要人答题）：%d %s" % (p.returncode, p.stderr[-300:])
@@ -6421,7 +6428,24 @@ def t_make_project_questions_publish():
     b = Image.open(os.path.join(pub, "cover-bilibili-1146x717.png"))
     assert a.size == (1920, 1080) and b.size == (1146, 717), "封面尺寸错误"
     assert os.path.exists(os.path.join(pub, "bilibili-publish.md")), "缺 B 站发布文案"
-    return "题目 JSON 纯、外来 work 被拒、两比例封面与 B 站简介生成"
+    # 默认链路接线：--stage all 在 QA 之后调用 st_publish（--no-publish 可关）；auto 结果带 publish 路径
+    import publishkit as _PK
+    rsrc = open(os.path.join(HERE, "render.py"), encoding="utf-8").read()
+    assert "def st_publish(" in rsrc and "st_publish(a.script, a.work, a.out)" in rsrc, "render --stage all 未接入 st_publish"
+    assert '"--no-publish"' in rsrc, "render 缺 --no-publish 开关"
+    msrc = open(os.path.join(HERE, "make.py"), encoding="utf-8").read()
+    assert "def _publish_state(" in msrc and '"publish"' in msrc, "make 状态机未纳入发布物料"
+    # 标题按词边界折行：数字与中文不被按字硬切，空格保留
+    from PIL import Image, ImageDraw
+    _d = ImageDraw.Draw(Image.new("RGB", (8, 8), (0, 0, 0)))
+    _f = _PK._font({"serif": "", "sans": ""}, __import__("filmkit"), 120, "bold", "serif")
+    _lines = _PK._wrap_title("video-studio 4.2.0 更新了什么", _d, _f, 1100, max_lines=3)
+    assert len(_lines) >= 2, "测试标题在 1100px 应折行：%r" % (_lines,)
+    assert _lines[0] == "video-studio 4.2.0", "标题折行丢了空格或拆了英文/版本号：%r" % (_lines,)
+    assert "更新了什么" in "".join(_lines[1:]), "中文标题被拆碎：%r" % (_lines,)
+    _kit = json.load(open(os.path.join(pub, "bilibili-publish.json"), encoding="utf-8"))
+    assert "highlights" in _kit and "本片要点" in _kit.get("description", ""), "简介未自动提炼要点"
+    return "题目 JSON 纯、外来 work 被拒、两比例封面与词边界折行封面、B 站简介要点、--stage all 默认接线"
 
 
 

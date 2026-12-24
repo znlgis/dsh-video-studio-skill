@@ -70,6 +70,7 @@ LOCAL_MODULES = {"filmkit", "sfxkit", "scorekit", "webengine", "qa_frames", "ren
                  # 独立终检（评审包）、验收帧/音轨偏移、节拍网格：纯函数模块，不引第三方
                  "reviewkit", "reviewpacket", "reviewbrief", "audio_offset", "beatgrid",
                  "shotcards", "editlist", "jianying", "asset_license",
+                 "publishkit",  # B 站封面/简介本地物料（纯标准库 + PIL）
                  "qatext",
                  "stylekit", "voicekit", "scenes", "scenes_demo",
                  # 门禁账本 / 交付报告 / 签核、阶段新鲜度守卫、film.json 契约校验器

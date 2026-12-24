@@ -470,7 +470,11 @@ SCRIPT_SPEC = {
         # TTS 后端选择（接口化；默认 edge，其它后端需先 register_tts_backend）
         "tts": {"t": "dict", "props": {
             "backend": {"t": "str"},
-            "voice": {"t": ("str", "dict")}}},
+            "voice": {"t": ("str", "dict")},
+            # render.py:663-664 / filmkit.py:1984-2151 真实读取：读音词典与本地 TTS 后端模块。
+            # 以前 schema 漏了这两个键，合法配置会被报成“未知键：render.py 不读它”（实测踩过）。
+            "pronunciations": {"t": ("dict", "list")},
+            "backend_module": {"t": "str"}}},
         # 画幅与帧率：横屏 16:9 与竖屏 9:16 各自只能同比例下采样（见 filmkit.video_plan）
         "video": {"t": "dict", "props": {
             "width": {"t": "int", "min": 2},

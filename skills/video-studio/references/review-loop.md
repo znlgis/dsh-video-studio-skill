@@ -223,6 +223,7 @@ main(argv=None) -> int
 - 每份发放的回执**只评一次**：篡改后想重评必须 `prepare` 发新轮；同字节重放幂等。这是为了防止“同轮改口 VERIFIED”的自证。多评审者并行时请用不同的 `--review-dir`，或串行由主线程合并回执。
 - 闭环绑定评审目录内的材料（packet/PACKET/brief/_source/帧/联系表）、`gates.json` 的 contentHash 与**门禁结论摘要**（items 的 id/status/detail + bypassed），以及 `QC-REPORT.md` 的内容摘要；同内容指纹下重跑 QA 改结论或改 QC 报告都会令回执 stale。`work/qa/deep.json`、`qa/text_layout.json` 等外部证据的实时新鲜度仍看 `evidencepack.query` 的 `stale`（未纳入绑定以避免无关细节变化令回执无谓失效）。
 - 台账 `revision` 只比较值；阶段版本由调用方通过 `fix_revision` 或 `--revisions` 如实提供。默认 `owner_stage` 是角色默认，老问题换角色会被判违规，请在新问题里直接写 `owner_stage`。
+- **2026-12-24 修复（多轮审片复盘）**：① `_normalize_qc_report` 对自动结论统一归一化并豁免 R1 fail→pass 的回声，评审通过后刷新 `--stage review` 不再触发 `QC_REPORT_CHANGED`；② 调用方显式传 `--revisions '{owner: 当前版本}'` 时，`RESOLVED→RESOLVED` 可把 revision 刷新到当前版本、`RESOLVED→VERIFIED` 可绑到当前版本（不再要求先重开 OPEN），无当前版本证据的 VERIFIED 仍报 `VERIFY_BEFORE_FIX`；③ review 闸语义是“结论已回收”不是“评审通过”，模板与 `status` 的唯一阻断提示已写明；④ `status` 的 stale 提示区分仅 QC 摘要变化与门禁结论变化。
 - Windows 下 JSON 输出用 UTF-8；重定向/管道时脚本会切 stdout/stderr 编码（与仓库其它脚本同口径）；终端显示乱码时加 `-X utf8`。路径用 `os.path.join` 与正斜杠输出。
 - Python 3.9 语法（用 `from __future__ import annotations`，未用 3.10+ 语法）。
 

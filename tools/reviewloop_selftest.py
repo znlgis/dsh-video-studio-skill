@@ -779,6 +779,40 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertEqual(len(self.fx.history()["rounds"]), 5)
         self.assertEqual(self.fx.status()["ledger"]["openBlocking"], 0)
 
+    def test_06b_revision_rebase_requires_explicit_current_stage_revision(self):
+        """RESOLVED 的 revision 可在调用方显式给当前 owner 版本时刷新，避免旧指纹锁死；
+        没有当前版本证据时仍拒绝 VERIFIED。"""
+        prev = {"version": 1, "issues": [{"id": "C1", "severity": "MAJOR", "status": "RESOLVED",
+                                           "owner_stage": "visual", "revision": "r2", "opened_round": 1,
+                                           "last_seen_round": 3, "evidence": "修复成立", "closed_by": ""}]}
+        same = RL.apply_review_to_ledger(prev, [{"id": "C1", "severity": "MAJOR", "status": "RESOLVED",
+                                                    "dimension": "visual", "evidence": "同版复验仍成立",
+                                                    "fix_revision": "r2"}], 4, {})
+        self.assertTrue(same["ok"], same)
+        self.assertEqual(same["ledger"]["issues"][0]["revision"], "r2")
+        rebased = RL.apply_review_to_ledger(prev, [{"id": "C1", "severity": "MAJOR", "status": "RESOLVED",
+                                                        "dimension": "visual", "evidence": "当前版本复验仍成立"}], 4,
+                                                {"visual": "r3"})
+        self.assertTrue(rebased["ok"], rebased)
+        row = rebased["ledger"]["issues"][0]
+        self.assertEqual((row["status"], row["revision"], row["rebased_from"]), ("RESOLVED", "r3", "r2"))
+        # 审计字段必须经 save/load 往返保留（否则 _coerce_ledger 会把 rebased_from 洗掉）
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as _td:
+            _lp = os.path.join(_td, "issues.json")
+            RL.IL.save(_lp, rebased["ledger"])
+            back = RL.IL.load(_lp)["issues"][0]
+            self.assertEqual((back["revision"], back["rebased_from"]), ("r3", "r2"))
+        v_old = RL.apply_review_to_ledger(prev, [{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
+                                                     "dimension": "visual", "evidence": "已复核"}], 4, {})
+        self.assertFalse(v_old["ok"])
+        self.assertIn("VERIFY_BEFORE_FIX:C1", v_old["violations"])
+        v_cur = RL.apply_review_to_ledger(prev, [{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
+                                                     "dimension": "visual", "evidence": "当前 r3 复核通过"}], 4,
+                                                 {"visual": "r3"})
+        self.assertTrue(v_cur["ok"], v_cur)
+        row = v_cur["ledger"]["issues"][0]
+        self.assertEqual((row["status"], row["revision"]), ("VERIFIED", "r3"))
     def test_06_ledger_adapter_requires_owner_status_revision_evidence(self):
         prev = {"version": 1, "issues": [{"id": "C1", "severity": "CRITICAL", "status": "OPEN",
                                           "owner_stage": "visual", "revision": None, "opened_round": 1,
@@ -1166,6 +1200,65 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertTrue(res2["stale"])
         self.assertIn("QC_REPORT_CHANGED", res2.get("codes") or [])
 
+    def test_13b_review_echo_conclusion_flip_does_not_stale_passed_receipt(self):
+        """R1 fail 时的 QC 结论「未通过」在评审通过后刷成「有条件通过」是 R1 回声，
+        不应让刚通过的回执 QC_REPORT_CHANGED（r14→r15 实测踩过的坑）。"""
+        import gates as GT
+        gates_path = os.path.join(self.fx.work, "gates.json")
+        gates = _rj(gates_path)
+        gates["runId"] = "r20990101-000000-001"
+        gates["items"] = [
+            {"id": "G5", "title": "响度 / 真峰", "status": "pass", "detail": "响度达标"},
+            {"id": "G9", "title": "帧级深检", "status": "pass", "detail": "无闪烁"},
+            {"id": "G13", "title": "版式文字冲突", "status": "skipped", "detail": "采集器未执行"},
+            {"id": "R1", "title": "独立终检评审包", "status": "fail", "detail": "评审复算不通过（79.1 分）"},
+        ]
+        _wj(gates_path, gates)
+        qc = os.path.join(self.fx.out, "QC-REPORT.md")
+        GT.write_report(self.fx.work, qc)
+        self.fx.prepare()
+        self.fx.submit()
+        with open(qc, encoding="utf-8") as fh:
+            before = fh.read()
+        self.assertIn("**未通过**", before)
+        g2 = _rj(gates_path)
+        for it in g2["items"]:
+            if it["id"] == "R1":
+                it.update({"status": "pass", "detail": "评审回执已复算：通过（90.0 分）"})
+        _wj(gates_path, g2)
+        GT.write_report(self.fx.work, qc)
+        with open(qc, encoding="utf-8") as fh:
+            after = fh.read()
+        self.assertIn("**有条件通过**", after)
+        res = self.fx.score()
+        self.assertTrue(res["passed"], res)
+        self.assertNotIn("QC_REPORT_CHANGED", res.get("codes") or [])
+        # 防篡改不放松：账本有 skipped 时把旧「未通过」手改成「通过」仍须判 stale。
+        fx2 = self._new_fixture()
+        gates2 = _rj(os.path.join(fx2.work, "gates.json"))
+        gates2["runId"] = "r20990101-000000-002"
+        gates2["items"] = [
+            {"id": "G5", "title": "响度 / 真峰", "status": "pass", "detail": "响度达标"},
+            {"id": "G13", "title": "版式文字冲突", "status": "skipped", "detail": "采集器未执行"},
+            {"id": "R1", "title": "独立终检评审包", "status": "fail", "detail": "评审复算不通过（79.1 分）"},
+        ]
+        _wj(os.path.join(fx2.work, "gates.json"), gates2)
+        qc2 = os.path.join(fx2.out, "QC-REPORT.md")
+        GT.write_report(fx2.work, qc2)
+        fx2.prepare()
+        fx2.submit()
+        with open(qc2, encoding="utf-8") as fh:
+            t2 = fh.read()
+        self.assertIn("**未通过**", t2)
+        forged = t2.replace("- **未通过**：fail 1 项，按上表逐条修，别宣称完成。",
+                            "- **通过**：所有门禁本次都执行且通过。")
+        self.assertNotEqual(forged, t2, "篡改替换必须真的命中结论行")
+        with open(qc2, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(forged)
+        res2 = fx2.score()
+        self.assertFalse(res2["passed"])
+        self.assertTrue(res2["stale"])
+        self.assertIn("QC_REPORT_CHANGED", res2.get("codes") or [])
     def test_14_unfilled_template_is_not_scored_or_consumed(self):
         """render 阶段自动发放的模板不能在本轮被 score 当空答卷归档掉。"""
         self.fx.prepare()

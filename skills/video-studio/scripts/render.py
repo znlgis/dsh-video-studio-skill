@@ -3868,6 +3868,34 @@ def st_editlist(script, work, out_mp4=""):
     return jp
 
 
+def st_publish(film_path, work, out_mp4=""):
+    """默认生成 B 站发布物料（封面 2 尺寸 PNG/JPG + 标题/简介/章节）-> <out_dir>/publish/。
+
+    在 --stage all 出片并通过 QA 后调用；只读 film/timeline/design，不改成片。
+    失败不阻断成片（返回 False 并打印 WARN），但状态机会提示补齐。
+    """
+    print("== Publish kit (Bilibili)")
+    try:
+        import publishkit as PK
+        out_dir = os.path.join(os.path.dirname(os.path.abspath(out_mp4 or "")), "publish")
+        cov = PK.make_cover(film_path, work, out_dir)
+        kit = PK.make_kit(film_path, work, out_dir)
+        print("   封面 %d 个文件；发布文案 %s（标题/要点/章节）"
+              % (len(cov.get("files") or []), os.path.join(out_dir, "bilibili-publish.md")))
+        print("   字体：" + " / ".join("%s=%s" % (k, os.path.basename(str(v))) for k, v in (cov.get("fonts") or {}).items()))
+        try:
+            with open(os.path.join(work, "publish.json"), "w", encoding="utf-8") as fh:
+                json.dump({"ok": True, "output": out_dir, "cover": cov.get("files") or [],
+                           "kit": kit.get("files") or [], "highlights": kit.get("highlights") or []},
+                          fh, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+        return True
+    except Exception as exc:                                   # noqa: BLE001
+        print("   [WARN] B 站发布物料生成失败（不影响成片）：%s: %s" % (type(exc).__name__, str(exc)[:200]))
+        return False
+
+
 def st_jianying(work, plate="", outdir=""):
     """剪映草稿导出（依赖可选；缺依赖降级为 draft_plan.json，并明确说明）。
 
@@ -4564,6 +4592,8 @@ def main():
                          "报告里记 skipped 并写明原因，不算通过）。交付前必须再跑一次完整 qa")
     ap.add_argument("--no-asr", action="store_true",
                     help="只跳过 G12 ASR 回读（VMAF 照跑）")
+    ap.add_argument("--no-publish", action="store_true",
+                    help="--stage all 默认在出片后生成 out/publish 的 B 站封面/简介；加此开关可关闭")
     ap.add_argument("--vmaf", default="", choices=("", "full", "sample", "off"),
                     help="qa 阶段的全片 VMAF/SSIM 模式（缺省读 film.json 的 qa.vmaf.mode）")
     ap.add_argument("--no-preflight", action="store_true",
@@ -5347,6 +5377,19 @@ def main():
                 _t0 = _stage_begin("editlist")
                 st_editlist(script, a.work, out_mp4=a.out)
                 _stage_end("editlist", _t0)
+                if not getattr(a, "no_publish", False):
+                    _t0 = _stage_begin("publish")
+                    st_publish(a.script, a.work, a.out)
+                    _stage_end("publish", _t0)
+                else:
+                    # 显式 --no-publish：记一笔跳过标记，让 make.py next 不再反复要求补物料。
+                    print("== Publish kit (Bilibili)：本次显式跳过（--no-publish）")
+                    try:
+                        with open(os.path.join(a.work, "publish.json"), "w", encoding="utf-8") as _fh:
+                            json.dump({"ok": True, "skipped": True, "reason": "--no-publish"}, _fh,
+                                      ensure_ascii=False, indent=2)
+                    except OSError:
+                        pass
                 return 0
     # 所有 stage 统一收尾：落 gates.json + QC-REPORT.md，并按门禁结果给退出码。
     # 只有 style/frames/mux/qa 这几条分支自己调 _finish_gates 时，其余

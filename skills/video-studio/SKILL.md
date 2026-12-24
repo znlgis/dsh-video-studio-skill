@@ -55,7 +55,8 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 1. **Tier 0** `precheck.py film.json --design work/design.json`：0 帧秒级，拦 statement 超 24 字被截、构图原料缺失、深色 wipe、同 type 连坐（见 [precheck.md](references/precheck.md)）。
 2. **Tier 1** 亲眼看 3 张静帧（封面/数字卡/收尾）+ 联系表：截断、同句两现、字幕带被占只有眼睛能判。
 3. **Tier 2** `render.py --stage all --qa-quick` 一次全量门禁。**过了别再改内容**，改一句就回 Tier 0。
-4. **Tier 3** 交付档 `--stage qa`（VMAF+ASR）+ `seal.py` 冻结材料 + **一轮**独立评审（只读封存目录）。
+4. **Tier 3** `--stage qa` + `seal.py` + reviewloop 闭环；review 闸=结论已回收；五闸齐放行。
+5. **发布物料**：`--stage all` 末默认生成 B 站封面/简介（`out/publish/`）；缺则 next 报 `publish`。
 
 ## 目录（**卡住/要改这一块时**才读；一行一篇）
 

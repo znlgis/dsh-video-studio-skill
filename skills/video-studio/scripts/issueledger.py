@@ -61,7 +61,9 @@ OPEN_STATUSES = ("OPEN", "IN_PROGRESS")
 CLOSED_STATUSES = ("VERIFIED", "WONT_FIX")
 
 ISSUE_FIELDS = ("id", "severity", "status", "owner_stage", "revision",
-                "opened_round", "last_seen_round", "evidence", "closed_by")
+                "opened_round", "last_seen_round", "evidence", "closed_by",
+                # 仅由显式 --revisions 的 revision rebase 写入：记录刷新前的旧版本，便于审计
+                "rebased_from")
 
 
 # ---------------------------------------------------------------- 小工具
@@ -74,7 +76,8 @@ def _violation(code, issue_id, message):
 def _new_issue_row():
     """空行骨架。缺字段用中性默认（不猜严重度/状态），非法值由 carry_forward 报违规。"""
     return {"id": "", "severity": "", "status": "", "owner_stage": "", "revision": None,
-            "opened_round": None, "last_seen_round": None, "evidence": "", "closed_by": ""}
+            "opened_round": None, "last_seen_round": None, "evidence": "", "closed_by": "",
+            "rebased_from": None}
 
 
 def _same_revision(left, right):
@@ -396,7 +399,16 @@ def _apply_overrides(row, overrides, revisions, violations):
                 "INVALID_STATUS", issue_id,
                 "本轮 status=%r 不在 %s 里（全大写）" % (status, "/".join(STATUSES))))
         elif status == prev_status:
-            pass  # 状态没变：只更新 last_seen_round（重复确认不要求再修一次）
+            # 状态没变：只更新 last_seen_round（重复确认不要求再修一次）。
+            # 但 RESOLVED 的 revision 要允许在“调用方给了 owner_stage 当前版本”时刷新：
+            # 修复本身早已在同一版本上被复验（例如 R-01 断行修复，后续只改了别的段落），
+            # 旧逻辑把 revision 锁死在首次标 RESOLVED 的旧指纹上，导致既不能同版 VERIFIED，
+            # 也不能重新登记到当前版本，只能靠评审先把 RESOLVED 重开成 OPEN 再重结一次。
+            if status == "RESOLVED" and owner and owner in revisions:
+                cur_rev = revisions.get(owner)
+                if cur_rev is not None and not _same_revision(cur_rev, row.get("revision")):
+                    new_row["revision"] = cur_rev
+                    new_row["rebased_from"] = row.get("revision")
         elif status == "RESOLVED":
             revision, source = _revision_value(overrides, owner, revisions)
             if revision is None:
@@ -430,10 +442,18 @@ def _apply_overrides(row, overrides, revisions, violations):
                         "没有 revision 证据（current 行写 revision，或 --revisions 给 "
                         "owner_stage 的版本），无法证明验的就是修后那一版"))
                 elif not _same_revision(revision, row.get("revision")):
-                    violations.append(_violation(
-                        "VERIFY_BEFORE_FIX", issue_id,
-                        "修复版本是 %r，当前是 %r（%s）：验的不是修后那一版，先重新验"
-                        % (row.get("revision"), revision, source or "revision")))
+                    # 旧 RESOLVED 记录的 revision 落后于调用方声明的当前 owner 版本时，若本轮
+                    # 是拿 owner_stage 当前版本作证（--revisions），允许把这次复核绑定到当前
+                    # 版本并置 VERIFIED；评审逐字照抄旧 fix_revision 且没有当前版本证据时仍拒绝。
+                    if owner and owner in revisions and _same_revision(revision, revisions.get(owner)):
+                        new_row["revision"] = revision
+                        new_row["rebased_from"] = row.get("revision")
+                        new_row["status"] = "VERIFIED"
+                    else:
+                        violations.append(_violation(
+                            "VERIFY_BEFORE_FIX", issue_id,
+                            "修复版本是 %r，当前是 %r（%s）：验的不是修后那一版，先重新验"
+                            % (row.get("revision"), revision, source or "revision")))
                 else:
                     new_row["status"] = "VERIFIED"
         else:

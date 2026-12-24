@@ -419,7 +419,7 @@ pip install -r skills/video-studio/requirements.txt   # 必需 + 强烈建议；
 ffmpeg 路径可用环境变量 `FILMKIT_FFMPEG` 覆盖，字体候选在 `filmkit.FONT_CANDIDATES`。
 ffprobe 路径可用 `FILMKIT_FFPROBE` 显式指定（否则依次找 ffmpeg 同目录、PATH）；`make.py` 的 preflight/selfcheck 会一开始就检查两者。
 
-**B 站发布物料（本地，不上传）**：`python <SKILL_DIR>/scripts/make.py cover` 生成 1920×1080 与 1146×717 的 PNG/JPG；`make.py publish-kit` 生成标题/简介/章节时间码 Markdown。`make.py verify --delivery` 会生成评审包并列签核清单；`make.py diff old.json new.json` 查看两版剧本改动。
+**B 站发布物料（本地，不上传，默认生成）**：`render.py --stage all`（含 `make.py auto`）在成片与 QA 之后默认生成 `out/publish/`：1920×1080 与 1146×717 的 PNG/JPG 封面 + 标题/要点/章节简介（`bilibili-publish.json/.md`）。加 `--no-publish` 可关闭；也可单独跑 `make.py cover` / `make.py publish-kit`。封面优先使用工程随附的 Noto Serif/Sans SC 字体（缺字体回退默认字体链），标题按词边界折行。缺少发布物料时 `make.py next` 报 `publish` 步骤，不进入 `done`。`make.py verify --delivery` 会生成评审包并列签核清单；`make.py diff old.json new.json` 查看两版剧本改动。
 
 ## 更新日志
 

@@ -252,11 +252,20 @@ def _gates_state_sha256(work_abs):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _derived_qc_conclusions(gates_doc):
-    """按 gates.render_report 的结论分支推出当前账本允许出现的结论类别集合；读不到返回 None。"""
+def _derived_qc_conclusions(gates_doc, ignore_review_echo=False):
+    """按 gates.render_report 的结论分支推出当前账本允许出现的结论类别集合；读不到返回 None。
+
+    ignore_review_echo=True 时先去掉由 reviewloop 复算结果派生的 R1 行再推导。
+    用途：R1 在评审通过后由 fail 翻成 pass 时，QC 结论会从“未通过”变成
+    “有条件通过/通过”。旧回执绑定的是翻转前的 QC 文本，这一行是 R1 回声而不是
+    对作品的篡改；两边的结论类别都应被视为合法自动结论。真正由 G 系列门禁失败
+    推导出的“未通过”去掉 R1 后仍会推出“未通过”，不会因此被洗成“通过”。
+    """
     if not isinstance(gates_doc, dict):
         return None
     items = gates_doc.get("items") if isinstance(gates_doc.get("items"), list) else []
+    if ignore_review_echo:
+        items = [x for x in items if not (isinstance(x, dict) and str(x.get("id") or "") == "R1")]
     if not items:
         return {"未判定"}
     counts = {"pass": 0, "fail": 0, "skipped": 0}
@@ -298,6 +307,20 @@ def _normalize_qc_report(text, gates_doc=None):
     """
     import re
     allowed = _derived_qc_conclusions(gates_doc)
+    # R1 回声豁免：评审通过后重跑 --stage review 会把 R1 从 fail 翻成 pass，QC 结论随之
+    # 从“未通过”变为“有条件通过/通过”。旧回执绑定的是翻转前的自动结论行；只要该类别
+    # 等于“去掉 R1 后账本推导出的结论”，就视作合法的自动回声并归一化，避免刚通过的回执
+    # 被自己判成 QC_REPORT_CHANGED（实测 R14 通过后即因此被迫重评 R15）。
+    echo = _derived_qc_conclusions(gates_doc, ignore_review_echo=True)
+    r1_status = ""
+    if isinstance(gates_doc, dict):
+        for _it in (gates_doc.get("items") or []):
+            if isinstance(_it, dict) and str(_it.get("id") or "") == "R1":
+                r1_status = str(_it.get("status") or "")
+                break
+    # R1 已翻 pass 时，旧回执绑定的“未通过”只可能是 R1 fail 时期的回声：G 系列门禁若有
+    # 真 fail，去掉 R1 后 echo 仍为“未通过”，不会落入这里的豁免。
+    r1_echo_fail = bool(r1_status == "pass" and echo is not None and "未通过" not in echo)
     out = []
     skip_section = False
     bt = chr(96)
@@ -327,7 +350,16 @@ def _normalize_qc_report(text, gates_doc=None):
             # 仍不改变摘要；但把“未通过”原地改成“通过”而门禁账本没变时，原文保留 → 摘要变化。
             kind = mc.group(1)
             if allowed is None or kind in allowed:
-                s = "<auto-conclusion:%s>" % kind
+                # 合法自动类别归一到同一个占位（不保留类别名），R1 翻转前后摘要稳定。
+                s = "<auto-conclusion>"
+            elif r1_status == "pass" and echo is not None and kind in echo:
+                # 只有 R1 已翻 pass 时，旧回执里去掉 R1 后账本推出的类别才作为回声豁免；
+                # R1 仍 fail/skipped 时不会拿 echo 放行手工改写（收紧，防借回声洗掉篡改）。
+                s = "<auto-conclusion>"
+            elif kind == "未通过" and r1_echo_fail:
+                # 旧回执绑定的是 R1 fail 时期的“未通过”；刷新后当前结论已变为
+                # “有条件通过/通过”，两边归一到同一占位。
+                s = "<auto-conclusion>"
         out.append(s)
     return "\n".join(out).strip()
 
@@ -651,6 +683,7 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None)
         "claimed 四项（weighted_score / blocking_issue_count / passed / delivery_allowed）要按 reviewscore 口径填；本题由 reviewscore.evaluate 复算，不一致直接不放行。",
         "不要改动 loop 块（receiptId / round / binding）；它把回执绑定到本次材料。评分后要再改内容，必须重新运行 reviewloop.py prepare 发新一轮。",
         "只引用实际存在的证据文件；skipped / 无法验证不等于通过。不直调模型 API，本工具不做任何评审或放行决定。",
+        "review 闸（--stage accept --gate review）的语义是“独立终检结论已回收（无论通过还是不通过）”，不是“评审通过”；评审通过由 reviewscore + 本工具台账复算决定。不要在回执里把“review 闸未签”当成自己不能给出结论的理由。",
     ]
     template = {
         "schema": 1,
@@ -1155,7 +1188,17 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
         res["state"] = "stale"
         res["review"]["template"] = False
         res["message"] = "当前回执模板已过期或不可信（%s）：不能用于放行" % " / ".join(codes)
-        res["next"] = {"step": "prepare", "reason": "材料已变/回执过期：归档旧回执并发放绑定当前材料的新一轮模板",
+        reason = "材料已变/回执过期：归档旧回执并发放绑定当前材料的新一轮模板"
+        # 只读提示：仅 QC 报告摘要变化时，区分“机器门禁结论变了”和“只是 R1 结论行回声”。
+        # 不改绑定规则（仍要 prepare 发新轮），但把最小动作说清楚，避免把流程回声误当作品回归。
+        if codes == ["QC_REPORT_CHANGED"]:
+            res["message"] += "；仅 QC-REPORT 的规范化摘要变化（可能是 R1 由 fail 翻 pass 的结论行回声），G 系列门禁摘要未变"
+            reason = ("仅 QC 报告内容摘要变化（如 R1 结论行回声）：归档旧回执后 prepare 发放新一轮；"
+                      "若确认只是 R1 回声，无需改片，直接 prepare 并请评审同版复核")
+        elif codes == ["GATES_STATE_CHANGED"]:
+            reason = ("仅门禁结论状态变化（如重跑 QA 后某项结论翻转）：先查 work/gates.json 与 out/QC-REPORT.md 确认原因，"
+                      "修好后 prepare 发放新一轮")
+        res["next"] = {"step": "prepare", "reason": reason,
                        "command": "python %s/reviewloop.py prepare --work %s --json" % (rel_script, work_arg)}
         return res
 
@@ -1211,7 +1254,16 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
                        "command": "python %s/render.py --stage accept --script film.json --work %s --out out/film.mp4 --gate review" % (rel_script, work_arg)}
     else:
         res["message"] = "第 %s 轮审片不通过：%s" % (rec.get("round"), score_doc.get("message") or "")
-        res["next"] = {"step": "fix", "reason": "按 work/review/SCORE.json 的 codes/errors/mismatches/ledger 逐条修复；改完后重跑 render.py --stage review 并 reviewloop.py prepare 进入下一轮",
+        blocking_now = list(score_doc.get("blocking") or [])
+        ledger_now = score_doc.get("ledger") if isinstance(score_doc.get("ledger"), dict) else {}
+        open_now = list(ledger_now.get("openBlocking") or [])
+        only_signoff = bool(blocking_now == ["R-05"] and (not open_now or open_now == ["R-05"]))
+        reason = "按 work/review/SCORE.json 的 codes/errors/mismatches/ledger 逐条修复；改完后重跑 render.py --stage review 并 reviewloop.py prepare 进入下一轮"
+        if only_signoff:
+            reason = ("评审加权已达线，唯一阻断是 R-05（人工签核尚未闭合）。review 闸语义是“独立终检结论已回收”，"
+                      "不是“评审通过”：按 work/review/SCORE.json 与当前 review 结论如实签 --stage accept --gate review 后，"
+                      "reviewloop.py prepare 发新一轮，请评审同版复核 R-05；无需为它改片或改回执。")
+        res["next"] = {"step": "fix", "reason": reason,
                        "command": "python %s/reviewloop.py history --work %s --json" % (rel_script, work_arg)}
     return res
 

@@ -666,7 +666,9 @@ def platform_brief(data):
     """把平台规格翻成一句人话（含安全区与时长上限），给 --finalize 打印与交付前对照。"""
     pid = (data or {}).get("platform") or platform_route(data)
     if not pid:
-        return "投放平台：未识别（按通用规格出片；要按平台规格出片，在 note 里写「发抖音」这类字样）"
+        return ("投放平台：未识别（按通用规格出片，G17 会记 skipped；要按平台规格出片并产出对应发布物料，"
+                "在 note 里写「发B站」「发抖音」这类字样，或出片时传 --platform bilibili。"
+                "B 站发布封面/简介默认在 --stage all 末尾生成，与是否声明平台无关）")
     try:
         import platforms as P
         s = P.spec_for(pid)

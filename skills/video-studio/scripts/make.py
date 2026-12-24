@@ -446,14 +446,44 @@ def _state(film="film.json", work="work", out=""):
             pass
     n_sign, gates = _signoff_summary(work)
     if n_sign >= len(gates):
-        return dict(step="done", why="成片、QC 报告与 %d 道人工签核都齐了" % n_sign,
+        pub_ok, pub_missing, pub_dir = _publish_state(out, work)
+        if not pub_ok:
+            return dict(step="publish", why="成片、QC 报告与 %d 道人工签核都齐了，但 B 站发布物料缺 %d 项：%s"
+                                              % (n_sign, len(pub_missing), "、".join(pub_missing)),
+                        cmd="python <SKILL_DIR>/scripts/make.py publish-kit && python <SKILL_DIR>/scripts/make.py cover",
+                        detail="发布物料默认输出到 %s（封面 1920x1080 与 1146x717 PNG/JPG、标题/要点/章节简介）。"
+                               "新版 --stage all 出片时已自动生成；旧项目或清理过 out/ 时补跑上面两条命令即可。"
+                               % pub_dir)
+        return dict(step="done", why="成片、QC 报告、%d 道人工签核与 B 站发布物料都齐了" % n_sign,
                     cmd="python <SKILL_DIR>/scripts/make.py report",
-                    detail="要改内容就重跑；改了任何内容指纹，旧签核会自动失效")
+                    detail="发布物料在 %s；要改内容就重跑；改了任何内容指纹，旧签核会自动失效" % pub_dir)
     missing = [g for g in gates if g not in _signed_ids(work)]
     return dict(step="review", why="成片与 QC 报告都在，人工签核 %d/%d 道" % (n_sign, len(gates)),
                 cmd="python <SKILL_DIR>/scripts/make.py verify --review",
                 detail="派干净上下文评审 work/review/PACKET.md，然后逐道签核："
                        + " / ".join(missing[:5]))
+
+
+def _publish_state(out, work="work"):
+    """检查 B 站发布物料是否齐全 -> (ready, missing, publish_dir)。
+
+    若出片时显式传了 --no-publish（render.py 在 work/publish.json 写 skipped 标记），
+    尊重作者选择，不再把 step 卡在 publish（仍会列出物料目录供参考）。
+    """
+    pub = os.path.join(os.path.dirname(os.path.abspath(out or "out/film.mp4")), "publish")
+    if work:
+        try:
+            with open(os.path.join(work, "publish.json"), encoding="utf-8") as fh:
+                meta = json.load(fh)
+            if isinstance(meta, dict) and meta.get("skipped"):
+                return True, [], pub
+        except (OSError, ValueError):
+            pass
+    need = ["cover-bilibili-1920x1080.png", "cover-bilibili-1920x1080.jpg",
+            "cover-bilibili-1146x717.png", "cover-bilibili-1146x717.jpg",
+            "bilibili-publish.json", "bilibili-publish.md"]
+    missing = [n for n in need if not _has(os.path.join(pub, n)) or os.path.getsize(os.path.join(pub, n)) <= 0]
+    return (not missing), missing, pub
 
 
 def _paths(a):
@@ -1211,6 +1241,7 @@ def cmd_auto(a):
     if a.json:
         print(json.dumps(dict(ok=True, out=out, seconds=round(time.time() - t0, 1),
                               gates=counts, skipped=skips,
+                              publish=_publish_state(out, work)[2],
                               report=os.path.join(os.path.dirname(os.path.abspath(out)),
                                                   "QC-REPORT.md")),
                          ensure_ascii=False))
@@ -1224,6 +1255,12 @@ def cmd_auto(a):
     qc = os.path.join(os.path.dirname(os.path.abspath(out)), "QC-REPORT.md")
     if _has(qc):
         print("  交付凭据：" + qc)
+    _pub_ok, _pub_missing, _pub_dir = _publish_state(out, work)
+    if _pub_ok:
+        print("  B 站发布物料：" + _pub_dir + "（封面 2 尺寸 PNG/JPG + 标题/要点/章节简介）")
+    else:
+        print("  [WARN] B 站发布物料缺失（%s）；可重跑 --stage all 或 make publish-kit + make cover"
+              % "、".join(_pub_missing[:3]))
     if quick:
         print("  交付前必跑：python <SKILL_DIR>/scripts/make.py verify --strict --full-qa"
               "（补 VMAF/ASR，skipped 也算失败）")

@@ -394,9 +394,27 @@ intake 里用户明确回答过「不少于 3 分钟」，但这句话过去只�
 签核同样绑内容指纹——改了剧本 / 场景 / 设计，旧签核自动失效。建议的 note 写法：
 「谁评的、几条阻断项、每条怎么处置（改了 / 反证不成立）」。
 
+**review 闸的语义是「独立终检结论已回收」**（无论结论是通过还是不通过），不是「评审通过」：
+它只证明评审真的发生过、结论被记录；放行与否由 `reviewloop.py score` 的加权分、问题台账和
+`scored-pass` 决定。评审者不要把「review 闸还没签」当作不能给结论的理由（曾导致死锁：
+评审说唯一阻断是该闸未签 -> 制作方等评审通过才敢签 -> 永远不通过）。制作方应在拿到首份结论后
+就按真实结论签核并推动修复/复核，不能等评审通过后再补签，也不能把签核写成“评审通过”。
+
+另外：评审通过后重跑 `--stage review` 会把 R1 从 fail 刷新为 pass，QC 结论行随之从「未通过」
+变为「有条件通过/通过」；reviewloop 已把这种 R1 回声归一化，不再因此判 `QC_REPORT_CHANGED`。
+
 > `--stage review` 还会顺手产出 `work/review/REVIEWER-BRIEF.md`：评审范围（联系表 +
 > 4 张关键帧）、必须回答的 5 问、输出格式、15 分钟时限。实测让评审者逐张看 40 帧会 40 分钟
 > 不返回；收敛成这份任务单后 15 分钟给完整结论。派评审时把它一起发过去。
+
+### 3.8.1 B 站发布物料（默认随 --stage all 生成）
+
+- 时机：`render.py --stage all` 在 **成片 + QA 通过 + editlist** 之后调用 `publishkit`，输出到 `out/publish/`；`--no-publish` 可关闭。失败只打印 `[WARN]`，不阻断成片，但状态机会提示补齐。
+- 文件：`cover-bilibili-1920x1080.png/.jpg`、`cover-bilibili-1146x717.png/.jpg`、`bilibili-publish.json`（标题、时长、要点、章节时间码）、`bilibili-publish.md`（人读版）。
+- 封面字体：优先用工程随附的 Noto Serif/Sans SC VF（按 `VSTUDIO_COVER_FONT*` 环境变量 → `design.visual.cover.font` → work 上级目录字体目录的顺序查找）；找不到才回退 `filmkit` 默认字体链。标题按词/标点边界折行，不拆“更新 / 了什么”。
+- 简介：`film.publish.description/highlights` 可覆盖；否则从各行 `sub`/`big` 自动提炼“本片要点”并附章节表。
+- 状态机：签核齐但缺发布物料时 `make.py next` 报 `step=publish`（不报 done）；补跑 `make.py cover` 与 `make.py publish-kit` 即可，或重跑 `--stage all`。
+- `make.py auto --json` 成功结果含 `publish` 目录；终端会打印物料路径或缺失提醒。`verify --delivery` 仍只做评审与签核编排，不生成物料。
 
 ## 3.9 评审包的门禁摘要是快照，不是现状
 
