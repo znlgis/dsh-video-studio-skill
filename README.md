@@ -563,7 +563,7 @@ python qaasr.py --selftest        # 时间戳可信度：coverage/confidence 与
 python qa_frames.py --selftest    # 观测数必须等于帧数（漏帧要点名）
 ```
 
-这五个模块的自测同时由 `selfcheck` 第 144 条统一拉起——**自测不接进主套件等于没有门禁**，
+这五个模块的自测同时由 `selfcheck` 第 141 条统一拉起——**自测不接进主套件等于没有门禁**，
 这是本仓库反复踩过的坑（脚本里有 assert，CI 里没人调它）。
 
 G11 的逐镜头分数与 `--segments` 的选择性重渲需要真 ffmpeg 渲帧，属于端到端验证，

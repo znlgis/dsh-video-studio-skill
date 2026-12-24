@@ -233,7 +233,7 @@
     "ci:14"
    ],
    "file": "README.md",
-   "find": "141 条断言",
+   "find": "144 条断言",
    "replace": "140 条断言",
    "why": "文档写的断言条数与 CASES 实际条数漂移",
    "probe": {
