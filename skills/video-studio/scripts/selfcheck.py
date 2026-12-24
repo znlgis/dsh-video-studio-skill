@@ -6388,7 +6388,6 @@ def t_make_project_questions_publish():
         json.dump({"topic": "旧主题"}, fh, ensure_ascii=False)
     with open(os.path.join(td, "film.json"), "w", encoding="utf-8") as fh:
         json.dump({"title": "新片", "lines": [{"id": "l01", "text": "开场"}]}, fh, ensure_ascii=False)
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
     p = subprocess.run([sys.executable, make, "auto", "--json-questions"], cwd=td,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert p.returncode == 2, "json-questions 应退 2（要人答题）：%d %s" % (p.returncode, p.stderr[-300:])

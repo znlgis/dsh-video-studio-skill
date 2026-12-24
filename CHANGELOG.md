@@ -1,4 +1,4 @@
-## Unreleased — 会话审计修复（2026-12-24）
+## 4.2.0 — 会话审计修复（2026-12-24）
 
 - **声线/TTS 契约**：`tts.voice` 现有真实优先级（design.audio.voice < tts.voice < lines[].voice），文件存在 design 时旧顶层单值 voice 由 filmcheck 提前报 `removed_voice_string`；`tts.pronunciations` 读音词典与 `tts.backend_module`（本地模块自动加载）落地，tts 缓存键纳入 backend/读音文本，显示文本保持原文。
 - **环境可靠性**：新增 `FILMKIT_FFPROBE`，preflight 启动即检查 ffmpeg/ffprobe；Windows 下 `filmkit.snap` 单帧抽图默认 `-threads 1`，规避 PNG Permission denied。

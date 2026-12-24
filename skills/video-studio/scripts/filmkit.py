@@ -2029,7 +2029,7 @@ def load_tts_backend_module(module_spec, backend=None):
         except TypeError:
             mod.register(sys.modules[__name__])
     if target not in TTS_BACKENDS and callable(getattr(mod, "tts", None)):
-        register_tts_backend(target, getattr(mod, "tts"), note="module:%s" % path)
+        register_tts_backend(target, mod.tts, note="module:%s" % path)
     if target not in TTS_BACKENDS:
         raise RuntimeError("TTS 后端模块 %s 未注册后端 %r（需导出 tts() 或 register()）" % (path, target))
     return target
