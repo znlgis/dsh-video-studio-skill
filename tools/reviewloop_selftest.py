@@ -1448,7 +1448,7 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertFalse(res["passed"], "RESOLVED 未 VERIFIED 仍算阻断")
 
         # 下一轮模板带 legal_next；同版 RESOLVED 可 VERIFIED，预检通过且不改盘
-        r2 = self.fx.prepare()
+        self.fx.prepare()
         tv = _rj(os.path.join(self.fx.review, "REVIEW.json"))
         c1 = [i for i in tv["issues"] if i["id"] == "C1"][0]
         self.assertTrue(c1.get("carried"))
@@ -1509,8 +1509,8 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertEqual(len(loop["history"]), 2)
         # 已经写账的结论不可 amend（即使本轮仍然不通过）
         self.fx.prepare()
-        r2 = self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
-                                    "dimension": "audio", "evidence": "同版复核通过", "fix_revision": "r1"}])
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
+                               "dimension": "audio", "evidence": "同版复核通过", "fix_revision": "r1"}])
         got = self.fx.score()
         self.assertTrue(got["ok"], got)
         self.assertTrue(got["passed"], got)
