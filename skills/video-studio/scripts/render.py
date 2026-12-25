@@ -3284,6 +3284,19 @@ def _qa_deep(film, work, tl, script, theme=None, transition_windows=None):
     luma_max = _qa_theme_luma_max(theme)
     if luma_max is not None:
         print("   [deep] 空窗阈值取自主题：luma_max=%.3f" % luma_max)
+    # 成片渲染器无条件在片头 0.5s 淡入、片尾 0.8s 淡出（见 _render_range 里的 fade 逻辑）：
+    # 连续淡变本身会触发闪烁二阶差分候选，但它是结构不是缺陷。qa_frames 的黑帧检测
+    # 已跳过 HEAD_SKIP/TAIL_SKIP，闪烁检测却只认设计转场窗口；这里把这两个已知窗口一起
+    # 交给转场降级。窗口内仍受 agree 门槛约束，且只降级为 warning（记 flicker_transition），
+    # 不修改 FLICKER_THRESH；代价是片头/片尾窗口内真实单帧闪也会被降级，需要人工复核 warning。
+    _fade_windows = [(0.0, 0.5)]
+    try:
+        _total = float(tl.get("total") or 0.0)
+    except (TypeError, ValueError):
+        _total = 0.0
+    if _total > 0.8:
+        _fade_windows.append((max(0.0, _total - 0.8), _total))
+    transition_windows = list(transition_windows or []) + _fade_windows
     # 旧版 qa_frames 不认 transition_windows：盲传会抛 TypeError，被下面的通用 except
     # 记成 _failed，G9 就从"降级了 N 条"退化成"深检没执行"——比误报更糟。
     _tw_kw = {}
@@ -4614,7 +4627,10 @@ def main():
     ap.add_argument("--verdict", default="approved", choices=("approved", "rejected"),
                     help="accept 阶段用：签核结论（rejected 视为没签）")
     ap.add_argument("--note", default="", help="accept 阶段用：签核备注（写进报告）")
-    ap.add_argument("--by", default="", help="accept 阶段用：签核人（缺省 user）")
+    ap.add_argument("--by", default="", help="accept 阶段用：签核人（必填；无人参与自动验收用 policy:auto）")
+    ap.add_argument("--signer-kind", default="", choices=("",) + GT.SIGNER_KINDS,
+                    help="签核主体：user=用户本人确认 / agent=技术复核 / policy=按推荐值自动验收")
+    ap.add_argument("--basis", default="", help="自动验收依据（推荐项/规则版本/阈值说明）")
     ap.add_argument("--strict-gates", action="store_true",
                     help="把 skipped 门禁也算失败（对齐 QA_REQUIRE_SYNC 语义）")
     ap.add_argument("--strict-stale", action="store_true",
@@ -5119,11 +5135,16 @@ def main():
         if not _proposal_gate(a):
             return 1
 
-    # ---- accept：人工签核一道闸（写 work/signoff.json，绑内容指纹）----
+    # ---- accept：签核一道闸（写 work/signoff.json，绑内容指纹）----
     if stage == "accept":
         if not a.gate:
             raise SystemExit("[accept] 必须指定要签哪一道闸：--gate %s"
                              % " / ".join(GT.GATE_ORDER))
+        if not str(a.by or "").strip():
+            raise SystemExit("[accept] 必须显式给 --by <署名>：用户本人确认才能写 user；"
+                             "制作代理写 --by <名字>（自动记 agent）；"
+                             "无人参与按推荐值自动验收写 --signer-kind policy --by policy:auto --basis <依据>。"
+                             "不再默认把省略的签核人记成 user。")
         if a.verdict == "approved":
             # 签核前必须能证明"真的看过了"：证据产物不在就拒绝签（不然签核是橡皮图章）。
             # 证据可能在 work/（渲染产物），也可能在项目根（FACTS.md 是人写的输入），两处都找。
@@ -5148,12 +5169,18 @@ def main():
             if missing:
                 raise SystemExit("[accept] 证据不存在，拒绝签核：先跑出要看的东西（缺 %s）"
                                  % missing)
-        rec = GT.write_signoff(a.work, a.gate, _LEDGER.content_hash,
-                               verdict=a.verdict, by=a.by or "user",
-                               note=a.note,
-                               artifacts=[os.path.join(a.work, "gates.json")])
+        try:
+            rec = GT.write_signoff(a.work, a.gate, _LEDGER.content_hash,
+                                   verdict=a.verdict, by=a.by,
+                                   note=a.note, signer_kind=a.signer_kind, basis=a.basis,
+                                   artifacts=[os.path.join(a.work, "gates.json")])
+        except ValueError as e:
+            raise SystemExit("[accept] 签核记录无效：%s" % e) from e
         print("[accept] %s = %s（内容指纹 %s，%s）"
               % (a.gate, rec["verdict"], _LEDGER.content_hash, rec["atText"]))
+        print("[accept] 签核主体=%s，署名=%s%s" % (
+            rec.get("signerKind"), rec.get("by"),
+            ("，依据=" + rec["basis"]) if rec.get("basis") else ""))
         if a.verdict == "rejected":
             print("[accept] 已记「否决」（不算签核通过）；改了内容后需重新签。")
         # accept 是**独立进程**：本次账本是空的。直接 write_json 会把上一次 all/mux/qa

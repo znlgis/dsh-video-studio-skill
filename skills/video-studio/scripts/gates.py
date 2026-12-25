@@ -353,6 +353,28 @@ def archive_run(work, ledger, artifacts=None, report_path=None):
 
 
 # ---------------------------------------------------------------- 签核账本
+SIGNER_KINDS = ("user", "agent", "policy")
+
+
+def infer_signer_kind(by, signer_kind=""):
+    """谁在做这次签核。新记录显式写 signer_kind；旧记录按 by 推断。
+
+    这不是身份认证，而是把「用户本人确认」「AI 技术复核」「自动验收」
+    三种含义不同的记录分开；不能再把制作代理的复核写成用户签核。
+    """
+    kind = str(signer_kind or "").strip().lower()
+    if kind:
+        if kind not in SIGNER_KINDS:
+            raise ValueError("未知 signer_kind %r（可选：%s）" % (kind, " / ".join(SIGNER_KINDS)))
+        return kind
+    who = str(by or "").strip()
+    if who == "user":
+        return "user"
+    if who.lower().startswith("policy:"):
+        return "policy"
+    return "agent"
+
+
 def signoff_path(work):
     return os.path.join(str(work), "signoff.json")
 
@@ -365,7 +387,8 @@ def read_signoff(work):
         # （%TEMP%\vs-smoke-xxxx）抄进用户仓库的 out/QC-REPORT.md。
         return {"schema": SCHEMA, "signed": {}}, "没有 %s（还没人签核过）" % os.path.basename(p)
     try:
-        d = json.load(open(p, encoding="utf-8"))
+        with open(p, encoding="utf-8") as fh:
+            d = json.load(fh)
     except (json.JSONDecodeError, OSError) as e:
         return {"schema": SCHEMA, "signed": {}}, "%s 读不了（%s）——当作没有签核" % (os.path.basename(p), e)
     if not isinstance(d, dict) or not isinstance(d.get("signed"), dict):
@@ -373,16 +396,36 @@ def read_signoff(work):
     return d, ""
 
 
-def write_signoff(work, gid, content_hash, verdict="approved", by="", note="", artifacts=None):
-    """写一条人工签核。verdict=approved / rejected；rejected 视为没签。"""
+def write_signoff(work, gid, content_hash, verdict="approved", by="", note="", artifacts=None,
+                  signer_kind="", basis=""):
+    """写一条签核。verdict=approved / rejected；rejected 视为没签。
+
+    by 必须显式给出：旧版允许省略并自动记成 "user"，那是把制作代理的
+    技术复核伪装成用户本人确认。无人参与时请用 signer_kind="policy"、
+    by="policy:auto" 并在 basis 写明采用的推荐值。
+    """
     if str(gid) not in GATES:
         raise ValueError("未知的门禁 id %r（可选：%s）" % (gid, " / ".join(GATE_ORDER)))
+    who = str(by or "").strip()
+    if not who:
+        raise ValueError("签核人 by 不能为空：请显式填写 --by <署名>；无人参与时用 --signer-kind policy --by policy:auto")
+    if len(who) > 80:
+        raise ValueError("签核人 by 过长（最多 80 字符）")
+    kind = infer_signer_kind(who, signer_kind)
+    if kind == "user" and who != "user":
+        raise ValueError("signer_kind=user 时 by 必须为 user（不能让其他署名冒充用户）")
+    if who == "user" and kind != "user":
+        raise ValueError("by=user 只能对应 signer_kind=user；制作代理请用 --by <名字> --signer-kind agent")
+    verdict = str(verdict or "approved").strip().lower()
+    if verdict not in ("approved", "rejected"):
+        raise ValueError("verdict 必须是 approved / rejected")
     d, _why = read_signoff(work)
     d.setdefault("schema", SCHEMA)
     d.setdefault("signed", {})
     d["signed"][str(gid)] = dict(
         verdict=str(verdict), at=time.time(),
-        atText=time.strftime("%Y-%m-%d %H:%M:%S"), by=str(by or ""),
+        atText=time.strftime("%Y-%m-%d %H:%M:%S"), by=who,
+        signerKind=kind, basis=str(basis or "").strip(),
         contentHash=str(content_hash or ""), note=str(note or ""),
         artifacts=[str(x) for x in (artifacts or [])],
     )
@@ -431,9 +474,16 @@ def signoff_state(work, current_hash):
             continue
         bits = [str(rec.get("atText") or "")]
         if rec.get("by"):
+            try:
+                kind = infer_signer_kind(rec.get("by"), rec.get("signer_kind") or rec.get("signerKind") or "")
+            except ValueError:
+                kind = "unknown"
+            bits.append("类型=%s" % kind)
             bits.append(str(rec["by"]))
         if rec.get("note"):
             bits.append(str(rec["note"]))
+        if rec.get("basis"):
+            bits.append("依据=" + str(rec["basis"]))
         state[gid] = dict(status=OK, detail=" 已签（%s）" % " · ".join(bits))
     return state, stale
 
@@ -888,6 +938,9 @@ if __name__ == "__main__":
     ap.add_argument("--reject", default="", help="否决一道闸（同样记一条，但不算通过）")
     ap.add_argument("--note", default="")
     ap.add_argument("--by", default="")
+    ap.add_argument("--signer-kind", default="", choices=("",) + SIGNER_KINDS,
+                    help="签核主体类型：user 本人 / agent 技术复核 / policy 自动验收")
+    ap.add_argument("--basis", default="", help="自动验收依据（采用的推荐值/规则版本）")
     ap.add_argument("--artifacts", default="", help="逗号分隔的证据文件路径")
     ap.add_argument("--json", action="store_true", help="打印账本 JSON")
     a = ap.parse_args()
@@ -904,7 +957,7 @@ if __name__ == "__main__":
                     ch = ""
             rec = write_signoff(a.work, gid, ch,
                                 verdict="approved" if a.accept else "rejected",
-                                by=a.by, note=a.note,
+                                by=a.by, note=a.note, signer_kind=a.signer_kind, basis=a.basis,
                                 artifacts=[x.strip() for x in a.artifacts.split(",") if x.strip()])
             print("[签核] %s = %s（内容指纹 %s）" % (gid, rec["verdict"], ch or "未知"))
             if not ch:

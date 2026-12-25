@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.3.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.4.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -304,6 +304,7 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/platformcheck.py   平台交付规格检查（G17 / 预检与交付报告的平台块；规格来自 platforms.py）
   scripts/evidencepack.py    只读审片证据包（EVIDENCE.json/.md：按场景/时间码索引帧、门禁与质量信号）
   scripts/reviewloop.py      审片回执闭环（prepare/score/status/history；REVIEW.json → SCORE.json + 问题台账）
+  scripts/factcheck.py       上屏事实主张草表与 facts 闸（draft 抽取/找命中行；独立核查员回执 finalize 后 agent 签核）
   scripts/fsguard.py         输出/删除守卫（输出不许覆盖源；删除必须三条件都满足，走回收目录）
   scripts/lockfile.py        跨进程文件锁 + 心跳（多窗口同跑一个 work 时防互相踩）
   scripts/jianying_check.py  剪映草稿结构校验（duration 整数微秒 / material_id 必须存在 / 三份 body 一致）
@@ -348,6 +349,8 @@ tools/selftest_noscipy.py    无 scipy 兜底路径自检（CI 用；屏蔽 scip
 tools/falsify.py             门禁证伪矩阵（给每条检查注入 mutant，要求对应用例当场变红；--run / --self-test / --strict）
 tools/mutants/               mutant 契约与数据（README.md 是契约；targets.json 由 --enumerate 生成；benched.json 单列证明不了的项；scope.json 显式责任矩阵；gamma-g17.json 是 G17 script 探针 mutant）
 tools/footage_selftest.py    素材线自检（自己造带烧录字幕/水印的素材，跑 probe→qa 全链 + F1–F9）
+tools/factcheck_selftest.py  事实核查 draft/finalize/facts 签核回归（3 项）
+tools/signoff_policy_selftest.py 签核主体/自动验收/封存摘要回归（7 项）
 tools/matchstyle_selftest.py hybrid 风格对齐自检（素材画像 -> 图文段配色，含左右黑带回归）
 tools/scenes_hybrid_selftest.py 包装内置渲染器的真回归（留原件 / 返回副本 / 缓存键三坑）
 tools/plugin_entry_check.mjs 插件入口冒烟（apply() 必须真的注册 provider / 配置面真的注入 / 非法配置真的报错，防 DSH 换接口后静默降级）

@@ -38,12 +38,38 @@
 
 ```text
 prepare --work work [--review-dir DIR] [--ledger JSON] [--film film.json] [--out out/film.mp4] [--json]
-score   --work work [--revisions '{"visual":"r2","audio":"a3"}'] [--ledger JSON] [--review-dir DIR] [--json]
+score   --work work [--revisions '{"visual":"r2","audio":"a3"}'] [--refresh-r1] [--amend] [--ledger JSON] [--review-dir DIR] [--json]
+check   --work work [--revisions JSON] [--json]                       # 只读预检：不写台账、不消耗轮次
 status  --work work [--review-dir DIR] [--ledger JSON] [--json]      # 只读
 history --work work [--review-dir DIR] [--json]                      # 只读
 ```
 
 退出码：`0` 通过/命令成功；`1` 不通过或回执不可信（`score` 的 `passed=false`）；`2` 输入不合法/缺评审包/坏台账/写盘失败（没查 ≠ 通过）。`status`/`history` 只要读取成功即 `0`（即使作品未通过）。
+
+### 3.1.1 避免无效轮次（4.4.0 新增）
+
+- **先 `check` 再 `score`**：`reviewloop.py check --work work --json` 只读模拟回执填写与台账迁移，列出每条既有问题的合法目标状态与违规原因（如 `VERIFY_BEFORE_FIX`、`ISSUE_REPAIR_ARTIFACT_REQUIRED`），不写盘、不算一轮。模板里每条 `carried=true` 的 issue 带 `legal_next`：上轮 OPEN 本轮即使修好也只能先 RESOLVED，不能直接 VERIFIED；上轮 RESOLVED 且同一 fix_revision 未变的，本轮可 VERIFIED。
+- **不要让评审员在预检前提交**：`score` 会把已进入评分的回执归档并拒绝修改后的同一回执复评。`check` 未过时应先让评审员修正回执，而不是评分后作废重开一轮。
+- **未写账失败回执的受控纠错**：若已 `score` 但本轮 `ok/passed/ledgerWritten` 全为假（例如填错状态触发 `VERIFY_BEFORE_FIX`、字段/证据格式错误），修正回执后可用 `score --amend` 就地重算，不新增轮次；旧归档保留，历史追加 `amended:true`。只有最近一轮且未写账的失败回执可 amend；已通过、已写账、非最近一轮仍拒绝（`RECEIPT_ALREADY_SCORED`）。不传 `--amend` 时行为不变。
+- **可选自动刷新 R1**：`score --refresh-r1` 在本轮 `passed=true` 时自动调用 `render.py --stage review` 刷新派生门禁 R1 与 QC 报告（未通过不刷新）。不传该选项时行为与旧版相同（只复算，不触碰报告）。
+- **外部签核不应用来阻断作品复算**：`work/signoff.json` 记录的是“结论已回收/用户验收”等人工或自动验收事实，不是独立评审的评分项；评审回执的 issues 不应因“制作代理未用户亲签”重复开单。无人值守自动验收见 `gates.py` 的 `signer_kind=policy`（`by=policy:auto`），它明确不是用户本人签名。
+
+### 3.1.2 帧级深检（G9）的片头/片尾淡变窗口
+
+- 默认 PIL 渲染器无条件在片头 0.5 s 淡入、片尾 0.8 s 淡出，这会形成连续的亮度二阶差分；G9 的闪烁检测现已把这两个窗口并入转场窗口，按原符号一致度门槛降级为 warning（计入 `flicker` / `flicker_transition`），不修改 `FLICKER_THRESH`。窗口内的真实单帧闪也会被降级为 warning，报告会保留数值供复核。
+
+### 3.1.3 自动评审与事实核查的编排契约（宿主 agent，无人工参与时）
+
+`reviewloop.py` / `factcheck.py` 本身不调用模型，也不替代独立评审；无人工参与时由运行它们的宿主 agent（例如 DSH 的 subagent 工具）自动派发**干净上下文、非制作者**的评审员/事实核查员。推荐固定流程与上限：
+
+1. `python make.py auto --unattended --brief "..."`：问诊按推荐值、首个候选自动确认、全量 QA；QA 成功后以 `policy:auto` 签 `style/stills/release`（不签 facts/review），并自动生成 `work/FACTS-AUTO.md`（事实草表）与 `work/review/PACKET.md` 第 1 轮模板。
+2. **事实核查**：派一个只读 `work/FACTS-AUTO.md`、`film.json` 与来源（`SOURCES.md`/README/CHANGELOG 等）的事实核查 subagent，让它对每条 claim 写 `work/factcheck.review.json`（schema 1：`reviewer` 写核查者名、`filmSha256` 照抄草表、`decisions` 每条 `{id, verdict: verified|unverified, evidence}`）。随后运行 `python factcheck.py finalize --work work --json`：只有全部 claim 为 verified、来源与 film 自 draft 后未变、且带有 evidence（机器未命中出处时必须写），才写 `FACTS.md` 并以 `signer_kind=agent`、`by=<reviewer>` 签 facts；任一未核实返回 exit 2 且不签，报告如实记 facts 未通过。**不要用 `policy:auto` 签 facts，也不要手填 `by=user`。**
+3. **独立评审**：`reviewloop.py prepare --work work` 发放新轮次后，派一个干净上下文的评审 subagent 只读审阅包与列明文件，填 `REVIEW.json` 的 `dimensions/issues/claimed`（保留 `loop`，不改 `carried` 项）；评审员先跑 `reviewloop.py check --work work --json`，未过不得 `score`。制作主 agent 不得替评审员填回执。
+4. **评分与 R1**：由编排器运行 `python reviewloop.py score --work work --refresh-r1 --json`。通过时该命令自动刷新 R1/QC；若 `passed=false` 且阻断项 > 0，只修阻断项后重新 `render --stage review`、`reviewloop.py prepare`、派新的干净评审员。`RESOLVED` 只能下轮 `VERIFIED`；未写账的失败回执可用 `score --amend` 纠错，通过或已写账的不得 amend。
+5. **自动修订轮数上限（推荐硬上限）**：自动修订 + 重评最多 **3 轮**；同一阻断项最多 2 次自动返修。超过上限仍未通过（`passed=false` 或仍有开放阻断），停止自动循环，在报告列出阻断编号、评审证据与已做改动交用户决定——不得自动把阻断改 VERIFIED、不得调低阈值。MINOR 只入台账，不触发返修轮次。
+6. **收口**：评审通过后由 lead/编排器如实签 `--stage accept --gate review --by <代理名> --signer-kind agent`（签名只表示结论已回收）；所有证据齐全后 `python seal.py --work work --out out --dest <外部快照目录>` 冻结 `FINAL.json`/`FINAL-REPORT.md` 并 `--verify`。`FINAL.json.userReleaseSignoff` 只有 release 由 `by=user` 且 `signerKind=user` 签署时才为真；自动验收路径为 false，这是如实记录而非失败。
+7. **听感/真机等无法验证项**：评审员只可标 `null` 或写“无法验证”，它们保持为已知限制；自动流程不能据此伪造通过。
+
 
 #### prepare —— 发/刷新模板
 

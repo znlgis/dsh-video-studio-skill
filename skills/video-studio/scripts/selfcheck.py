@@ -914,7 +914,7 @@ def t_gates():
     ch = lg.content_hash
     st0, _ = GT.signoff_state(w, ch)
     assert all(v["status"] == "skipped" for v in st0.values()), st0
-    GT.write_signoff(w, "stills", ch, note="看过 sheet")
+    GT.write_signoff(w, "stills", ch, by="user", note="看过 sheet")
     st1, _ = GT.signoff_state(w, ch)
     assert st1["stills"]["status"] == "pass", st1["stills"]
     st2, stale = GT.signoff_state(w, "别的指纹")

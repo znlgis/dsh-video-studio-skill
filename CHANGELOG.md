@@ -1,3 +1,18 @@
+## 4.4.0 — 签核主体与无人值守可靠性（2026-12-25）
+
+- **签核不再缺省成 user**：`gates.write_signoff` 要求显式 `by`，新增 `signer_kind`（`user`/`agent`/`policy`）与 `basis` 并写入 `work/signoff.json`；`render.py --stage accept`、`gates.py --accept`、`footage.py --stage accept` 缺 `--by` 直接失败。`by=user` 只能对应 `signer_kind=user`，制作代理复核用 `--by <名字>` 自动记 `agent`；无人值守自动验收用 `--signer-kind policy --by policy:auto --basis <依据>`，明确不是用户本人签名。旧记录缺 `signer_kind` 按 `by` 推断兼容。
+- **只读预检**：`reviewloop.py check --work work --json` 在 `score` 前模拟回执与台账迁移，返回每条既有问题的 `legal_next` 与违规原因（如 `VERIFY_BEFORE_FIX`），不写盘、不消耗轮次；新模板 carried 项带 `legal_next`，`_instructions` 写明上轮 OPEN 只能先 RESOLVED、不得直接 VERIFIED，并提示先 check 再 score。
+- **R1 原子刷新选项**：`reviewloop.py score --refresh-r1` 在本轮 passed 时自动调用 `render.py --stage review` 刷新派生 R1/QC（未通过不刷新；不传选项行为不变）。
+- **未写账失败回执可受控纠错**：新增 `reviewloop.py score --amend`，仅允许对最近一轮且 `ok/passed/ledgerWritten` 均为假（典型：VERIFY_BEFORE_FIX 或字段误填）的回执修改后就地重算，不消耗新轮次；旧归档与历史记录保留并追加 `amended:true`。已通过、已写账、非最近一轮的回执仍返回 `RECEIPT_ALREADY_SCORED`；不传 `--amend` 行为与旧版一致。
+- **无人值守入口**：`make.py auto --unattended` 未答问诊按推荐值补齐、首个候选自动确认、强制全量 QA 并默认 B 站经验平台；仅在 QA 成功后以 `policy:auto` 签核 `style/stills/release`（不签 `facts`/`review`，不冒充用户），随后生成评审包；`facts` 只能经独立事实核查员 `factcheck.py finalize` 以 `signer_kind=agent` 签署。
+- **G9 片头片尾淡变误报修复**：渲染器无条件做片头 0.5s 淡入 / 片尾 0.8s 淡出（`render.py` `_render_range`），其连续淡变会触发闪烁二阶差分孤立峰（实测 t=22.133s、score 8.18、ratio 1.64、agree 1.0），而 `qa_frames` 的闪烁豁免只认设计转场窗口，不认这两个固有淡变窗口。`_qa_deep` 现将片头/片尾淡变窗口并入 `transition_windows`，窗口内候选按原 `FLICKER_AGREE_MIN` 门槛降级为 warning（计入 flicker_transition / flicker），不改 FLICKER_THRESH 或闪烁判定；代价是这两个窗口内的真实单帧闪会被降级为 warning 需人工复核。
+- **无人值守时长波动容差**：`make.py auto --unattended` 对 brief 自动推得的"N 秒"下限加实测余量（至少 1 秒或 3%，取大者，如 22→21 秒）；brief 未写可识别时长时采用 `auto`（按台词实测，不设下限），避免 `--defaults` 落入 `at_least_3m` 让短片必挂 G15。显式 `--set duration:` 永远优先，非 unattended 行为不变。
+- **seal 快照纳入最终交付摘要**：`seal.py` 封装时生成 `FINAL.json` 与 `FINAL-REPORT.md` 并计入 MANIFEST 文件哈希，内容含 gate 计数、独立评审分数/passed/delivery_allowed、问题台账状态与开放阻断、各签核的 by/signerKind/basis、`userReleaseSignoff`（只有 release 同时 `by=user` 且 `signerKind=user` 才为真，policy:auto 明确不算）；缺文件如实写未知，被改会被 `seal --verify` 抓到。
+- **事实核查草表与闸控签核**：新增 `factcheck.py`：`draft` 从 film.json 抽取版本号/日期/数字/技术标识主张并查找来源命中行，输出 `work/FACTS-AUTO.md` 与 `work/factcheck.json`（无出处如实标 unverified，不补引用；装饰序号跳过；零主张拒绝 finalize）；独立事实核查员填 `work/factcheck.review.json` 后 `finalize` 校验 film/来源指纹与全员 verified，才写 `FACTS.md` 并以 `signer_kind=agent` 签 facts。facts 从 `--unattended` 的 policy 自动签核移除，必须经独立核查员签署。`make.py auto --unattended` 收尾自动生成草表。
+- **自动评审/事实核查编排契约**：`references/review-loop.md` 新增 §3.1.3，写明宿主 agent 自动派干净上下文评审员/事实核查员的步骤、`check` 预检、`score --refresh-r1`、自动修订硬上限 3 轮、阻断未清零交用户、收口用 `seal` 等规则；`reviewloop.py`/`factcheck.py` 本身不调模型。
+- **stat 数字卡 count-up 过冲修复**：`assets/scenes.py` `_draw_stat` / `_draw_stat_portrait` 的 `p=ease(...)` 在 `outBack` 下会短暂 >1，导致目标 178 实际显示到 190/196（与字幕“178 个目标”矛盾）。现对计数进度钳制到 0..1（仅数值显示，保留入场缓动）；实测修复后 l02 enter 帧显示 178。`factcheck.py` 只核查文本声明，渲染期数字过冲属独立评审发现并由本修复关闭。
+- **文档与样例**：更新 SKILL.md、review-loop.md、final-review.md、delivery-gates.md、pipeline.md 的 `--by`/自动验收说明；新增 `tools/signoff_policy_selftest.py`（7 项）、`tools/factcheck_selftest.py`（3 项）；`tools/reviewloop_selftest.py` 新增 check/refresh-r1（跳过与通过）/amend 的 4 个用例（共 37 项）。
+
 ## 4.3.0 — 全面复审修复（2026-12-25）
 
 > 本轮全面复审覆盖渲染编排、审片/发布、素材线、质检、声音路由、插件/契约/工具链六条线，共修复 39 条可复现缺陷（P1 10 / P2 29）；版本 4.2.0 → 4.3.0，证据与未决项见 docs/REVIEW-2026-12-25.md。

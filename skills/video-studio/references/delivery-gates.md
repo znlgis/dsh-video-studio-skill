@@ -544,7 +544,7 @@ python qa_frames.py out/film.mp4 --cues work/cues.json   # 单独跑帧级深检
 ```bash
 cat out/QC-REPORT.md                          # gate matrix + 实测值 + 签核 + 耗时，交付时一起给
 python render.py ... --stage qa --strict-gates   # 交付前：skipped 也算失败
-python render.py ... --stage accept --gate stills --note "看过联系表"   # 人工签核
+python render.py ... --stage accept --gate stills --by <署名> --note "看过联系表"   # 签核（--by 必填）
 ```
 
 **报告头部有「运行编号」与「输入指纹」两行**：前者是 `--run-id`（不给就按时间戳生成），

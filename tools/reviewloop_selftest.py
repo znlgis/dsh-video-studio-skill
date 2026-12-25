@@ -1418,6 +1418,134 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertEqual(self.fx.status()["state"], "scored-pass")
 
 
+
+    def test_check_flags_verify_before_fix_without_writing(self):
+        self.fx.prepare()
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
+                               "dimension": "audio", "evidence": "直接写已验证"}])
+        before_loop = _read_bytes(os.path.join(self.fx.review, "LOOP.json"))
+        res = RL.check(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                       out=self.fx.mp4, ledger_path=self.fx.ledger_path())
+        self.assertFalse(res["ok"], res)
+        self.assertFalse(res["would_write"])
+        self.assertIn("VERIFY_BEFORE_FIX:C1", res["violations"])
+        self.assertFalse(os.path.exists(self.fx.ledger_path()), "check 只读，不得创建/改写台账")
+        self.assertEqual(_read_bytes(os.path.join(self.fx.review, "LOOP.json")), before_loop)
+        self.assertEqual(self.fx.status()["state"], "template", "预检失败不得消耗评分轮次")
+
+        # 合法修正：上轮 OPEN 的修复只能先 RESOLVED，带 fix_revision
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "RESOLVED",
+                               "dimension": "audio", "evidence": "已修", "fix_revision": "r1"}])
+        ok = RL.check(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                      out=self.fx.mp4, ledger_path=self.fx.ledger_path())
+        self.assertTrue(ok["ok"], ok)
+        self.assertTrue(ok["would_write"])
+        self.assertFalse(os.path.exists(self.fx.ledger_path()))
+        res = self.fx.score()
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["ledger"]["written"])
+        self.assertEqual(res["blocking"], ["C1"])
+        self.assertFalse(res["passed"], "RESOLVED 未 VERIFIED 仍算阻断")
+
+        # 下一轮模板带 legal_next；同版 RESOLVED 可 VERIFIED，预检通过且不改盘
+        r2 = self.fx.prepare()
+        tv = _rj(os.path.join(self.fx.review, "REVIEW.json"))
+        c1 = [i for i in tv["issues"] if i["id"] == "C1"][0]
+        self.assertTrue(c1.get("carried"))
+        self.assertEqual(c1.get("status"), "RESOLVED")
+        self.assertIn("VERIFIED", c1.get("legal_next") or "")
+        self.assertTrue(any("check" in s and "score" in s for s in tv.get("_instructions") or []))
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
+                               "dimension": "audio", "evidence": "同版复核通过", "fix_revision": "r1"}])
+        ok2 = RL.check(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                       out=self.fx.mp4, ledger_path=self.fx.ledger_path())
+        self.assertTrue(ok2["ok"], ok2)
+        self.assertEqual(ok2["violations"], [])
+        self.assertTrue(any("VERIFIED" in (v or "") for v in ok2["legal"].values()), ok2["legal"])
+
+    def test_refresh_r1_skipped_when_round_not_passed(self):
+        self.fx.prepare()
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "OPEN",
+                               "dimension": "audio", "evidence": "待修"}])
+        res = RL.score(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                       out=self.fx.mp4, ledger_path=self.fx.ledger_path(), refresh_r1=True)
+        self.assertFalse(res["passed"], res)
+        self.assertIn("r1Refresh", res)
+        self.assertFalse(res["r1Refresh"]["attempted"], "未通过不得刷新派生 R1")
+        self.assertIsNone(res["r1Refresh"]["rc"])
+        # 默认（不传 refresh_r1）不出现该字段，保持旧行为
+        res2 = RL.score(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                        out=self.fx.mp4, ledger_path=self.fx.ledger_path())
+        self.assertTrue(res2.get("replay"))
+
+
+    def test_amend_only_for_unscored_failed_receipt(self):
+        self.fx.prepare()
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
+                               "dimension": "audio", "evidence": "误填状态"}])
+        r1 = self.fx.score()
+        self.assertFalse(r1["passed"])
+        self.assertIn("VERIFY_BEFORE_FIX:C1", r1["ledger"]["violations"])
+        self.assertFalse(r1["ledger"]["written"], "违规回执不得写账")
+        self.assertFalse(os.path.exists(self.fx.ledger_path()))
+        # 改回合法状态：默认仍拒绝复评（防篡改不变）
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "RESOLVED",
+                               "dimension": "audio", "evidence": "已修", "fix_revision": "r1"}])
+        denied = self.fx.score()
+        self.assertFalse(denied["passed"])
+        self.assertIn("RECEIPT_ALREADY_SCORED", denied["codes"])
+        # 显式 --amend：未写账的失败回执可就地纠错，不新增轮次，旧记录留在追加归档
+        ok = RL.score(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                      out=self.fx.mp4, ledger_path=self.fx.ledger_path(), amend=True)
+        self.assertTrue(ok.get("amended"), ok)
+        self.assertTrue(ok["ok"], ok)
+        self.assertTrue(ok["ledger"]["written"], ok)
+        self.assertEqual(ok["round"], 1)
+        self.assertEqual(ok["blocking"], ["C1"])
+        self.assertFalse(ok["passed"])
+        loop = _rj(os.path.join(self.fx.review, "LOOP.json"))
+        self.assertEqual(loop["lastRound"], 1, "amend 不消耗新轮次")
+        self.assertTrue(any(h.get("amended") for h in loop["history"]))
+        self.assertEqual(len(loop["history"]), 2)
+        # 已经写账的结论不可 amend（即使本轮仍然不通过）
+        self.fx.prepare()
+        r2 = self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "VERIFIED",
+                                    "dimension": "audio", "evidence": "同版复核通过", "fix_revision": "r1"}])
+        got = self.fx.score()
+        self.assertTrue(got["ok"], got)
+        self.assertTrue(got["passed"], got)
+        self.assertTrue(got["ledger"]["written"])
+        self.fx.edit_receipt(lambda rev: rev["dimensions"].__setitem__("story", {"score": 10, "evidence": "改分"}))
+        blocked = RL.score(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                           out=self.fx.mp4, ledger_path=self.fx.ledger_path(), amend=True)
+        self.assertFalse(blocked["passed"])
+        self.assertIn("RECEIPT_ALREADY_SCORED", blocked["codes"])
+
+
+    def test_refresh_r1_runs_review_when_round_passes(self):
+        from unittest import mock
+        self.fx.prepare()
+        self.fx.submit()
+        fake = mock.Mock(returncode=0, stdout="review refreshed", stderr="")
+        with mock.patch.object(RL.subprocess, "run", return_value=fake) as run:
+            res = RL.score(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                           out=self.fx.mp4, ledger_path=self.fx.ledger_path(), refresh_r1=True)
+        self.assertTrue(res["passed"], res)
+        self.assertEqual(run.call_count, 1)
+        argv = run.call_args[0][0]
+        self.assertIn("--stage", argv); self.assertIn("review", argv)
+        self.assertTrue(res["r1Refresh"]["ok"], res["r1Refresh"])
+        self.assertEqual(res["r1Refresh"]["rc"], 0)
+        # 未通过时不调用子进程
+        self.fx.prepare()
+        self.fx.submit(issues=[{"id": "C1", "severity": "MAJOR", "status": "OPEN", "dimension": "audio", "evidence": "未修"}])
+        with mock.patch.object(RL.subprocess, "run", return_value=fake) as run2:
+            res2 = RL.score(work=self.fx.work, film=self.fx.film, review_dir=self.fx.review,
+                            out=self.fx.mp4, ledger_path=self.fx.ledger_path(), refresh_r1=True)
+        self.assertFalse(res2["passed"])
+        self.assertEqual(run2.call_count, 0, "未通过不得刷新派生 R1")
+        self.assertFalse(res2["r1Refresh"]["attempted"])
+
 class SealManifestGuardTests(unittest.TestCase):
     """seal --verify 的清单结构守卫：坏 MANIFEST 必须可读失败（rc 2），不能 traceback 或越界读。"""
 

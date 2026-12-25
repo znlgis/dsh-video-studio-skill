@@ -103,11 +103,11 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 
 **自己改画面**：剧本同目录放 `scenes.py`（`draw_frame(scene, t_local, dur, t_global, script, frame)`，6 参数少一个就崩）→ 自动被发现；不写就用 `assets/scenes.py`。先抄内置绘制器（`_draw_hero` 之类），它已处理纯函数、排版缓存、预烘焙底版。
 
-**分阶段**：`--stage style|tts|layout|beats|score|cues|sfx|audio|frames|mux|qa|stills|review|editlist|jianying|accept|explain|all`（以上为**合法值**，不是执行顺序；多值按出片依赖序归一，`cues,score` 会先跑 score）；
+**分阶段**：`--stage style|tts|layout|beats|score|cues|sfx|audio|frames|mux|qa|stills|review|editlist|jianying|accept|explain|all`（合法值，多值按出片依赖序执行）；
 `all` 顺序 `style→tts→layout→score→beats→cues→sfx→audio→frames→mux→qa`（**score 在 cues 前**，cues 解拍用这一版 music.wav）。
 长片：`--stage frames --jobs 4`（缺省自动 `min(4, cpu//2)`）+ `--resume` 断点续跑；改设计后 `--resume` 只重渲受影响段，强制全量用 `--reset-segments`。
 成本预演：`python <REPO>/tools/estimate.py --script film.json --jobs 4`。
-交付签核：`cat out/QC-REPORT.md` → `--stage accept --gate review`/`--gate release`；签核绑内容指纹，改任一即失效。
+交付签核：`cat out/QC-REPORT.md` → `--stage accept --gate review`/`release`，**`--by` 必填**（用户写 `user`，代理署名；自动验收见 [review-loop.md](references/review-loop.md) §3.1.3）。
 
 **门禁三档语义**：`pass` 真查了且过；`fail` 查了没过（非 0 退出）；`skipped` 本次没执行（默认不计失败、退出码 0；`--strict-gates` 下算失败）。**skipped ≠ 通过**，报告必须逐条说明。
 PIL 路线音画同步默认可能没在查：给 cue 写 `visual_at`，或 `QA_REQUIRE_SYNC=1` 把"没查"升级成 error。

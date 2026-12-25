@@ -195,6 +195,102 @@ def _run_meta(work):
     return "", ""
 
 
+
+
+def _final_summary(work, out_dir):
+    """最终交付摘要：把“谁签的、评了几分、哪些门禁跳过、还有什么 OPEN”冻结进快照。
+
+    只读已有产物，不推断、不补签：缺文件就如实写 null/unknown。写入 FINAL.json 与
+    FINAL-REPORT.md，并作为普通文件行进入 MANIFEST 的哈希，事后被改会被 --verify 抓到。
+    """
+    def _rj(*parts):
+        p = os.path.join(*parts)
+        if not os.path.isfile(p):
+            return None
+        try:
+            return _load_json(p, default=None)
+        except OSError:
+            return None
+
+    gates_doc = _rj(work, "gates.json") or {}
+    score_doc = _rj(work, "review", "SCORE.json") or {}
+    signoff_doc = _rj(work, "signoff.json") or {}
+    ledger_doc = _rj(work, "issues.json") or {}
+    signoffs = {}
+    for gid, rec in sorted((signoff_doc.get("signed") or {}).items()):
+        if isinstance(rec, dict):
+            signoffs[gid] = {"verdict": rec.get("verdict"), "by": rec.get("by"),
+                             "signerKind": rec.get("signerKind") or rec.get("signer_kind"),
+                             "basis": rec.get("basis") or "",
+                             "atText": rec.get("atText"), "contentHash": rec.get("contentHash")}
+    issues = ledger_doc.get("issues") if isinstance(ledger_doc, dict) else []
+    by_status = {}
+    open_blockers = []
+    for row in issues or []:
+        if not isinstance(row, dict):
+            continue
+        st = str(row.get("status") or "OPEN")
+        by_status[st] = by_status.get(st, 0) + 1
+        if st != "VERIFIED" and row.get("severity") in ("CRITICAL", "MAJOR"):
+            open_blockers.append(str(row.get("id")))
+    review_ok = bool(score_doc) and bool(score_doc.get("passed")) and bool(score_doc.get("delivery_allowed"))
+    user_release = bool(signoffs.get("release", {}).get("by") == "user"
+                        and signoffs.get("release", {}).get("signerKind") == "user")
+    summary = {
+        "schema": 1, "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "sourceContentHash": gates_doc.get("contentHash"),
+        "gates": gates_doc.get("counts") or {},
+        "review": None if not score_doc else {
+            "round": score_doc.get("round"), "weighted_score": score_doc.get("weighted_score"),
+            "passed": score_doc.get("passed"), "delivery_allowed": score_doc.get("delivery_allowed"),
+            "ok": score_doc.get("ok"), "blocking": score_doc.get("blocking"),
+            "codes": score_doc.get("codes"), "stale": score_doc.get("stale"),
+            "threshold": score_doc.get("threshold"), "receiptId": score_doc.get("receiptId")},
+        "issues": {"total": len(issues or []), "byStatus": by_status, "openBlockers": open_blockers},
+        "signoffs": signoffs, "reviewPassed": review_ok,
+        "userReleaseSignoff": user_release,
+        "notes": ["auto/policy 签核不是用户本人确认；userReleaseSignoff 只认 release 的 by=user 且 signerKind=user",
+                  "skipped 门禁不等于通过；独立评审结论以 review.SCORE 的 passed/delivery_allowed 为准"],
+    }
+    lines = ["# 最终交付摘要（冻结于 seal 快照）", "",
+             "- 内容指纹：`%s`" % (summary.get("sourceContentHash") or "未知"),
+             "- 门禁：pass %s · fail %s · skipped %s" % (
+                 summary["gates"].get("pass", "?"), summary["gates"].get("fail", "?"),
+                 summary["gates"].get("skipped", "?")),
+             "- 独立评审：%s" % (("通过（%.2f 分）" % float(score_doc.get("weighted_score")))
+                                 if review_ok and score_doc.get("weighted_score") is not None
+                                 else ("未通过或不可用（见 review.SCORE）" if score_doc else "尚无 SCORE.json")),
+             "- 问题台账：%d 条，状态 %s；开放阻断 %s" % (summary["issues"]["total"], by_status,
+                                                   open_blockers or "无"),
+             "- release 是否用户本人签核：%s" % ("是" if user_release else "否（policy/agent 或未签）"),
+             "", "## 签核明细", ""]
+    if signoffs:
+        lines += ["| 闸 | 结论 | 署名 | 主体 | 依据 / 备注 |", "|---|---|---|---|---|"]
+        for gid, rec in signoffs.items():
+            lines.append("| %s | %s | %s | %s | %s |" % (
+                gid, rec.get("verdict"), rec.get("by"), rec.get("signerKind"),
+                str(rec.get("basis") or "").replace("|", "/")[:120]))
+    else:
+        lines.append("尚无 signoff.json（签核 0 项）。")
+    lines += ["", "## 说明", ""] + ["- " + n for n in summary["notes"]]
+    return summary, "\n".join(lines) + "\n"
+
+
+def _write_final_files(tmp, work, out_dir):
+    summary, md = _final_summary(work, out_dir)
+    added = []
+    for name, text in (("FINAL.json", json.dumps(summary, ensure_ascii=False, indent=1) + "\n"),
+                       ("FINAL-REPORT.md", md)):
+        p = os.path.join(tmp, name)
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        st = os.stat(p)
+        added.append({"src": os.path.relpath(p, os.path.abspath(os.getcwd())), "dst": name,
+                      "bytes": int(st.st_size), "sha256": _sha256_file(p),
+                      "mtime": round(float(st.st_mtime), 3)})
+    return added
+
+
 def _missing_required(work, out_dir, script, facts):
     """返回缺项名字列表：封装前先一次性点清楚，别拷到一半才发现少东西。"""
     found = set()
@@ -345,6 +441,10 @@ def cmd_seal(a):
                          "sha256": _sha256_file(dst), "mtime": round(float(st.st_mtime), 3)})
             total += int(st.st_size)
         run_id, src_hash = _run_meta(work)
+        # 最终交付摘要（signoffs / review / open MINOR）随快照一起冻结，并进入文件清单哈希。
+        final_rows = _write_final_files(tmp, work, out_dir)
+        rows.extend(final_rows)
+        total += sum(int(r["bytes"]) for r in final_rows)
         manifest = {"schema": SCHEMA,
                     "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                     "contentHashAlgo": HASH_ALGO,

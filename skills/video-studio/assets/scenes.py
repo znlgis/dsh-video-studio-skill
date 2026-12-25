@@ -1908,6 +1908,9 @@ def _draw_stat(scene, t, dur, tg, script, frame, plan, th):
     except (TypeError, ValueError):
         target = None
     p = ease(clamp(t / max(0.5, min(1.2, dur * 0.42))))
+    # outBack 等过冲缓动会短暂超过 1，未钳制的 count-up 会显示超过目标值的数字
+    #（例如 178 变成 190/196，字幕仍写 178）——数值显示必须钳制；颜色 alpha 也只取 0..1。
+    p = clamp(p, 0.0, 1.0)
     if target is None:
         shown_txt = raw
     elif "." in raw:
@@ -2681,6 +2684,7 @@ def _draw_stat_portrait(scene, t, dur, tg, script, frame, plan, th, stats):
     except (TypeError, ValueError):
         target = None
     p = ease(clamp(t / max(0.5, min(1.2, dur * 0.42))))
+    p = clamp(p, 0.0, 1.0)          # 同横屏：count-up 不显示超过目标的数字（outBack 过冲）
     if target is None:
         shown_txt = raw
     elif "." in raw:

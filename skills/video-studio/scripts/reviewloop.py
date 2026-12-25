@@ -37,6 +37,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 import uuid
@@ -520,6 +521,15 @@ def _seed_issues(ledger, history_rows, prior_receipts):
             item["fix_revision"] = row.get("revision")
         if row.get("closed_by"):
             item["closed_by"] = row.get("closed_by")
+        # 本轮合法目标状态（供评审者与预检参考）：闭环规则要求 VERIFIED 只能
+        # 验证上轮已 RESOLVED 的同一 fix_revision；上轮 OPEN 的修复本轮最多先 RESOLVED。
+        prev = str(row.get("status") or "OPEN").upper()
+        if prev == "RESOLVED":
+            item["legal_next"] = "RESOLVED / VERIFIED（必须沿用同一 fix_revision）"
+        elif prev in ("VERIFIED", "WONT_FIX"):
+            item["legal_next"] = prev
+        else:
+            item["legal_next"] = "OPEN / IN_PROGRESS / RESOLVED（本轮不可直接 VERIFIED） / WONT_FIX"
         item["carried"] = True
         out.append(item)
     return out
@@ -714,6 +724,7 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None,
         "issues 里带 carried=true 的是上轮未闭合项，由台账自动带入：本轮必须逐条回应（更新状态或保留并说明），不得删除。",
         "claimed 四项（weighted_score / blocking_issue_count / passed / delivery_allowed）要按 reviewscore 口径填；本题由 reviewscore.evaluate 复算，不一致直接不放行。",
         "不要改动 loop 块（receiptId / round / binding）；它把回执绑定到本次材料。评分后要再改内容，必须重新运行 reviewloop.py prepare 发新一轮。",
+        "状态迁移提示（模板每条 carried 带 legal_next）：上轮 OPEN 的问题即使本轮已修好，也只能先标 RESOLVED 并写 fix_revision，不能直接标 VERIFIED；上轮 RESOLVED 且同一 fix_revision 未变的，本轮核对后才可标 VERIFIED。填完先跑 python reviewloop.py check --work work --json 只读预检，再跑 score；预检不过时修正回执，避免评分后无法复评而作废一轮。",
         "只引用实际存在的证据文件；skipped / 无法验证不等于通过。不直调模型 API，本工具不做任何评审或放行决定。",
         "review 闸（--stage accept --gate review）的语义是“独立终检结论已回收（无论通过还是不通过）”，不是“评审通过”；评审通过由 reviewscore + 本工具台账复算决定。不要在回执里把“review 闸未签”当成自己不能给出结论的理由。",
     ]
@@ -781,7 +792,8 @@ def _invalid_result(codes, message, receipt_sha="", round_no=None, receipt_id=No
             "message": message, "replay": False}
 
 
-def score(work="work", film=None, review_dir=None, out=None, revisions=None, ledger_path=None):
+def score(work="work", film=None, review_dir=None, out=None, revisions=None, ledger_path=None,
+          refresh_r1=False, amend=False):
     """复算一份已发放的回执 -> 评分结果 dict（写盘；输入/台账损坏抛 ValueError，写盘失败抛 OSError）。"""
     paths = _paths(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
     root = paths["root"]
@@ -850,6 +862,7 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                                "回执的 receiptId 不是本工具发放的（伪造或来自别的项目/已被清理）：不放行、不写台账",
                                receipt_sha=receipt_sha, round_no=raw_round, receipt_id=rid, stale=True)
     prior = _find_history(state, receiptId=rid)
+    amending = None
     if prior is not None:
         if prior.get("receiptSha256") == receipt_sha:
             # 归档目录可能因 round-NNNN 已存在而带 -xxxx 后缀（评分时写入 history.archive）；
@@ -871,17 +884,40 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                                    "该回执已评分过（第 %s 轮），但归档 SCORE.json 丢失：不能重评，请重新 prepare 新一轮"
                                    % prior.get("round"), receipt_sha=receipt_sha,
                                    round_no=prior.get("round"), receipt_id=rid, stale=True)
-        return _invalid_result(["RECEIPT_ALREADY_SCORED"],
-                               "该回执已评分过（第 %s 轮），内容与评分时不同（评分后被修改）：不得复评；如要新一轮请重新 prepare"
-                               % prior.get("round"), receipt_sha=receipt_sha,
-                               round_no=prior.get("round"), receipt_id=rid, stale=True)
+        # --amend 只纠正“未形成可信结论、尚未写台账”的失败回执（典型：VERIFY_BEFORE_FIX /
+        # 字段错误导致 ok=false）。已通过或已写账的结论仍拒绝改后复评，保持防篡改。
+        _amend_reason = ""
+        if amend:
+            old_base = os.path.join(root, prior.get("archive")) if prior.get("archive") else os.path.join(
+                review_abs, "history", "round-%04d" % int(prior.get("round") or 0))
+            old_doc, old_st, _old_err = EP._read_json_file(os.path.join(old_base, "SCORE.json"))
+            if old_st == "ok" and isinstance(old_doc, dict):
+                _ok = bool(old_doc.get("ok"))
+                _passed = bool(old_doc.get("passed"))
+                _written = bool((old_doc.get("ledger") or {}).get("written"))
+                if _ok or _passed or _written:
+                    _amend_reason = "该轮已形成可信结论或已写账（ok=%s passed=%s ledgerWritten=%s）：不得 amend，请重新 prepare 新一轮" % (_ok, _passed, _written)
+                elif raw_round != prior.get("round") or int(state.get("lastRound", 0)) != int(prior.get("round") or 0) or issued.get("round") != raw_round:
+                    _amend_reason = "该回执不是最近一轮未写账的失败回执（round=%r lastRound=%r issued=%r），不能 amend" % (raw_round, state.get("lastRound"), issued.get("round"))
+                if not _amend_reason:
+                    amending = prior
+            else:
+                _amend_reason = "找不到该回执的原评分归档，无法判断是否可 amend"
+        if amending is None:
+            return _invalid_result(["RECEIPT_ALREADY_SCORED"],
+                                   (_amend_reason or "该回执已评分过（第 %s 轮），内容与评分时不同（评分后被修改）：不得复评；如要新一轮请重新 prepare")
+                                   % (() if _amend_reason else (prior.get("round"),)), receipt_sha=receipt_sha,
+                                   round_no=prior.get("round"), receipt_id=rid, stale=True)
     expected_round = int(state.get("lastRound", 0)) + 1
-    if raw_round != issued.get("round") or raw_round != expected_round:
-        return _invalid_result(["RECEIPT_ROUND_STALE"],
-                               "回执轮次 %r 不是当前应评轮次 %s（发放时 %r）：该模板已过期，请重新 prepare"
-                               % (raw_round, expected_round, issued.get("round")),
-                               receipt_sha=receipt_sha, round_no=expected_round, receipt_id=rid, stale=True)
-    round_no = expected_round
+    if amending is not None:
+        round_no = int(amending.get("round") or expected_round - 1)
+    else:
+        if raw_round != issued.get("round") or raw_round != expected_round:
+            return _invalid_result(["RECEIPT_ROUND_STALE"],
+                                   "回执轮次 %r 不是当前应评轮次 %s（发放时 %r）：该模板已过期，请重新 prepare"
+                                   % (raw_round, expected_round, issued.get("round")),
+                                   receipt_sha=receipt_sha, round_no=expected_round, receipt_id=rid, stale=True)
+        round_no = expected_round
 
     # ---- 绑定 / 内容指纹 / 视觉证据 ----
     codes = []
@@ -999,6 +1035,8 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
         "ledger": ledger_info,
         "replay": False,
     }
+    if amending is not None:
+        result["amended"] = True
     result["message"] = _score_message(result)
     # ---- 归档本轮（即使不通过也归档，回执不可复评）----
     round_dir = os.path.join(review_abs, "history", "round-%04d" % round_no)
@@ -1022,11 +1060,37 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                    "passed": passed, "ok": final_ok, "weightedScore": raw_score.get("weighted_score"),
                    "ledgerWritten": ledger_info["written"], "codes": final_codes,
                    "archive": _rel(round_dir, root), "issueDimensions": issue_dims}
+    if amending is not None:
+        history_rec["amended"] = True
     _write_json(meta_path, history_rec)
     state["lastRound"] = round_no
     state["activeReceiptId"] = None
     state["history"].append(history_rec)
     _save_state(files["loop"], state)
+    # 可选：评分通过后用同一命令刷新派生门禁 R1/QC 报告。默认保持旧行为（只复算），
+    # CLI 的 --refresh-r1 显式开启；未通过不刷新，报告保持 fail。
+    if refresh_r1:
+        refresh = {"attempted": True, "rc": None, "ok": False, "message": ""}
+        if not passed:
+            refresh.update(attempted=False, message="本轮不放行：不刷新派生 R1（报告保持 fail）")
+        else:
+            render = os.path.join(_HERE, "render.py")
+            film_path = film or os.path.join(paths["root"], "film.json")
+            out_path = out or os.path.join(paths["root"], "out", "film.mp4")
+            argv = [sys.executable, "-X", "utf8", render, "--script", str(film_path),
+                    "--work", str(paths["work"]), "--out", str(out_path),
+                    "--stage", "review", "--no-cost"]
+            try:
+                cp = subprocess.run(argv, cwd=paths["root"], capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=300)
+                refresh["rc"] = cp.returncode
+                refresh["ok"] = cp.returncode == 0
+                tail = (cp.stdout or "") + (cp.stderr or "")
+                refresh["message"] = ("R1 已刷新" if cp.returncode == 0 else
+                                      "R1 刷新失败，请手动运行 render.py --stage review") + "：" + tail.strip()[-400:]
+            except Exception as exc:                     # noqa: BLE001
+                refresh["message"] = "R1 刷新异常：%s: %s" % (type(exc).__name__, exc)
+        result["r1Refresh"] = refresh
     return result
 
 
@@ -1300,7 +1364,7 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
         reason = "按 work/review/SCORE.json 的 codes/errors/mismatches/ledger 逐条修复；改完后重跑 render.py --stage review 并 reviewloop.py prepare 进入下一轮"
         if only_signoff:
             reason = ("评审加权已达线，唯一阻断是 R-05（人工签核尚未闭合）。review 闸语义是“独立终检结论已回收”，"
-                      "不是“评审通过”：按 work/review/SCORE.json 与当前 review 结论如实签 --stage accept --gate review 后，"
+                      "不是“评审通过”：按 work/review/SCORE.json 与当前 review 结论由制作代理如实签 --stage accept --gate review --by <署名> 后，"
                       "reviewloop.py prepare 发新一轮，请评审同版复核 R-05；无需为它改片或改回执。")
         res["next"] = {"step": "fix", "reason": reason,
                        "command": "python %s/reviewloop.py history --work %s --json" % (rel_script, work_arg)}
@@ -1335,6 +1399,95 @@ def _score_doc_matches_archive(score_doc, rec, root, review_abs):
     if raw.get("passed") is True and not score_doc.get("passed"):
         return False
     return True
+
+
+def check(work="work", film=None, review_dir=None, out=None, ledger_path=None, revisions=None):
+    """只读预检：在 score 之前模拟回执填写与台账状态迁移，不写任何文件。
+
+    重点拦截会导致已评分回执作废的台账违规（例如上轮 OPEN 直接写 VERIFIED），
+    让评审员在提交前修正；不替代 score 的绑定校验与独立裁决。
+    """
+    paths = _paths(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
+    files = _review_files(paths["review"])
+    out_doc = {"ok": False, "would_write": False, "round": None, "errors": [],
+               "mismatches": [], "violations": [], "violationDetails": [],
+               "blocking": [], "weighted_score": None, "legal": {}, "message": ""}
+    if not os.path.isfile(files["receipt"]):
+        out_doc["message"] = "没有 REVIEW.json：先 prepare 并派独立评审填写"
+        return out_doc
+    try:
+        raw = json.loads(_read_text(files["receipt"]))
+    except (OSError, ValueError) as exc:
+        out_doc["message"] = "REVIEW.json 读不了或不是合法 JSON：%s" % exc
+        return out_doc
+    if not isinstance(raw, dict):
+        out_doc["message"] = "REVIEW.json 顶层不是对象"
+        return out_doc
+    if isinstance(raw.get("review"), dict):
+        body = raw["review"]
+    elif "dimensions" in raw:
+        body = raw
+    else:
+        out_doc["message"] = "REVIEW.json 缺 dimensions 对象"
+        return out_doc
+    state, _ = _load_state(files["loop"])
+    out_doc["round"] = int(state.get("lastRound", 0)) + 1
+    try:
+        branches = IL._coerce_revisions(revisions or {})
+    except ValueError as exc:
+        out_doc["message"] = "revisions 不合法：%s" % exc
+        return out_doc
+    prev_ledger, _ = _load_ledger_file(paths["ledger"])
+    issue_rows = {str(r.get("id")): r for r in (prev_ledger.get("issues") or []) if isinstance(r, dict)}
+    for iid, row in issue_rows.items():
+        prev_status = str(row.get("status") or "OPEN").upper()
+        if prev_status == "RESOLVED":
+            out_doc["legal"][iid] = "本轮可 RESOLVED（同一 fix_revision=%s）或 VERIFIED（同版复核）" % row.get("revision")
+        elif prev_status in ("VERIFIED", "WONT_FIX"):
+            out_doc["legal"][iid] = "已关闭（%s）；无需重新打开" % prev_status
+        else:
+            out_doc["legal"][iid] = "上轮 %s：本轮修复最多先标 RESOLVED，不可直接标 VERIFIED" % prev_status
+    raw_score = RS.evaluate(body)
+    out_doc["weighted_score"] = raw_score.get("weighted_score")
+    out_doc["blocking"] = list(raw_score.get("blocking") or raw_score.get("blocking_issue_ids") or [])
+    out_doc["errors"] = list(raw_score.get("errors") or [])
+    out_doc["mismatches"] = list(raw_score.get("mismatches") or [])
+    issues = body.get("issues") if isinstance(body.get("issues"), list) else []
+    try:
+        transition = apply_review_to_ledger(prev_ledger, issues, out_doc["round"], branches)
+        out_doc["violations"] = list(transition.get("violations") or [])
+        out_doc["violationDetails"] = list(transition.get("violation_details") or [])
+        out_doc["would_write"] = bool(raw_score.get("ok") and not out_doc["errors"]
+                                     and not out_doc["mismatches"] and not out_doc["violations"])
+    except ValueError as exc:
+        out_doc["violations"] = ["LEDGER_INPUT_INVALID"]
+        out_doc["violationDetails"] = [{"code": "LEDGER_INPUT_INVALID", "issue_id": None, "message": str(exc)}]
+    out_doc["ok"] = bool(not out_doc["errors"] and not out_doc["mismatches"] and not out_doc["violations"]
+                          and any(isinstance(v, dict) and v.get("score") is not None
+                                  for v in (body.get("dimensions") or {}).values()))
+    if out_doc["ok"]:
+        out_doc["message"] = "预检通过：回执自洽、台账迁移合法（weighted=%s, blocking=%s）；实际放行以 score 为准" % (
+            out_doc["weighted_score"], out_doc["blocking"])
+    else:
+        hints = []
+        if not issues and all(isinstance(v, dict) and v.get("score") is None or not v for v in (body.get("dimensions") or {}).values()):
+            hints.append("回执还是未填写模板：先填写 dimensions/issues/claimed")
+        for v in out_doc["violationDetails"]:
+            hints.append("[%s] %s" % (v.get("code"), v.get("message")))
+        out_doc["message"] = "预检未过（尚未写盘/不得 score 放行）：" + ("；".join(hints) if hints else "回执有字段错误或自证不一致")
+    return out_doc
+
+
+def format_check(d):
+    r = d or {}
+    lines = ["[reviewloop check] %s" % (r.get("message") or "")]
+    if r.get("legal"):
+        for iid, hint in r["legal"].items():
+            lines.append("  %-6s %s" % (iid, hint))
+    for v in r.get("violationDetails") or []:
+        lines.append("  [台账预检][%s] %s" % (v.get("code"), str(v.get("message") or "")[:220]))
+    lines.append("  预检：ok=%s · would_write=%s · round=%s" % (r.get("ok"), r.get("would_write"), r.get("round")))
+    return "\n".join(lines)
 
 
 def history(work="work", film=None, review_dir=None, out=None, ledger_path=None):
@@ -1427,7 +1580,7 @@ def main(argv=None):
         description="审片回执闭环：prepare 发绑定模板 / score 复算+台账+归档 / status / history（纯 stdlib，不调模型 API）",
         epilog="退出码：0 通过 / 1 不通过或回执不可信 / 2 输入不合法或写盘失败（skipped 不等于通过）")
     sub = ap.add_subparsers(dest="cmd")
-    for name in ("prepare", "score", "status", "history"):
+    for name in ("prepare", "score", "check", "status", "history"):
         p = sub.add_parser(name)
         p.add_argument("--work", default="work", help="中间产物目录（相对 cwd；默认 work）")
         p.add_argument("--film", default="", help="film.json 路径（默认 <work>/../film.json）")
@@ -1435,9 +1588,15 @@ def main(argv=None):
         p.add_argument("--out", default="", help="成片路径（可省）")
         p.add_argument("--ledger", default="", help="问题台账 JSON 路径（默认 <work>/issues.json）")
         p.add_argument("--json", action="store_true", dest="as_json", help="stdout 只输出 JSON")
-        if name == "score":
+        if name in ("score", "check"):
             p.add_argument("--revisions", default="", metavar="JSON",
                            help='本轮各 owner_stage 的 revision，如 {"visual": "r2"}')
+        if name == "score":
+            p.add_argument("--refresh-r1", action="store_true", dest="refresh_r1",
+                           help="评分通过后自动重跑 render --stage review 刷新 R1/QC 报告；未通过不刷新")
+            p.add_argument("--amend", action="store_true",
+                           help="纠正最近一轮尚未写账/未获可信结论的失败回执（只改状态/格式误填）；"
+                                "已通过或已写账的回执仍拒绝复评")
         if name == "prepare":
             p.add_argument("--reset-loop", action="store_true", dest="reset_loop",
                            help="归档现有 LOOP.json（含损坏文件）后重新发放回执；旧状态保存在 history/superseded/LOOP-*.json")
@@ -1464,12 +1623,31 @@ def main(argv=None):
                 _input_error("--revisions 必须是 JSON 对象，如 {\"visual\": \"r2\"}", args.as_json)
                 return 2
         try:
-            payload = score(revisions=revs, **common)
+            payload = score(revisions=revs, refresh_r1=bool(getattr(args, "refresh_r1", False)),
+                            amend=bool(getattr(args, "amend", False)), **common)
         except (OSError, ValueError) as exc:
             _input_error(exc, args.as_json)
             return 2
         _emit(payload, args.as_json, format_score)
         return 0 if payload.get("passed") else 1
+    if args.cmd == "check":
+        revs = None
+        if args.revisions:
+            try:
+                revs = json.loads(args.revisions)
+            except ValueError as exc:
+                _input_error("--revisions 不是合法 JSON：%s" % exc, args.as_json)
+                return 2
+            if not isinstance(revs, dict):
+                _input_error("--revisions 必须是 JSON 对象，如 {\"visual\": \"r2\"}", args.as_json)
+                return 2
+        try:
+            payload = check(revisions=revs, **common)
+        except Exception as exc:                         # noqa: BLE001
+            _input_error("check 失败：%s: %s" % (type(exc).__name__, exc), args.as_json)
+            return 2
+        _emit(payload, args.as_json, format_check)
+        return 0 if payload.get("ok") else 1
     if args.cmd == "status":
         try:
             payload = status(**common)

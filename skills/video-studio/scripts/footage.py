@@ -406,7 +406,9 @@ def st_accept(foot, work, args):
 
     F7 的签核指纹是"内容指纹"：改了台词/镜头/配乐音量/片尾出处卡都会变。
     手工抄 16 位指纹容易抄错（抄错了 F7 会判"内容已变"→ skipped，看起来像没签）。
-    这里直接从当前契约算指纹写盘，--by 记签核人（默认 user），--note 写备注。
+    这里直接从当前契约算指纹写盘，--by 必须显式署名，--note 写备注。
+    user 是用户本人确认；制作代理写自己的名字（signerKind=agent）；
+    无人值守自动验收写 policy:auto（signerKind=policy）。
     """
     import footageqa
     edl = _load_json(work / "edl.json") if (work / "edl.json").exists() else {}
@@ -415,8 +417,12 @@ def st_accept(foot, work, args):
     fp = footageqa._fingerprint(foot, edl)
     so = work / "footage-signoff.json"
     verdict = "approved" if not args.reject else "rejected"
+    by = str(getattr(args, "by", "") or "").strip()
+    if not by:
+        raise SystemExit("[accept] 必须显式给 --by <署名>：user=本人确认 / 代理写名字 / 自动验收写 policy:auto")
+    kind = "user" if by == "user" else ("policy" if by.lower().startswith("policy:") else "agent")
     payload = {"fingerprint": fp, "verdict": verdict,
-               "by": str(args.by or "user"),
+               "by": by, "signerKind": kind,
                "note": str(args.note or ("看过联系表：%s" % (work / "qa" / "footage-sheet.png").name))}
     so.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
     log("== accept 已写签核 %s" % so)
@@ -544,7 +550,7 @@ def main(argv=None):
     ap.add_argument("--no-deep", action="store_true",
                     help="qa 阶段跳过帧级深检（闪烁/空窗/同步）。默认跑；"
                          "改台词后只想快速看门禁时用它省约 3 分钟")
-    ap.add_argument("--by", default="", help="accept 用：签核人（默认 user）")
+    ap.add_argument("--by", default="", help="accept 用：签核人（必填；user=本人确认，代理写名字，自动验收写 policy:auto）")
     ap.add_argument("--note", default="", help="accept 用：签核备注")
     ap.add_argument("--reject", action="store_true",
                     help="accept 用：写 rejected（看过但不同意，F7 会判 fail）")

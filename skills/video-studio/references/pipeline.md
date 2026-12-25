@@ -174,7 +174,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage stil
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage editlist # 只出剪辑交接清单（editlist.json / EDITLIST.md）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage jianying # 只出剪映草稿计划（缺 pyJianYingDraft 时降级并说明）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --no-subs        # 不烧字幕出「干净画面」plate（给剪映导出用）
-python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage accept --gate stills   # 人工签核一道闸（写 work/signoff.json）
+python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage accept --gate stills --by <署名>   # 签核一道闸（写 work/signoff.json；--by 必填）
 python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage explain  # 只报"哪些阶段过时、为什么、该跑什么"，不跑任何 stage
 ```
 

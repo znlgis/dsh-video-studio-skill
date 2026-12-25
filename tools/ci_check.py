@@ -104,6 +104,8 @@ LOCAL_MODULES = {"filmkit", "sfxkit", "scorekit", "webengine", "qa_frames", "ren
                   "refindex", "ctxbudget", "capmatrix",
                  # 审片证据包 / 审片回执闭环（纯标准库）
                  "evidencepack", "reviewloop", "reviewloop_selftest",
+                 # 事实核查草表/独立核查员回执/facts 闸签核（纯标准库）及其自测
+                 "factcheck", "factcheck_selftest", "signoff_policy_selftest",
                  # 受控改动实验（沙盒+显式确认写回）及其自测
                  "changekit", "changekit_selftest"}
 MAX_FILE_BYTES = 400 * 1024

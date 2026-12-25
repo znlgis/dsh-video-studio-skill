@@ -54,6 +54,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --out out/fi
 ```
 
 - 签核要求 `work/review/PACKET.md` 真的存在（证据不在就拒绝签）；
+- `--by` 必须显式署名（不再缺省成 `user`）：用户本人确认写 `--by user`；制作代理写 `--by lead`（自动记 `signer_kind=agent`）；无人值守自动验收写 `--signer-kind policy --by policy:auto --basis <推荐值依据>`，绝不冒充用户；
 - 签核绑内容指纹：改了剧本 / `scenes.py` / 设计，旧签核自动失效，**改完必须重评再签**；
 - `GATE_ORDER` 变成 `style → stills → facts → review → release`，
   `--strict-gates` 下五道闸缺一不可。
@@ -109,4 +110,3 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --out out/fi
 | 看什么 | 成片 + 逐镜帧 + 门禁 + 清单 | 一遍成片 + 报告 |
 | 绑什么 | 内容指纹（review 包） | 内容指纹（signoff.json，改了内容自动失效） |
 | 不能替代 | 人工签核（要人负责） | 独立评审（要独立视角） |
-
