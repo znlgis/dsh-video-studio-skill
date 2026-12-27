@@ -1,3 +1,33 @@
+## 4.5.0 — 适配 DSH 0.4.0-rc.1：兼容判据放宽到 0.4.x（2026-12-27）
+
+> 来源：本机 DSH Desktop 升级到 **0.4.0-rc.1** 后，插件被宿主以 `incompatible-version` 拒绝——
+> `engines.dsh` 写的是 `>=0.1.0-rc.6 <0.4.0-0`，而 0.4.0-rc.1 在范围外。先分清“声明过期”还是“接口真变了”。
+
+### 结论：0.4.0-rc.1 没改本插件用到的契约，属声明过期
+
+- 逐条比对 0.4.0-rc.1 安装内的 `dsh-skill` / `dsh-tools` / `dsh-commands` / `dsh-skill-filesystem` 源码：`ctx.skills.registerProvider(create)` 的形参（`{ signal, invalidate }`）与候选/定义校验、`BUNDLED_SKILL_RANK=600`、`invocation: { modelInvocable, userInvocable }`、`tools.register` / `commands.register` 与执行流水线均未变；插件主路径仍不 import 任何 `@deepseek-ai/*` 包。
+- 对照安装内升级指南 `docs/upgrade-guide/README.md` 的 v0.4.0-alpha.1 / alpha.2 / alpha.3 全部条目与本插件使用面：`ctx.on` 布尔第三参、关联服务键冒号化、`ctx.agentLoop.create`、`timer` → `std:timer`、Workspace/Forge/Client 槽位等均未被本插件使用（`native-entry.js` 的 `.on` 是 ChildProcess 事件，不是 Cordis 监听器），无需改运行时代码。
+- 因此 `index.js` 只更新头部说明注释，改的是声明与证据：`engines.dsh` → `>=0.1.0-rc.6 <0.5.0-0`，`peerDependencies` 的可选 `dsh-skill-filesystem` 同步到 `<0.5.0-0`。上界没有直接开到 0.6：0.4.0-rc.1 已实测，0.4.x 其余版本按 `assumed` 记录并提示升级前先跑两个真宿主脚本。
+
+### 声明与证据
+
+- `package.json`：`version` 4.4.0 → 4.5.0；`dsh.compatibility.verified` 新增 `0.4.0-rc.1`（2026-12-27，evidence=`tools/host_contract_check.mjs`）；`assumed` 切分为 `>0.3.0-rc.4 <0.4.0-rc.1` 与 `>0.4.0-rc.1 <0.5.0-0` 两段（均为未逐一实测范围）。
+- `README.md` / `README.en.md`：徽章、兼容性判据、已实测版本与“上界为什么是 0.5.0”说明同步；技能注册接口表改为 0.2.x / 0.3.x / 0.4.x。
+- `skills/video-studio/references/native-entry.md`：真实宿主实测更新为 0.4.0-rc.1（`dsh-tools@0.4.0-rc.1` / `dsh-commands@0.4.0-rc.1` / `cordis@4.3.0`），保留历史实测语境。
+- `docs/compatibility.md`：由 `npm run compat:report` 重新生成。
+
+### 验收（0.4.0-rc.1 的真实运行时上）
+
+- 放宽前：`node tools/host_contract_check.mjs` FAIL（宿主拒绝 `engines.dsh`）；放宽后 PASS：宿主 `evaluatePluginCompatibility` 判本包兼容，真 `SkillRegistry` 上 `list()` 列出 `video-studio`、`get()` 读出 8742 字与磁盘 `SKILL.md` 逐字节一致，带 config 的真实宿主路径通过。
+- `node tools/native_entry_host_check.mjs` PASS：真 Cordis / ToolRuntime / NativeToolRegistry / CommandRuntime 上注册 5 工具 / 2 命令，宿主流水线执行 status/next/evidence/preview/experiment/review/history 与两条命令，`index.apply` 自动接入，99 条断言通过。
+- `node tools/plugin_entry_check.mjs` PASS；`node tools/native_entry_selftest.mjs` PASS（180 条断言）；`python tools/ci_check.py -v` 18/18 PASS。
+
+### 未验证 / 边界
+
+- 未逐一安装验证 0.4.x 的其他预发布/正式版本，也未验证 0.5.0；`assumed` 已如实写明，不用版本豁免代替实测。
+- 真实 GUI 中手动输入斜杠命令的端到端呈现、完整模型轮次自主选择调用工具仍未实测（与 0.3.0-rc.4 时的边界相同）；真宿主验证只覆盖注册表与流水线。
+- 未改 `engines.node`（仍 `>=20`）：那是本插件自身 JS 的运行要求，DSH 0.4.0-rc.1 自己要求 Node `^24.22.3 || >=26.13.1` 是宿主安装约束，不跟着抬。
+
 ## 4.4.0 — 签核主体与无人值守可靠性（2026-12-25）
 
 - **签核不再缺省成 user**：`gates.write_signoff` 要求显式 `by`，新增 `signer_kind`（`user`/`agent`/`policy`）与 `basis` 并写入 `work/signoff.json`；`render.py --stage accept`、`gates.py --accept`、`footage.py --stage accept` 缺 `--by` 直接失败。`by=user` 只能对应 `signer_kind=user`，制作代理复核用 `--by <名字>` 自动记 `agent`；无人值守自动验收用 `--signer-kind policy --by policy:auto --basis <依据>`，明确不是用户本人签名。旧记录缺 `signer_kind` 按 `by` 推断兼容。

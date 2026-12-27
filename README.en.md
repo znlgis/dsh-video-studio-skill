@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.4.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.5.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -183,21 +183,24 @@ On Windows, `FILMKIT_FFMPEG` overrides the ffmpeg path; font candidates live in
 
 ## Compatibility
 
-The criterion is `engines.dsh` in `package.json`: `>=0.1.0-rc.6 <0.4.0-0` (prereleases included).
+The criterion is `engines.dsh` in `package.json`: `>=0.1.0-rc.6 <0.5.0-0` (prereleases included).
 The DSH loader reads `engines.dsh` and ignores `peerDependencies`.
 
-Latest verified on DSH Desktop **0.3.0-rc.4**; earlier verifications include **0.3.0-rc.1**: `node tools/host_contract_check.mjs` asks the running
+Latest verified on DSH Desktop **0.4.0-rc.1**; earlier verifications include **0.3.0-rc.4** and **0.3.0-rc.1**: `node tools/host_contract_check.mjs` asks the running
 installation itself — `dsh-app-boot`'s `evaluatePluginCompatibility()` accepts this package, and on a
 real `ctx.skills` registry (real `cordis.Context` + real `SkillRegistry`) `list()` returns
 `video-studio` and `get()` returns a body byte-identical to the on-disk `SKILL.md`. It exits 3 when no
 DSH runtime is installed, which is recorded as not-run, never as a pass.
+On 0.4.0-rc.1, `node tools/native_entry_host_check.mjs` also registers all 5 tools and 2 commands on the
+real Cordis / ToolRuntime / NativeToolRegistry / CommandRuntime and exercises them through the host pipeline (99 checks passed).
 
 Also verified on DSH Desktop **0.2.2-rc.5** with `node tools/plugin_entry_check.mjs` (minimal ctx stub:
 one provider registered, `list()`/`get()` shapes correct).
 
-The upper bound is 0.4.0 because 0.3.0 kept the `SkillProvider` contract (registration signature,
-candidate fields, `list()` observation shape, `get()` return shape). Bump it only after
-`host_contract_check.mjs` is green on the new host.
+The upper bound is 0.5.0 because 0.4.0-rc.1 kept the `SkillProvider`, `dsh-tools` and `dsh-commands`
+contracts used by this plugin (registration signatures, candidate/definition shapes, bundled rank 600), and none
+of the 0.4 upgrade-guide items touch its call surface. Bump it only after `host_contract_check.mjs` and
+`native_entry_host_check.mjs` are green on the new host.
 
 If the skill does not show up after installing, run one diagnostic instead of reading logs:
 

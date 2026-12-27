@@ -87,16 +87,16 @@ rc.4 真实 `CommandDefinition`：`{ name, description, input?: { hint, attachme
 - 工具返回受 `boundJson` 与 `summarize` 控制；命令文本上限 2400 字符并显式标注 `…（已截断）`。
 - 不写工作树/用户目录；`video_preview` 只写 `<项目>/work/native-preview/run-*` 新目录（`mkdtemp`）。
 
-## 真实宿主实测（2026-12-19，本机 DSH 0.3.0-rc.4）
+## 真实宿主实测（2026-12-27，本机 DSH 0.4.0-rc.1；历史实测 2026-12-19，DSH 0.3.0-rc.4）
 
-环境：`DSH_INSTALL_DIR=…\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh`，`DSH_NODE_EXECUTABLE=…\DeepSeek Harness.exe`；安装内 `dsh-tools@0.3.0-rc.4`、`dsh-commands@0.3.0-rc.4`、`cordis@4.2.1`。
+环境：`DSH_INSTALL_DIR=…\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh`，`DSH_NODE_EXECUTABLE=…\DeepSeek Harness.exe`；安装内 `dsh-tools@0.4.0-rc.1`、`dsh-commands@0.4.0-rc.1`、`cordis@4.3.0`（`dsh-skill@0.4.0-rc.1` 的 `registerProvider(create)`、`BUNDLED_SKILL_RANK=600`、`invocation` 校验与 `0.3.0-rc.4` 一致）。
 
 - `node tools/native_entry_selftest.mjs`：PASS（桩自检，无宿主也可跑；不替代宿主验证）。
 - `node tools/native_entry_host_check.mjs`（普通 node 会自动用 Electron 重跑读 asar）：**PASS，99 项校验**（含经真工具流水线执行 create → patch → run → 未确认 apply 被拒 → 确认 apply 并核对备份）。实测：
   - 真 `Cordis Context` + 真 `ToolsService` + 真 `NativeToolRegistry` + 真 `CommandRuntime`；给 `systemPrompt` 提供最小桩（`tools/section/getSectionOrder`）即可挂载 `ToolsService`，无需完整 `dsh-system-prompt`。
   - `applyNative(ctx, {})` 之后（注入生效前 handle 为 `waiting`，生效后 `registered`）`ctx.tools.getAll()` 正好是 `video_status/video_next/video_evidence/video_preview/video_experiment`；`ctx.commands.list(undefined)` 返回 `video-next/video-status` 两个描述符。
   - 宿主 `ctx.tools.execute()` 成功执行四类工具（`isError:false`，规范 `value` 与文本投影合法 JSON）；`/video-status` 与 `/video-next` 经 `CommandRuntime.execute()` 得到 `result.kind:"success"`，fake agent session 只收到 `command/run` + `command/done`。
-  - 临时夹具工程（复制自带 `assets/design_fixture.json` 与 `assets/film.json`）：`video_status` 调真 `make.py next --json` 返回 `state.step="intake"`、`film.present=true`；`video_preview({confirm:true,frames:1})` 真 `previewkit.py` 产出 1 帧（2,221,752 字节）与联系表（102,622 字节），耗时约 0.53 秒；`out/film.mp4` 哨兵未被改动。
+  - 临时夹具工程（复制自带 `assets/design_fixture.json` 与 `assets/film.json`）：`video_status` 调真 `make.py next --json` 返回 `state.step="intake"`、`film.present=true`；`video_preview({confirm:true,frames:1})` 真 `previewkit.py` 产出 1 帧（2,214,061 字节）与联系表（100,373 字节），耗时约 0.62 秒；`out/film.mp4` 哨兵未被改动。
   - `video_evidence`：空夹具工程下 `view=review` 返回 `ok:true,state:"no-packet",passed:false`（`ok` 只表示读取成功，不表示评审通过）；默认 `view=evidence` 返回 `ok:false,state:"missing"`；`view=history` 返回 `ok:true`；未调用任何写子命令。review-loop-dev 落盘后的只读 CLI 契约（含 `no-receipt` 状态、`QUERY_*` 查询错误码、`template` 态 `passed:false` 非失败结论）已按对方确认文档对齐；本模块的只读封装经桩与真宿主检查覆盖，未见异常。
   - `ctx.tools.assertSupportedJsonSchema` 接受全部参数的/output 的 schema；注意宿主子集**不支持 `minimum`/`maximum` 关键字**，范围校验在 `checkArgs` 里手写，schema 里只写描述。
   - 第二个 `applyNative` 实例与首实例同名注册冲突被真 CommandRuntime 拒绝并进入 `warnings`，首实例不受影响；`handle.dispose()` 后 `ctx.tools.getAll()` 不再含 `video_*`、`commands.find(undefined,"video-status")===undefined`，可再次 `applyNative` 注册。

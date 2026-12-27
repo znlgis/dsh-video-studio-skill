@@ -5,7 +5,7 @@
  * 结果有界与严格 JSON、runManagedProcess 的真实超时/取消/输出上限/环境白名单、
  * video_status / video_next / video_evidence / video_preview 的失败与成功路径、命令文本。
  *
- * 这不是宿主验证：真实 DSH 0.3.0-rc.4 的注册/执行契约由 tools/native_entry_host_check.mjs
+ * 这不是宿主验证：真实 DSH 0.4.0-rc.1 的注册/执行契约由 tools/native_entry_host_check.mjs
  * 单独验证（读不到宿主时为 SKIP，未执行不等于通过）。
  *
  * 用法：node tools/native_entry_selftest.mjs [--verbose]

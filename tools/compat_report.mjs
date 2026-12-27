@@ -201,6 +201,7 @@ function render(data) {
   lines.push("npm run compat:report                # 重新生成本文件（覆盖）");
   lines.push("node tools/plugin_entry_check.mjs    # 只跑入口/配置面/诊断冒烟");
   lines.push("node tools/host_contract_check.mjs   # 真实宿主：兼容判据 + 真 SkillRegistry 上的 list/get");
+  lines.push("node tools/native_entry_host_check.mjs # 真实宿主：原生工具/命令注册与流水线（没装 DSH 退 3）");
   // 项数从本轮真实输出里取（解析不到就不写数字）：写死 18 会在检查表增长时变谎话。
   lines.push("python tools/ci_check.py -v          # "
     + (data.ciTotal === null || data.ciTotal === undefined
@@ -228,6 +229,10 @@ async function main() {
   // 这里会是 not-run（退出码 3），报告里单列——绝不折算成 pass。
   const host = runCheck(process.execPath, [join(ROOT, "tools", "host_contract_check.mjs")], 180000);
   checks.push({ name: "真实宿主契约（兼容判据 + SkillRegistry）", command: "node tools/host_contract_check.mjs", ...host });
+
+  // 原生入口（5 工具 / 2 命令）另在真 Cordis / ToolRuntime / CommandRuntime 上验；没装 DSH 时同样退 3 记 not-run。
+  const nativeHost = runCheck(process.execPath, [join(ROOT, "tools", "native_entry_host_check.mjs")], 180000);
+  checks.push({ name: "真实宿主原生入口（tools/commands 流水线）", command: "node tools/native_entry_host_check.mjs", ...nativeHost });
 
   const python = resolvePython([
     process.env.PYTHON,

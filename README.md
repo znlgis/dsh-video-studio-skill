@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.4.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.5.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -458,12 +458,13 @@ python <SKILL_DIR>/scripts/reviewloop.py history --work work --json   # 只读�
 
 ## 兼容性
 
-**判据是 `package.json` 的 `engines.dsh`：`>=0.1.0-rc.6 <0.4.0-0`（含预发布版）。**
+**判据是 `package.json` 的 `engines.dsh`：`>=0.1.0-rc.6 <0.5.0-0`（含预发布版）。**
 DSH 的加载器读 `engines.dsh` 判插件能否跑；写这个字段时**只按它判**、忽略 `peerDependencies`，
-所以 0.3.0-rc.1 这类预发布版也在范围内（DSH 内部用 `semver.satisfies(..., {includePrerelease:true})`）。
+所以 0.4.0-rc.1 这类预发布版也在范围内（DSH 内部用 `semver.satisfies(..., {includePrerelease:true})`）。
 
 **已实测**：
 
+- DSH Desktop **0.4.0-rc.1**（2026-12-27）—— `node tools/host_contract_check.mjs` 用真实 `dsh-app-boot` / `SkillRegistry` 验证：兼容判据通过、默认 `list()`/`get()` 通过，且**带 config 的真实宿主路径**注入配置并列出能力降级提示；`node tools/native_entry_host_check.mjs` 在真 Cordis / ToolRuntime / NativeToolRegistry / CommandRuntime 上注册 5 工具 / 2 命令并走通宿主流水线（99 项校验全部通过）。
 - DSH Desktop **0.3.0-rc.4**（2026-12-19）—— `node tools/host_contract_check.mjs` 用真实 `dsh-app-boot` / `SkillRegistry` 验证：兼容判据通过、默认 `list()`/`get()` 通过，且**带 config 的真实宿主路径**注入配置并列出能力降级提示。
 - DSH Desktop **0.3.0-rc.1** —— `node tools/host_contract_check.mjs` 跑在**宿主自己的判据**上：
   `dsh-app-boot` 的 `evaluatePluginCompatibility()` 判本包兼容；再把本插件挂到**真的** `ctx.skills`
@@ -474,11 +475,13 @@ DSH 的加载器读 `engines.dsh` 判插件能否跑；写这个字段时**只�
 - DSH Desktop **0.2.2-rc.5** —— `node tools/plugin_entry_check.mjs`（最小 ctx 桩）断言 `apply()`
   注册 1 个 provider、`list()`/`get()` 形状与配置面注入都正确。
 
-**上界为什么是 0.4.0**：0.3.0 没有改 `SkillProvider` 契约（`registerProvider(create)` 的形参、
-候选的 `name/description/invocation/source/provider/rank/locator/path/resourceBase`、`list()` 的
-`{candidates, complete}`、`get()` 的返回形状都没变），上面那条实测就是按它验的；0.4 若再改，
-`engines.dsh` 上界必须重新验一遍——升级 DSH 大版本前先跑 `host_contract_check.mjs`（装了 DSH）
-与 `plugin_entry_check.mjs`（没装也能跑），绿了再改上界。
+**上界为什么是 0.5.0**：0.4.0-rc.1 没有改本插件用到的契约——`SkillRegistry.registerProvider(create)` 的形参、
+候选与 `get()` 的返回、`BUNDLED_SKILL_RANK=600`、`invocation` 校验，以及 `dsh-tools` / `dsh-commands` 的
+`register` 与执行流水线都保持兼容；0.4 的升级指南条目（`ctx.on` 布尔第三参、关联服务键冒号化、
+`ctx.agentLoop.create`、`timer` → `std:timer` 等）均不涉及本插件的调用面，主路径也不 import 任何 `@deepseek-ai/*` 包。
+上面两条实测就是按它验的；0.5 若再改，`engines.dsh` 上界必须重新验一遍——升级 DSH 大版本前先跑
+`host_contract_check.mjs` 与 `native_entry_host_check.mjs`（装了 DSH）以及 `plugin_entry_check.mjs`（没装也能跑），
+绿了再改上界。
 
 **机器可读的证据侧**在 `package.json` 的 `dsh.compatibility`：`verified[]` 里的每个版本都指向一个
 **真实存在的校验脚本**（`evidence`），`assumed[]` 写明未逐一实测的范围与原因。它与 `engines.dsh` 分工不同、
@@ -508,7 +511,7 @@ npm run diagnose -- --human         # 人读版
 
 | DSH | 技能注册接口 | 本插件怎么走 |
 |---|---|---|
-| 0.2.x / 0.3.x | `ctx.skills.registerProvider(create)` | **主路径**：插件自带 provider（只读 SKILL.md 的 frontmatter，`rank=600`，`resourceBase`=技能目录），**不 import 任何 `@deepseek-ai/*` 包**，所以装到哪种 DSH 里都能自己跑起来 |
+| 0.2.x / 0.3.x / 0.4.x | `ctx.skills.registerProvider(create)` | **主路径**：插件自带 provider（只读 SKILL.md 的 frontmatter，`rank=600`，`resourceBase`=技能目录），**不 import 任何 `@deepseek-ai/*` 包**，所以装到哪种 DSH 里都能自己跑起来 |
 | 0.1.x | `@deepseek-ai/dsh-skill-filesystem` 的 `apply(ctx, config)` | 回退路径：仅当 `ctx.skills.registerProvider` 不存在时才用；此时那个包仍是可选 peer（`optional`），缺了只打日志降级 |
 
 > 为什么不再只用 peer：v2.1.1 及更早只走 0.1.x 那条路，在 DSH **0.2.2-rc.5** 上实测——插件目录解析不到
