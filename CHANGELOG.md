@@ -29,6 +29,12 @@
 - 新增/扩展自测：`tools/qa_gates_selftest.py`（5）、`footage_roughcut_selftest.py`（15）、`footageqa_invariants_selftest.py`（7）、`callledger_selftest.py`（8）、`tts_local_selftest.py`（6）、`refbreak_selftest.py`（9）、`sourcelint_selftest.py`（7）、`wg_review_selftest.py`（19 tests）、`script_judge_selftest.py`（5 tests）、`publish_matrix_selftest.py`（10 tests）、`series_footage_selftest.py`（39）、`series_selftest.py`（53，既有保持）、`fault_inject.py --run`（26 注入 / 0 存活）均已进主套件或 `.github/workflows/ci.yml`（repo 离线 job 7 个新 selftest + skill job 5 个含 ffmpeg 的整链自测/故障注入）。
 - 既有回归保持：`reviewloop_selftest` 37、`review_integration_selftest` 15、`changekit_selftest` 6、`platform_delivery_selftest` 27、`platform_gate_selftest` 24 断言、`design_contract_selftest` 18 变异、`render_core_selftest`、`filmkit --selftest` 24、`qa_frames --selftest` 28、`qavmaf --selftest` 14、`qaasr --selftest` 21、`sublint --selftest` 18、`issueledger --selftest` 17、`reviewscore --selftest` 20、`voicekit --selftest` 6、`llmroute --selftest`、`refscan --selftest` 4、`footage_selftest` 25 全部通过；细节见下方「验证结果」。
 
+### 验证结果（2026-12-28 本机终态实测）
+
+- `python tools/ci_check.py -v`：**PASS 18 / FAIL 0 / SKIP 0**；`python -m ruff check .`：**All checks passed!**
+- `python skills/video-studio/scripts/selfcheck.py`：**PASS 148 / FAIL 0 / SKIP 2**（SKIP 为 #51/#76 金帧基线环境性跳过；新增 #145–#150 全 PASS）。
+- 定向回归（全部退出码 0）：reviewloop_selftest（37）、review_integration_selftest（15）、changekit_selftest（6）、platform_delivery_selftest（27）、platform_gate_selftest（24 断言）、design_contract_selftest（18 变异一致）、render_core_selftest、wg_review_selftest（19 tests）、script_judge_selftest（5 tests）、publish_matrix_selftest（10 tests）、footage_roughcut_selftest（15）、footageqa_invariants_selftest（7）、qa_gates_selftest（5）、callledger_selftest（8）、tts_local_selftest（6）、refbreak_selftest（9）、sourcelint_selftest（7）、footage_selftest（25）、series_selftest（53）、series_footage_selftest（39）、fault_inject.py --run（26 条注入 / 0 存活）。
+- 合并过程中修复的真实缺陷：qaasr 两套切缝丢词实现同名冲突（wg-footage 的词级 `cut_word_loss` 与 wg-gates 的切缝函数重名，后者统一改名 `cut_word_loss_at_seams` 并更新 report/自测调用）；证据包/系列脚本在 ruff 清理中误伤的逻辑已恢复并复测通过。
 ### 未验证 / 已知边界
 
 - 所有新 advisory 判据（G18–G22/F11）阈值来自外部项目与合成夹具，**未在真实中文片单上系统标定**；默认只告警不阻断，`--strict-gates` 也不升级（ADVISORY_GATES）；标定后再决定是否升级。
