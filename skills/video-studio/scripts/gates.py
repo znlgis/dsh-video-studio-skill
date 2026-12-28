@@ -848,6 +848,32 @@ def render_report(work, out=None):
             L.append("| 平台结论 | **%s** |" % _plat.get("status", "?"))
             L.append("| 平台说明 | %s |" % str(_plat.get("detail") or "-").replace("|", "\\|"))
             L.append("")
+    # ---- 其他 advisory 门禁（G18–G22）：与 G16 同一语义——fail 只告警、不阻断交付，
+    # 但必须在交付报告里给出实测值、修复建议与规则版本；skipped 明写“未执行”。
+    other_adv = [x for x in items if isinstance(x, dict)
+                 and x.get("id") in ADVISORY_GATES and x.get("id") != "G16"]
+    if other_adv:
+        L.append("## 三·七、其他 advisory 门禁（G18–G22：新判据先告警、不阻断成片）")
+        L.append("")
+        L.append("| 门禁 | 状态 | 判据 | 实测 / 说明 | 修复建议 / 元数据 |")
+        L.append("|---|---|---|---|---|")
+        for x in other_adv:
+            meta = []
+            for _k in ("measured", "synthetic", "ruleVersion"):
+                if x.get(_k) is not None:
+                    meta.append("%s=%s" % (_k, x.get(_k)))
+            if x.get("notes"):
+                meta.append("notes=%s" % str(x.get("notes"))[:160])
+            if x.get("remedy"):
+                meta.insert(0, "remedy: %s" % str(x.get("remedy"))[:160])
+            L.append("| `%s` | **%s** | %s | %s | %s |"
+                     % (x.get("id", "?"), x.get("status", "?"), x.get("title", ""),
+                        (x.get("detail") or "-").replace("|", "\\|"),
+                        ("；".join(meta) or "-").replace("|", "\\|")))
+        L.append("")
+        L.append("> 这几项是 2026-12 新增的 advisory 判据：先记录实测值与建议，默认不改变退出码；"
+                 "标定后再决定是否升为阻断。未执行的条目仍记 skipped（≠ 通过）。")
+        L.append("")
     if g.get("bypassed"):
         L.append("## 四、本次绕过的门禁（留痕，不是通过）")
         L.append("")
@@ -884,9 +910,13 @@ def render_report(work, out=None):
                  % (bad_entries + bad_status, bad_entries, bad_status))
     elif adv_fail:
         # advisory fail 不阻断交付，但绝不能写成"全部通过"：它是"片能交，账要修"。
-        L.append("- **有条件通过**：advisory 门禁 fail %d 项（不阻断成片，但必须按"
-                 "「G16 成本修复建议」逐条修或显式接受）。skip %d 项。"
-                 % (adv_fail, counts.get(SKIP)))
+        _adv_ids = [x.get("id") for x in items
+                    if isinstance(x, dict) and x.get("status") == FAIL
+                    and x.get("id") in ADVISORY_GATES]
+        L.append("- **有条件通过**：advisory 门禁 fail %d 项（%s；不阻断成片，但必须按"
+                 "对应修复建议逐条修或显式接受）。skip %d 项。"
+                 % (adv_fail, "、".join(str(i) for i in _adv_ids) or "advisory",
+                    counts.get(SKIP)))
     elif counts.get(SKIP):
         L.append("- **有条件通过**：skipped %d 项（明确没执行），交付时必须逐项说明原因。"
                  % counts.get(SKIP))
