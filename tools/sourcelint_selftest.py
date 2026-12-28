@@ -324,7 +324,20 @@ def t_preflight_fonts():
                             "--script", fp, "--work", os.path.join(d, "work"), "--json"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=120)
-        assert p.returncode == 0, "preflight CLI 失败：%s" % (p.stdout + p.stderr)[-300:]
+        if p.returncode != 0:
+            # 失败时把关键诊断（errors + cjk 字重）带出来：CI 上只看到末尾 300 字符的 JSON 尾部时，
+            # 根本看不出是哪条错误/哪个字重没就绪，排查要反复推 CI。
+            _why = (p.stderr or "")[-400:]
+            try:
+                _j = json.loads(p.stdout)
+                _why += " | errors=%r" % (_j.get("errors") or [])
+                _cjk = ((_j.get("fonts") or {}).get("cjk") or {})
+                _why += " | cjk=%r" % {k: (v.get("ok"), v.get("missing"), v.get("font"), v.get("error"))
+                                            for k, v in (_cjk.get("weights") or {}).items()}
+                _why += " | resolved=%r" % list(((_j.get("fonts") or {}).get("resolved") or {}).keys())
+            except Exception:                           # noqa: BLE001
+                _why += " | stdout=%r" % (p.stdout or "")[-600:]
+            raise AssertionError("preflight CLI 失败（rc=%s）：%s" % (p.returncode, _why))
         out = json.loads(p.stdout)
         assert "fonts" in out and out["fonts"].get("cjk", {}).get("ok") is True, "CLI JSON 缺 fonts 报告"
         # web 模式：@font-face 字体存在 -> 无 web_font_missing；缺失 -> warning 且不阻断
