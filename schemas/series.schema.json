@@ -334,9 +334,17 @@
      "type": "string",
      "default": "",
      "description": "系列简介；非空时覆盖自动生成的简介。"
+    },
+    "platforms": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "description": "可选：系列发布时额外生成多平台文案矩阵（publishkit 矩阵键：douyin/xiaohongshu/shipinhao/kuaishou/bilibili，也接受 platforms.py 别名）。缺省只按 format.platform 生成系列默认物料；显式给出时每个平台写 out/publish/series-platforms/<key>-series-publish.json/.md，并写 publish-spec.md 与 publish-manifest.json。"
     }
    },
-   "description": "发布物料开关（可选；缺省 cover=true、index=true、description=\"\"）。"
+   "description": "发布物料开关（可选；缺省 cover=true、index=true、description=\"\"、platforms=[]）。"
   },
   "episodes": {
    "type": "array",
@@ -368,6 +376,16 @@
       "minLength": 1,
       "pattern": "\\S",
       "description": "本集标题（非空，不可跨集重复——S5 校验）；写进模板 {episode_title}/{next_title}。"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "draw",
+       "footage",
+       "hybrid"
+      ],
+      "default": "draw",
+      "description": "单集产线模式（可选，缺省 draw）。draw=零素材自绘线（design+scenes.py+film.json，从锚点派生设计）；footage=素材剪辑线（episodes/<id>/footage.json 或 work/footage.json；锚点只锁声线/配乐参数/节奏/字幕参数，不派生视觉 design，F1–F9 门禁复用）；hybrid=素材打底+overlay.json 小面积叠加（compose.py 形态 3）。未声明 mode 的集出现 footage.json/overlay.json 仍按旧规则被 S1 拒绝。"
      },
      "script": {
       "type": "string",
@@ -401,7 +419,7 @@
      }
     }
    },
-   "description": "分集列表（非空至少 1 集）。集顺序以 order 为准；id 必须唯一（跨字段，由 validate_series 执行）。"
+   "description": "分集列表（非空至少 1 集）。集顺序以 order 为准；id 必须唯一（跨字段，由 validate_series 执行）；mode 缺省 draw，可选 footage/hybrid。"
   }
  },
  "definitions": {

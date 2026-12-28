@@ -10,9 +10,16 @@
 
 命令：new / add / remove / reorder / propose / confirm / plan / render / verify / next / status / report / publish
 
-边界（P0–P3 推荐方案）：只支持零素材自绘线（design + scenes.py + film.json），
-素材线与 hybrid 集留给后续扩展；任何单集与锚点的偏离都必须写入
-episodes/<id>/series-overrides.json（按档位白名单校验），不允许手改 design.json。
+边界与 P1-9 扩展（2026-12）：
+  * draw（默认）：零素材自绘线（design + scenes.py + film.json），每集从锚点派生 design；
+    任何单集与锚点的偏离都必须写入 episodes/<id>/series-overrides.json（按档位白名单校验），不允许手改 design.json。
+  * footage（episodes[].mode="footage"）：画面来自 footage.json 登记的素材 + EDL；系列锚点**不派生视觉 design**，
+    只锁声音/节奏/字幕/叠加风格参数（见 _footage_anchor_issues）：footage.json 的 audio.voice、audio.music 参数、
+    voice_duck_db、pacing.lead/tail、subtitle.size/family 必须与锚点一致；单集出片复用 footage.py 全链与 F1–F9 门禁。
+  * hybrid（episodes[].mode="hybrid"）：素材打底 + overlay.json 小面积叠加（compose.py 形态 3）；
+    锚点锁同一套声音/节奏/字幕/叠加参数；S1 校验 footage.json/overlay.json 均合法且 F-gates 存在。
+  * 未知 mode 或未声明 mode 的集出现 footage.json/overlay.json 仍按旧规则拒绝（不静默绕过锚点）。
+  * --from-episode <id>：只读反提——从一集已验收成片（design.json + film.json）生成系列锚点候选提案，需人工 confirm，绝不自动覆盖 style.json。
 """
 from __future__ import annotations
 
@@ -53,12 +60,14 @@ TOP_KEYS = ("schema", "id", "title", "brief", "level", "format", "templates",
             "qa", "publish", "episodes", "_comment")
 FORMAT_KEYS = ("layout", "video", "platform", "episode_seconds", "_comment")
 VIDEO_KEYS = ("width", "height", "fps")
-EP_KEYS = ("id", "order", "title", "script", "work", "out", "dir", "overrides", "_comment")
+EP_KEYS = ("id", "order", "title", "mode", "script", "work", "out", "dir", "overrides", "_comment")
+# 单集产线模式：draw=零素材自绘（默认）；footage=素材剪辑；hybrid=素材打底+overlay 叠加（compose 形态 3）。
+EP_MODES = ("draw", "footage", "hybrid")
 TEMPLATE_INTRO_KEYS = ("enabled", "text", "sub", "big", "kicker", "chapter", "type", "kind", "_comment")
 TEMPLATE_OUTRO_KEYS = ("enabled", "next_preview", "next_text", "next_sub", "next_big", "next_kicker",
                        "next_chapter", "next_type", "next_kind", "end_text", "end_sub", "end_big",
                        "end_kicker", "end_chapter", "end_type", "end_kind", "_comment")
-PUBLISH_KEYS = ("cover", "index", "description", "_comment")
+PUBLISH_KEYS = ("cover", "index", "description", "platforms", "_comment")
 
 # 与 layoutkit / filmkit 的允许画幅同源（横屏只许 16:9 下采样、竖屏只许 9:16 下采样）。
 # series_selftest 会与 designkit.SIZES / FPSES 对照，漂移当场红。
@@ -319,7 +328,7 @@ def _templates(series):
 
 
 def _publish_cfg(series):
-    base = {"cover": True, "index": True, "description": ""}
+    base = {"cover": True, "index": True, "description": "", "platforms": []}
     if isinstance(series.get("publish"), dict):
         base.update(copy.deepcopy(series["publish"]))
     return base
@@ -362,6 +371,23 @@ def _episode_paths(root, ep):
 def _sorted_episodes(series):
     eps = series.get("episodes") if isinstance(series.get("episodes"), list) else []
     return sorted(eps, key=lambda e: (int(e.get("order") or 0), str(e.get("id") or "")))
+
+
+def _episode_mode(ep):
+    """单集产线模式：缺省 draw（旧 series.json 完全兼容）；未知值按 draw 处理（validate_series 已拦）。"""
+    m = str((ep or {}).get("mode") or "draw").strip().lower()
+    return m if m in EP_MODES else "draw"
+
+
+def _episode_asset(root, ep, name):
+    """定位单集素材线产物（footage.json / overlay.json）：episodes/<id>/<name> 优先，其次 work/<name>。
+    两处都有时以集目录为准（S1 只认这一份，避免两处不一致时按旧副本出片）。"""
+    pp = _episode_paths(root, ep)
+    for base in (pp["dir"], pp["work"]):
+        p = os.path.join(base, name)
+        if os.path.isfile(p):
+            return p
+    return os.path.join(pp["dir"], name)
 
 
 def validate_series(doc):
@@ -486,6 +512,18 @@ def validate_series(doc):
                     bad.append("publish.%s 必须是布尔值" % k)
             if "description" in pub and not isinstance(pub["description"], str):
                 bad.append("publish.description 必须是字符串")
+            if "platforms" in pub:
+                pls = pub.get("platforms")
+                if not isinstance(pls, list) or any(not isinstance(x, str) or not x.strip() for x in pls):
+                    bad.append("publish.platforms 必须是非空字符串数组")
+                else:
+                    try:
+                        import platforms as PLT
+                        for x in pls:
+                            if PLT.canonical_id(x) is None:
+                                bad.append("publish.platforms 里的 %r 不是已知平台 id（platforms.py）" % (x,))
+                    except Exception:
+                        pass
     # episodes
     eps = doc.get("episodes")
     if not isinstance(eps, list) or not eps:
@@ -514,6 +552,8 @@ def validate_series(doc):
                 orders.append(od)
             if not isinstance(ep.get("title"), str) or not ep.get("title", "").strip():
                 bad.append("%s.title 必须是非空字符串" % where)
+            if "mode" in ep and ep.get("mode") not in EP_MODES:
+                bad.append("%s.mode=%r 必须是 %s" % (where, ep.get("mode"), " / ".join(EP_MODES)))
             for k in ("script", "work", "out", "dir", "overrides"):
                 if k in ep:
                     msg = _safe_rel(ep[k], "%s.%s" % (where, k))
@@ -1073,7 +1113,18 @@ def _scenes_path(root, ep):
 
 
 def _episode_todo(root, ep):
-    """剧本是否还是骨架占位（TODO 文案）。只读。"""
+    """剧本是否还是骨架占位（TODO 文案）。只读。素材线 / hybrid 读 footage.json（及可能存在的 film.json）。"""
+    if _episode_mode(ep) in ("footage", "hybrid"):
+        foot_p = _episode_asset(root, ep, "footage.json")
+        foot = _load_json_tolerant(foot_p) if os.path.isfile(foot_p) else None
+        if not isinstance(foot, dict):
+            return False
+        for ln in foot.get("lines") or []:
+            if isinstance(ln, dict):
+                for k in ("text", "sub"):
+                    if "TODO" in str(ln.get(k) or ""):
+                        return True
+        return False
     try:
         raw = _read_film(root, ep)
     except NeedUser:
@@ -1412,6 +1463,11 @@ def _candidate_preview(series, root, anchor, ep_ids, outdir, frames):
     secs = 0.0
     for eid in ep_ids:
         ep = next(e for e in eps if e["id"] == eid)
+        if _episode_mode(ep) in ("footage", "hybrid"):
+            # 素材线 / hybrid 集画面来自素材，锚点候选不派生视觉 design：预览跳过（不伪造自绘预览帧）
+            ep_rows.append({"id": eid, "sheet": "", "frames": [], "downgrades": [],
+                            "skipped": "%s 集（素材线 / hybrid）不参与自绘锚点预览" % _episode_mode(ep)})
+            continue
         raw = _read_film(root, ep)
         eff = _effective_script(series, ep, eps, raw)
         d, _paths = derive_episode_design(series, anchor, ep)
@@ -1444,7 +1500,9 @@ def cmd_propose(a):
     if frames < 1 or frames > 4:
         raise NeedUser("--frames 必须在 1~4 之间")
     max_prev = int(getattr(a, "preview_episodes", 0) or 0) or min(3, len(eps))
-    prev_eps = [e["id"] for e in eps[:max(1, min(max_prev, len(eps)))]]
+    # 预览只取 draw 集（素材线 / hybrid 集画面来自素材，不参与自绘锚点预览）
+    draw_eps = [e for e in eps if _episode_mode(e) == "draw"]
+    prev_eps = [e["id"] for e in draw_eps[:max(1, min(max_prev, len(draw_eps)))]]
     for eid in prev_eps:
         ep = next(e for e in eps if e["id"] == eid)
         if not os.path.isfile(_episode_paths(root, ep)["script"]):
@@ -1483,6 +1541,10 @@ def cmd_propose(a):
             preview = _candidate_preview(series, root, anchor, prev_eps, cdir, frames)
         derived = []
         for ep in eps:
+            if _episode_mode(ep) in ("footage", "hybrid"):
+                derived.append({"id": ep["id"], "mode": _episode_mode(ep), "designHash": "",
+                                "note": "素材线 / hybrid：锚点只锁声音/节奏/字幕参数，不派生视觉 design"})
+                continue
             ed, _ov = derive_episode_design(series, anchor, ep)
             derived.append({"id": ep["id"], "designHash": DK.design_fingerprint(ed)})
         rows.append({"id": cid, "label": anchor.get("label") or "", "pitch": anchor.get("pitch") or "",
@@ -1671,21 +1733,39 @@ def _plan_all(series, root, anchor_state):
     rows, errors = [], []
     for ep in eps:
         pp = _episode_paths(root, ep)
+        mode = _episode_mode(ep)
+        if mode in ("footage", "hybrid"):
+            # 素材线 / hybrid：不派生 design/有效剧本；校验素材产物 + 锚点锁定，算素材输入指纹供状态复用
+            issues = _episode_asset_issues(series, root, anchor_state, ep)
+            if issues:
+                errors.append("单集 %s：%s" % (ep["id"], "；".join(issues[:4])))
+                continue
+            ft_p = _episode_asset(root, ep, "footage.json")
+            ov_p = _episode_asset(root, ep, "overlay.json")
+            asset_hash = _sha({"mode": mode, "footage": _sha256_file(ft_p),
+                               "overlay": _sha256_file(ov_p) if os.path.isfile(ov_p) else "",
+                               "anchor": anchor_state["anchorHash"]}, 16)
+            rows.append({"ep": ep, "paths": pp, "mode": mode, "design": None, "override": None,
+                         "overridePaths": [], "eff": None, "designHash": "", "effectiveHash": "",
+                         "effectiveText": "", "assetHash": asset_hash})
+            continue
         try:
             raw = _read_film(root, ep)
             ov = _load_overrides(root, ep)
             design, paths = derive_episode_design(series, anchor, ep, ov)
             eff = _effective_script(series, ep, eps, raw)
-            rows.append({"ep": ep, "paths": pp, "design": design, "override": ov,
+            rows.append({"ep": ep, "paths": pp, "mode": mode, "design": design, "override": ov,
                          "overridePaths": paths, "eff": eff,
                          "designHash": DK.design_fingerprint(design),
                          "effectiveHash": _effective_hash(eff),
-                         "effectiveText": _effective_text(eff)})
+                         "effectiveText": _effective_text(eff), "assetHash": ""})
         except (NeedUser, Failure) as e:
             errors.append("单集 %s：%s" % (ep["id"], e))
     if not errors and series["level"] != "strict":
         seen = {}
         for r in rows:
+            if r.get("mode") in ("footage", "hybrid"):
+                continue
             seed = ((r["design"].get("audio") or {}).get("music") or {}).get("seed")
             seen.setdefault(seed, []).append(r["ep"]["id"])
         dup = {k: v for k, v in seen.items() if len(v) > 1}
@@ -1723,6 +1803,16 @@ def cmd_plan(a):
         eid = ep["id"]
         os.makedirs(pp["work"], exist_ok=True)
         os.makedirs(os.path.dirname(pp["out"]), exist_ok=True)
+        if r.get("mode") in ("footage", "hybrid"):
+            # 素材线 / hybrid：不写 design.json / series-film.json / proposal.json（视觉与台词都在 footage.json / overlay.json）
+            plan_eps[eid] = {"mode": r["mode"], "assetHash": r["assetHash"], "plannedAt": _now()}
+            old_span = state["episodes"].get(eid) if isinstance(state["episodes"].get(eid), dict) else {}
+            old_render = old_span.get("render") if isinstance(old_span.get("render"), dict) else None
+            keep_render = old_render if old_render and old_span.get("assetHash") == r["assetHash"] else None
+            state["episodes"][eid] = {"plan": plan_eps[eid]}
+            if keep_render:
+                state["episodes"][eid]["render"] = keep_render
+            continue
         old_design = _load_json_tolerant(pp["design"])
         old_hash = ""
         if isinstance(old_design, dict):
@@ -1765,14 +1855,20 @@ def cmd_plan(a):
     _write_json(state_p, state)
     if getattr(a, "json", False):
         print(json.dumps({"ok": True, "anchorHash": anchor_state["anchorHash"],
-                          "episodes": [{"id": r["ep"]["id"], "designHash": r["designHash"],
+                          "episodes": [{"id": r["ep"]["id"], "mode": r.get("mode") or "draw",
+                                       "designHash": r["designHash"],
+                                       "assetHash": r.get("assetHash") or "",
                                        "overrides": r["overridePaths"],
                                        "changed": r["ep"]["id"] in changed} for r in rows]},
                          ensure_ascii=False))
         return 0
-    print("== 已按系列锚点 %s 派生 %d 集设计" % (anchor_state["anchorHash"], len(rows)))
+    print("== 已按系列锚点 %s 同步 %d 集" % (anchor_state["anchorHash"], len(rows)))
     for r in rows:
         ep = r["ep"]
+        if r.get("mode") in ("footage", "hybrid"):
+            print("   %s  第%d集  %-20s  %s" % (ep["id"], ep["order"], _clip(ep["title"], 20),
+                                             "素材线（%s）asset=%s · 锚点参数已核对" % (r["mode"], r["assetHash"])))
+            continue
         bits = ["design=%s" % r["designHash"]]
         if r["overridePaths"]:
             bits.append("override=%s" % ",".join(r["overridePaths"]))
@@ -1857,11 +1953,349 @@ def _gates_counts(items):
     return c
 
 
+def _footage_gates_of(root, ep):
+    """读素材线 work/footage-gates.json -> (data, why)。缺/坏/0 条门禁返回原因。"""
+    pp = _episode_paths(root, ep)
+    p = os.path.join(pp["work"], "footage-gates.json")
+    if not os.path.isfile(p):
+        return None, "缺 work/footage-gates.json（素材线 qa 还没跑）"
+    data = _load_json_tolerant(p)
+    if not isinstance(data, dict):
+        return None, "work/footage-gates.json 不可读或不是 JSON 对象"
+    gates = data.get("gates")
+    if not isinstance(gates, list) or not gates:
+        return None, "work/footage-gates.json 里 0 条门禁（F 门禁未执行）"
+    return data, ""
+
+
+def _voice_key(design):
+    """声线比较口径：anchor 的 voice 可能是裸 id 字符串或 {mode,id,...} 对象，统一取 id 字符串。"""
+    v = (design.get("audio") or {}).get("voice") if isinstance(design, dict) else None
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        return str(v.get("id") or "")
+    return ""
+
+
+# ---------------------------------------------------------------- 素材线 / hybrid 单集校验（P1-9）
+# 锚点对素材线集锁定哪些字段、不锁哪些字段（写进 references/series.md，避免「以为锁了其实没生效」）：
+#   * 锁：voice id、music.mode（params/file/off）、music 参数 bpm/key/scale/mood、music.duck_db→voice_duck_db、
+#         music.seed（strict 相等 / 非 strict 每集互异）、pacing.lead/tail、subtitle.size/family；
+#   * 不锁：music.gain_db（footage 的 music_gain 是线性增益且受 F6「旁白/间隙 ≥12dB」约束，量纲不同不硬映射）、
+#         sfx（素材线没有音效总线，写进锚点也不会进素材线成片）、visual 的构图/版式/字体（画面来自素材本身）；
+#         hybrid 的叠层外观由 overlay.json 的 png 决定、字幕由 overlay.subtitle 决定，锚点 palette 只在绘制叠层图时参考。
+FOOTAGE_DEFAULT_LEAD = 0.35
+FOOTAGE_DEFAULT_TAIL = 0.55
+FOOTAGE_DEFAULT_SUB_SIZE = 46
+
+
+def _diag_json(path, what):
+    """读素材线 JSON：返回 (doc, err)。缺文件/坏 JSON/非对象都给出人话原因，不抛异常。"""
+    if not os.path.isfile(path):
+        return None, "缺 %s：%s" % (what, path)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        return None, "%s 读不出来（坏 JSON？）：%s" % (what, e)
+    if not isinstance(data, dict):
+        return None, "%s 顶层必须是对象" % what
+    return data, ""
+
+
+def _validate_footage_doc(root, ep, doc, path):
+    """轻量校验 footage.json 核心契约（与 footagekit.load_footage 同口径，纯标准库、不 import 重模块）。"""
+    issues = []
+    rel = _rel(root, path)
+    if not str(doc.get("title") or "").strip():
+        issues.append("%s 缺 title" % rel)
+    lines = doc.get("lines")
+    if not isinstance(lines, list) or not lines:
+        issues.append("%s 的 lines 必须是非空数组" % rel)
+        lines = []
+    seen_ids = set()
+    for i, ln in enumerate(lines):
+        if not isinstance(ln, dict):
+            issues.append("%s lines[%d] 不是对象" % (rel, i)); continue
+        lid = str(ln.get("id") or "")
+        if not re.match(r"^[A-Za-z0-9_.-]+$", lid):
+            issues.append("%s lines[%d].id=%r 非法（只允许字母/数字/下划线/点/连字符）" % (rel, i, ln.get("id")))
+        elif lid in seen_ids:
+            issues.append("%s lines[] 的 id 重复：%s" % (rel, lid))
+        seen_ids.add(lid)
+        if not str(ln.get("text") or "").strip():
+            issues.append("%s lines[%s] 缺 text（朗读文本）" % (rel, lid or i))
+        shot = ln.get("shot")
+        if not isinstance(shot, dict):
+            issues.append("%s lines[%s].shot 必须是对象（source + at）" % (rel, lid or i))
+        else:
+            if not str(shot.get("source") or "").strip():
+                issues.append("%s lines[%s].shot.source 不能为空" % (rel, lid or i))
+            at = shot.get("at")
+            if isinstance(at, bool) or not isinstance(at, (int, float)) or float(at) < 0:
+                issues.append("%s lines[%s].shot.at 必须是非负数字" % (rel, lid or i))
+    srcs = doc.get("sources")
+    if not isinstance(srcs, list) or not srcs:
+        issues.append("%s 的 sources 必须是非空数组（至少一个素材源）" % rel)
+        srcs = []
+    src_ids = set()
+    for i, s in enumerate(srcs):
+        if not isinstance(s, dict):
+            issues.append("%s sources[%d] 不是对象" % (rel, i)); continue
+        sid = str(s.get("id") or "")
+        if not re.match(r"^[A-Za-z0-9_.-]+$", sid):
+            issues.append("%s sources[%d].id=%r 非法" % (rel, i, s.get("id")))
+        elif sid in src_ids:
+            issues.append("%s sources[] 的 id 重复：%s" % (rel, sid))
+        src_ids.add(sid)
+        if not str(s.get("path") or "").strip() and not str(s.get("url") or "").strip():
+            issues.append("%s sources[%s] 必须给 path（本地文件）或 url（远程）" % (rel, sid or i))
+        kind = s.get("kind")
+        if kind not in (None, "video", "audio", "image"):
+            issues.append("%s sources[%s].kind=%r 非法（video/audio/image）" % (rel, sid or i, kind))
+    for ln in lines:
+        if isinstance(ln, dict) and isinstance(ln.get("shot"), dict):
+            sid = str(ln["shot"].get("source") or "")
+            if sid and src_ids and sid not in src_ids:
+                issues.append("%s lines[%s].shot.source=%r 不在 sources 里" % (rel, ln.get("id"), sid))
+    return issues
+
+
+def _anchor_voice_id(anchor):
+    v = ((anchor.get("audio") or {}).get("voice")) if isinstance(anchor, dict) else None
+    if isinstance(v, str):
+        return v, ""
+    if isinstance(v, dict):
+        if str(v.get("mode") or "edge_id") == "wav":
+            return "", "锚点声线是 wav 模式（单条现成录音），素材线旁白只支持单一 edge voice id，无法映射"
+        return str(v.get("id") or ""), ""
+    return "", "锚点缺 audio.voice"
+
+
+def _footage_anchor_issues(series, anchor, foot):
+    """素材线 / hybrid 单集的锚点锁定校验：锚点对声音/节奏/字幕参数的约束是否被 footage.json 遵守。
+    返回问题列表（空=一致）。设计取舍见本节开头注释与 references/series.md。"""
+    issues = []
+    level = series["level"]
+    a_audio = anchor.get("audio") if isinstance(anchor.get("audio"), dict) else {}
+    f_audio = foot.get("audio") if isinstance(foot.get("audio"), dict) else {}
+    # 1) 声线
+    want_voice, v_err = _anchor_voice_id(anchor)
+    if v_err:
+        issues.append(v_err)
+    else:
+        got_voice = str(f_audio.get("voice") or "").strip()
+        if not got_voice:
+            issues.append("footage.json 缺 audio.voice：素材线声线由系列锚点锁定为 %s，必须显式写" % want_voice)
+        elif got_voice != want_voice:
+            issues.append("声线与锚点不一致：footage.audio.voice=%r，锚点=%r" % (got_voice, want_voice))
+    # 2) 配乐模式与参数
+    a_music = a_audio.get("music") if isinstance(a_audio.get("music"), dict) else {}
+    f_music = f_audio.get("music") if isinstance(f_audio.get("music"), dict) else None
+    a_mode = str(a_music.get("mode") or "params")
+    if a_mode == "off":
+        try:
+            mg = float(f_audio.get("music_gain", 0.05))
+        except (TypeError, ValueError):
+            mg = 0.05
+        if mg != 0.0:
+            issues.append("锚点配乐为 off，但 footage.audio.music_gain=%r（应为 0 且不写 music_file）" % f_audio.get("music_gain"))
+        if str(f_audio.get("music_file") or "").strip():
+            issues.append("锚点配乐为 off，但 footage.audio.music_file 非空")
+    elif a_mode == "file":
+        want_file = os.path.basename(str(a_music.get("file") or ""))
+        got_file = os.path.basename(str(f_audio.get("music_file") or ""))
+        if not got_file:
+            issues.append("锚点配乐为 file（%r），footage.audio.music_file 必须显式指向同源配乐" % (a_music.get("file"),))
+        elif want_file and got_file != want_file:
+            issues.append("配乐文件与锚点不一致：footage.audio.music_file=%r，锚点=%r" % (f_audio.get("music_file"), a_music.get("file")))
+    else:
+        if not isinstance(f_music, dict) or not f_music:
+            issues.append("锚点配乐为 params，但 footage.audio.music 缺参数块（至少写 bpm/key/scale/mood）")
+        else:
+            locked = ["bpm", "key", "scale", "mood"] if level != "loose" else ["key", "scale"]
+            for k in locked:
+                if k not in a_music or a_music.get(k) is None:
+                    continue
+                got = f_music.get(k)
+                if k == "bpm":
+                    try:
+                        same = got is not None and abs(float(got) - float(a_music[k])) < 1e-9
+                    except (TypeError, ValueError):
+                        same = False
+                else:
+                    same = got is not None and str(got) == str(a_music[k])
+                if not same:
+                    issues.append("锁定配乐参数 %s 与锚点不一致：footage.audio.music.%s=%r，锚点=%r"
+                                  % (k, k, got, a_music[k]))
+            if level == "loose":
+                if str(f_music.get("mood") or "") != str(a_music.get("mood") or ""):
+                    issues.append("loose 档也不允许改配乐 mood：footage=%r，锚点=%r" % (f_music.get("mood"), a_music.get("mood")))
+            # seed 必须存在且为整数：strict 相等由 _footage_design_view + S2 再核，非 strict 每集互异由 S2 核
+            if not _is_int(f_music.get("seed")):
+                issues.append("footage.audio.music.seed 必须是整数（系列按集派生配乐 seed）")
+    # 3) 旁白侧链深度（锚点 music.duck_db 的量纲 = dB，对应 footage.audio.voice_duck_db，缺省 6.0）
+    if a_music.get("duck_db") is not None:
+        try:
+            want_duck = float(a_music["duck_db"])
+        except (TypeError, ValueError):
+            want_duck = None
+        if want_duck is not None:
+            got_duck = f_audio.get("voice_duck_db", 6.0)
+            try:
+                got_duck_f = float(got_duck)
+            except (TypeError, ValueError):
+                got_duck_f = None
+            if got_duck_f is None or abs(got_duck_f - want_duck) > 1e-6:
+                issues.append("旁白侧链与锚点不一致：footage.audio.voice_duck_db=%r，锚点 audio.music.duck_db=%r（缺省 6.0）"
+                              % (got_duck, a_music["duck_db"]))
+    # 4) 节奏 lead / tail（footage 缺省 0.35 / 0.55）
+    a_pace = anchor.get("pacing") if isinstance(anchor.get("pacing"), dict) else {}
+    f_pace = foot.get("pacing") if isinstance(foot.get("pacing"), dict) else {}
+    for key, dflt in (("lead", FOOTAGE_DEFAULT_LEAD), ("tail", FOOTAGE_DEFAULT_TAIL)):
+        want = a_pace.get(key, dflt)
+        got = f_pace.get(key, dflt)
+        try:
+            same = abs(float(want) - float(got)) < 1e-6
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            issues.append("节奏 pacing.%s 与锚点不一致：footage.pacing.%s=%r，锚点=%r" % (key, key, got, want))
+    # 5) 字幕样式（大小/字族；颜色等视觉项不要求素材线可表达）
+    a_sub = (anchor.get("visual") or {}).get("subtitle") if isinstance((anchor.get("visual") or {}).get("subtitle"), dict) else {}
+    f_sub = foot.get("subtitle") if isinstance(foot.get("subtitle"), dict) else {}
+    want_size = a_sub.get("size", FOOTAGE_DEFAULT_SUB_SIZE)
+    got_size = f_sub.get("size", FOOTAGE_DEFAULT_SUB_SIZE)
+    try:
+        size_same = int(want_size) == int(got_size)
+    except (TypeError, ValueError):
+        size_same = False
+    if not size_same:
+        issues.append("字幕字号与锚点不一致：footage.subtitle.size=%r，锚点 visual.subtitle.size=%r" % (got_size, want_size))
+    want_fam = a_sub.get("family")
+    got_fam = f_sub.get("family")
+    if want_fam:
+        if str(got_fam or "") != str(want_fam):
+            issues.append("字幕字族与锚点不一致：footage.subtitle.family=%r，锚点=%r（必须显式对齐）" % (got_fam, want_fam))
+    elif got_fam not in (None, "", "sans"):
+        issues.append("锚点未指定字幕字族（默认 sans），但 footage.subtitle.family=%r 偏离了锚点" % (got_fam,))
+    return issues
+
+
+def _footage_design_view(series, anchor, ep, foot):
+    """把 footage.json 的声音/节奏参数投影成 design 形状，供 S2（声音一致）与 S1（设计指纹可见）复用。
+    这不是「派生 design」：不写 design.json，只把锚点锁定的字段映射到同一比较口径。"""
+    a = anchor.get("audio") if isinstance(anchor.get("audio"), dict) else {}
+    a_music = a.get("music") if isinstance(a.get("music"), dict) else {}
+    f_audio = foot.get("audio") if isinstance(foot.get("audio"), dict) else {}
+    f_music = f_audio.get("music") if isinstance(f_audio.get("music"), dict) else {}
+    a_mode = str(a_music.get("mode") or "params")
+    # gain_db / duck_db 取锚点原值：footage 的 music_gain 量纲不同不映射（S1 已单独校验 duck_db→voice_duck_db）
+    if a_mode == "off":
+        music = {"mode": "off", "scale": a_music.get("scale"), "key": a_music.get("key"),
+                 "bpm": a_music.get("bpm"), "mood": a_music.get("mood"),
+                 "gain_db": a_music.get("gain_db"), "duck_db": a_music.get("duck_db"),
+                 "seed": f_music.get("seed") if isinstance(f_music, dict) else None}
+    elif a_mode == "file":
+        music = {"mode": "file", "scale": a_music.get("scale"), "key": a_music.get("key"),
+                 "bpm": a_music.get("bpm"), "mood": a_music.get("mood"),
+                 "gain_db": a_music.get("gain_db"), "duck_db": a_music.get("duck_db"),
+                 "seed": f_music.get("seed") if isinstance(f_music, dict) else None}
+    else:
+        music = {"mode": "params", "scale": f_music.get("scale"), "key": f_music.get("key"),
+                 "bpm": f_music.get("bpm"), "mood": f_music.get("mood"),
+                 "gain_db": a_music.get("gain_db"), "duck_db": a_music.get("duck_db"),
+                 "seed": f_music.get("seed")}
+    voice = str(f_audio.get("voice") or "")
+    return {"audio": {"voice": voice, "music": music, "sfx": {}},
+            "pacing": {"lead": (foot.get("pacing") or {}).get("lead", FOOTAGE_DEFAULT_LEAD),
+                       "tail": (foot.get("pacing") or {}).get("tail", FOOTAGE_DEFAULT_TAIL)}}
+
+
+def _episode_asset_issues(series, root, anchor_state, ep):
+    """footage / hybrid 单集的 S1 检查项：footage.json / overlay.json 合法 + F-gates 存在/结构有效 + 锚点锁定。"""
+    issues = []
+    pp = _episode_paths(root, ep)
+    mode = _episode_mode(ep)
+    foot_p = _episode_asset(root, ep, "footage.json")
+    foot, ferr = _diag_json(foot_p, "footage.json")
+    if ferr:
+        issues.append("%s 模式但 %s（素材线集必须有合法 footage.json）" % (mode, ferr))
+    else:
+        issues.extend(_validate_footage_doc(root, ep, foot, foot_p))
+        try:
+            issues.extend(_footage_anchor_issues(series, anchor_state["design"], foot))
+        except Exception as e:  # noqa: BLE001
+            issues.append("锚点锁定校验异常：%s: %s" % (type(e).__name__, e))
+    # 交付路径参数必须与系列 format.video 一致（否则 S4 的规格比对必红，提前在 S1 点名）
+    if isinstance(foot, dict) and isinstance(foot.get("video"), dict):
+        want_v = series["format"]["video"]
+        for k in ("width", "height"):
+            if k in foot["video"] and int(foot["video"].get(k) or 0) != int(want_v[k]):
+                issues.append("footage.video.%s=%r 与系列 format.video.%s=%r 不一致"
+                              % (k, foot["video"].get(k), k, want_v[k]))
+        if "fps" in foot["video"] and int(foot["video"].get("fps") or 0) != int(want_v["fps"]):
+            issues.append("footage.video.fps=%r 与系列 format.video.fps=%r 不一致" % (foot["video"].get("fps"), want_v["fps"]))
+    if mode == "hybrid":
+        ov_p = _episode_asset(root, ep, "overlay.json")
+        ov, oerr = _diag_json(ov_p, "overlay.json")
+        if oerr:
+            issues.append("hybrid 模式但 %s（hybrid 形态 3 必须写 overlay.json，见 references/hybrid-overlay.md）" % oerr)
+        else:
+            orel = _rel(root, ov_p)
+            layers = ov.get("layers")
+            if layers is None:
+                layers = []
+            if not isinstance(layers, list):
+                issues.append("%s 的 layers 必须是数组" % orel)
+                layers = []
+            for i, ly in enumerate(layers):
+                if not isinstance(ly, dict):
+                    issues.append("%s layers[%d] 不是对象" % (orel, i)); continue
+                png = str(ly.get("png") or "").strip()
+                if not png:
+                    issues.append("%s layers[%d] 缺 png（叠加层透明图路径）" % (orel, i))
+                else:
+                    cand = png if os.path.isabs(png) else os.path.join(pp["dir"], png)
+                    if not os.path.isfile(cand):
+                        issues.append("%s layers[%d].png 不存在：%s（相对集目录或绝对路径）" % (orel, i, png))
+                if not ly.get("bind") and ly.get("at") is None:
+                    issues.append("%s layers[%d] 缺时间窗（bind 或 at）" % (orel, i))
+            sub = ov.get("subtitle")
+            if isinstance(sub, str) and sub.strip():
+                sp = sub if os.path.isabs(sub) else os.path.join(pp["work"], sub)
+                if not os.path.isfile(sp):
+                    issues.append("%s 声明了 subtitle=%r，但 work 下找不到该字幕文件" % (orel, sub))
+    # F1–F9 门禁产物必须存在且结构可读（具体判据结果由 S4 按 fail/skipped 逐条核）
+    fg_p = os.path.join(pp["work"], "footage-gates.json")
+    fg, gerr = _diag_json(fg_p, "work/footage-gates.json")
+    if gerr:
+        issues.append("%s 模式但 %s（先跑 footage.py --stage all / series.py render）" % (mode, gerr))
+    else:
+        gl = fg.get("gates")
+        if not isinstance(gl, list) or not gl:
+            issues.append("work/footage-gates.json 里 0 条素材线门禁（F1–F9 未执行）")
+        else:
+            got_ids = {str(g.get("gate")) for g in gl if isinstance(g, dict)}
+            need_ids = ["F%d" % n for n in range(1, 10)]
+            miss = [gid for gid in need_ids if gid not in got_ids]
+            if miss:
+                issues.append("work/footage-gates.json 缺门禁：%s" % "、".join(miss))
+    return issues
+
 def _style_issue_for_episode(series, root, anchor_state, ep):
     pp = _episode_paths(root, ep)
     eid = ep["id"]
     DK = _import_designkit(series)
     anchor = anchor_state["design"]
+    mode = _episode_mode(ep)
+    if mode in ("footage", "hybrid"):
+        # 素材线 / hybrid：不要求 design.json / proposal.json；锚点只锁声音/节奏/字幕参数，
+        # S1 校验 footage.json（+ hybrid 的 overlay.json）合法、F-gates 存在、锚点锁定一致。
+        issues = _episode_asset_issues(series, root, anchor_state, ep)
+        return {"issues": issues, "paths": [], "expectedHash": "", "actualHash": "", "actual": None,
+                "mode": mode}
     issues, paths = [], []
     expected = None
     try:
@@ -1942,16 +2376,29 @@ def _gate_s1(series, root, anchor_state):
     for ep in eps:
         eid = ep["id"]
         res = _style_issue_for_episode(series, root, anchor_state, ep)
+        mode = _episode_mode(ep)
+        if mode in ("footage", "hybrid"):
+            # 素材线 / hybrid 不参与 scenes.py 一致性（画面不来自自绘场景函数）
+            if res["issues"]:
+                checks.append({"level": "fail", "episode": eid, "msg": "；".join(res["issues"])})
+                ep_rows[eid] = {"status": "fail", "issues": res["issues"], "mode": mode}
+            else:
+                checks.append({"level": "pass", "episode": eid,
+                               "msg": "%s 产物与锚点参数（声线/配乐/节奏/字幕）一致" % mode})
+                ep_rows[eid] = {"status": "pass", "mode": mode, "assets": [
+                    _rel(root, _episode_asset(root, ep, "footage.json"))] + (
+                    [_rel(root, _episode_asset(root, ep, "overlay.json"))] if mode == "hybrid" else [])}
+            continue
         sc = _resolved_scenes(root, ep)
         scenes_map.setdefault(_rel(root, sc), []).append(eid)
         if res["issues"]:
             checks.append({"level": "fail", "episode": eid, "msg": "；".join(res["issues"])})
-            ep_rows[eid] = {"status": "fail", "issues": res["issues"]}
+            ep_rows[eid] = {"status": "fail", "issues": res["issues"], "mode": mode}
         else:
             checks.append({"level": "pass", "episode": eid,
                            "msg": "与锚点 / 派生一致" + (("（override: %s）" % ",".join(res["paths"])) if res["paths"] else "")})
             ep_rows[eid] = {"status": "pass", "overrides": res["paths"], "designHash": res["actualHash"],
-                            "scenes": _rel(root, sc)}
+                            "scenes": _rel(root, sc), "mode": mode}
     hashes = {rel: _sha1_file(os.path.join(root, rel)) for rel in scenes_map}
     if len(set(hashes.values())) > 1:
         msg = "各集使用的 scenes.py 不一致（%s）：系列画面逻辑必须统一；把共用绘制器放合集根 scenes.py，或全部用内置渲染器" % hashes
@@ -1983,7 +2430,7 @@ def _gate_s2(series, root, anchor_state):
         return {k: mu.get(k) for k in locked_music}
 
     def _voice(design):
-        return _canonical((design.get("audio") or {}).get("voice"))
+        return _voice_key(design)
 
     def _sfx(design):
         sfx = (design.get("audio") or {}).get("sfx") or {}
@@ -1994,16 +2441,27 @@ def _gate_s2(series, root, anchor_state):
     for ep in eps:
         eid = ep["id"]
         pp = _episode_paths(root, ep)
-        design = _load_json_tolerant(pp["design"]) if os.path.isfile(pp["design"]) else None
+        mode = _episode_mode(ep)
         issues = []
-        if not isinstance(design, dict):
-            issues.append("缺 work/design.json（先 plan）")
+        if mode in ("footage", "hybrid"):
+            # 素材线 / hybrid：不读 design.json；把 footage.json 的声线/配乐/节奏投影成同一比较口径
+            foot = None
+            if os.path.isfile(_episode_asset(root, ep, "footage.json")):
+                foot = _load_json_tolerant(_episode_asset(root, ep, "footage.json"))
+            if not isinstance(foot, dict):
+                issues.append("缺可读的 footage.json（素材线集先写 footage.json）")
+            else:
+                design = _footage_design_view(series, anchor, ep, foot)
         else:
+            design = _load_json_tolerant(pp["design"]) if os.path.isfile(pp["design"]) else None
+        if design is not None and not isinstance(design, dict):
+            issues.append("缺 work/design.json（先 plan）")
+        elif isinstance(design, dict):
             if _voice(design) != base_voice:
                 issues.append("声线与锚点不一致")
             if _music(design) != base_music:
                 issues.append("锁定配乐参数与锚点不一致（%s）" % " / ".join(locked_music))
-            if _sfx(design) != base_sfx:
+            if mode == "draw" and _sfx(design) != base_sfx:
                 issues.append("音效配置与锚点不一致")
             seed = ((design.get("audio") or {}).get("music") or {}).get("seed")
             if not _is_int(seed):
@@ -2015,8 +2473,9 @@ def _gate_s2(series, root, anchor_state):
             checks.append({"level": "fail", "episode": eid, "msg": "；".join(issues)})
             ep_rows[eid] = {"status": "fail", "issues": issues}
         else:
-            ep_rows[eid] = {"status": "pass", "seed": seeds.get(eid), "metrics": {}}
-            checks.append({"level": "pass", "episode": eid, "msg": "声线 / 锁定配乐参数 / 音效一致"})
+            ep_rows[eid] = {"status": "pass", "seed": seeds.get(eid), "metrics": {"mode": mode}}
+            checks.append({"level": "pass", "episode": eid,
+                           "msg": "声线 / 锁定配乐参数 / 音效一致" + ("（素材线：投影自 footage.json）" if mode != "draw" else "")})
     # seed 策略：strict 全部等于锚点；其余每集互异
     if not fails and len(seeds) == len(eps):
         anchor_seed = ((anchor.get("audio") or {}).get("music") or {}).get("seed")
@@ -2043,29 +2502,55 @@ def _gate_s2(series, root, anchor_state):
     measured, miss = {}, []
     for ep in eps:
         eid = ep["id"]
-        data, why = _gates_of(root, ep)
-        if data is None:
-            miss.append("%s（%s）" % (eid, why))
-            continue
-        by = {str(it.get("id")): it for it in data.get("items") or [] if isinstance(it, dict)}
-        it = by.get("G5")
-        if not it:
-            miss.append("%s（缺 G5）" % eid)
-            continue
-        m = _LOUD_RE.search(str(it.get("detail") or ""))
-        if not m:
-            if it.get("status") == "fail":
-                fails.append("%s: G5 响度门禁 fail（%s）" % (eid, it.get("detail")))
-                checks.append({"level": "fail", "episode": eid, "msg": "G5 fail"})
-            else:
-                miss.append("%s（G5 无可解析实测）" % eid)
-            continue
-        lufs, tp = float(m.group(1)), float(m.group(2))
+        mode = _episode_mode(ep)
+        lufs = tp = None
+        gate_failed = False
+        gate_detail = ""
+        if mode in ("footage", "hybrid"):
+            # 素材线：实测响度在 footage-gates.json 的 general.loudness（F6 另查旁白主导）
+            fg, why = _footage_gates_of(root, ep)
+            if fg is None:
+                miss.append("%s（%s）" % (eid, why))
+                continue
+            lo = ((fg.get("general") or {}).get("loudness")) if isinstance(fg.get("general"), dict) else None
+            if not isinstance(lo, dict) or "I" not in lo or "TP" not in lo:
+                if isinstance(lo, dict) and lo.get("error"):
+                    fails.append("%s: 通用质检响度测量失败（%s）" % (eid, _clip(str(lo.get("error")), 80)))
+                    checks.append({"level": "fail", "episode": eid, "msg": "响度测量失败"})
+                else:
+                    miss.append("%s（footage-gates.json 缺 general.loudness I/TP）" % eid)
+                continue
+            try:
+                lufs, tp = float(lo["I"]), float(lo["TP"])
+            except (TypeError, ValueError):
+                miss.append("%s（loudness 不是数字）" % eid)
+                continue
+        else:
+            data, why = _gates_of(root, ep)
+            if data is None:
+                miss.append("%s（%s）" % (eid, why))
+                continue
+            by = {str(it.get("id")): it for it in data.get("items") or [] if isinstance(it, dict)}
+            it = by.get("G5")
+            if not it:
+                miss.append("%s（缺 G5）" % eid)
+                continue
+            m = _LOUD_RE.search(str(it.get("detail") or ""))
+            if not m:
+                if it.get("status") == "fail":
+                    fails.append("%s: G5 响度门禁 fail（%s）" % (eid, it.get("detail")))
+                    checks.append({"level": "fail", "episode": eid, "msg": "G5 fail"})
+                else:
+                    miss.append("%s（G5 无可解析实测）" % eid)
+                continue
+            lufs, tp = float(m.group(1)), float(m.group(2))
+            gate_failed = it.get("status") == "fail"
+            gate_detail = str(it.get("detail") or "")
         measured[eid] = {"lufs": lufs, "tp": tp}
         if isinstance(ep_rows.get(eid), dict):
-            ep_rows[eid]["metrics"] = measured[eid]
-        if it.get("status") == "fail":
-            fails.append("%s: G5 fail（%.1f LUFS / %.1f dBTP）" % (eid, lufs, tp))
+            ep_rows[eid]["metrics"] = dict(ep_rows[eid].get("metrics") or {}, **measured[eid])
+        if gate_failed:
+            fails.append("%s: G5 fail（%.1f LUFS / %.1f dBTP；%s）" % (eid, lufs, tp, gate_detail))
             checks.append({"level": "fail", "episode": eid, "msg": "G5 fail"})
         elif not (float(qa["loudness_min"]) <= lufs <= float(qa["loudness_max"])) or tp > float(qa["true_peak_max"]) + 1e-9:
             fails.append("%s: 响度/真峰超系列范围（%.1f LUFS / %.1f dBTP；要求 %.1f~%.1f LUFS 且 ≤ %.1f dBTP）"
@@ -2090,6 +2575,43 @@ def _gate_s2(series, root, anchor_state):
             "detail": detail, "checks": checks, "episodes": ep_rows, "missing": missing}
 
 
+_ASS_TIME = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)")
+
+
+def _ass_ts(text):
+    m = _ASS_TIME.search(str(text or ""))
+    if not m:
+        return None
+    h, mi, s, frac = m.groups()
+    return int(h) * 3600 + int(mi) * 60 + int(s) + float("0." + frac)
+
+
+def _parse_ass(path):
+    """解析素材线 work/sub.ass 的 Main 字幕条（忽略片尾 Note 出处卡）。坏格式返回 None。"""
+    try:
+        with open(str(path), "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    cues = []
+    for ln in text.splitlines():
+        if not ln.startswith("Dialogue:"):
+            continue
+        parts = ln[len("Dialogue:"):].strip().split(",", 9)
+        if len(parts) < 10:
+            continue
+        style = parts[3].strip()
+        if style != "Main":
+            continue
+        t0, t1 = _ass_ts(parts[1]), _ass_ts(parts[2])
+        if t0 is None or t1 is None:
+            continue
+        body = re.sub(r"\{[^}]*\}", "", parts[9])
+        body = body.replace("\\N", "").replace("\\n", "").strip()
+        cues.append({"start": t0, "end": t1, "text": body})
+    return cues
+
+
 def _gate_s3(series, root, anchor_state):
     eps = _sorted_episodes(series)
     qa = _qa(series)
@@ -2097,63 +2619,122 @@ def _gate_s3(series, root, anchor_state):
     for ep in eps:
         eid = ep["id"]
         pp = _episode_paths(root, ep)
+        mode = _episode_mode(ep)
         metrics = {}
         issues = []
-        # 结构：首行 hook / 末行 outro（用内存有效剧本，不依赖磁盘残留）
-        try:
-            raw = _read_film(root, ep)
-            eff = _effective_script(series, ep, eps, raw)
-            lines = eff.get("lines") or []
-            if not lines:
-                issues.append("有效剧本没有 lines")
+        eff = None
+        if mode in ("footage", "hybrid"):
+            # 素材线 / hybrid：结构来自该集实际剧本（hybrid 形态 1 有 film.json；形态 3 读 footage.json 的 lines）；
+            # 系列模板 intro/outro 不注入素材线（footage.py 不认模板行），因此不要求 hook/outro kind。
+            foot_p = _episode_asset(root, ep, "footage.json")
+            foot = _load_json_tolerant(foot_p) if os.path.isfile(foot_p) else None
+            if not isinstance(foot, dict) or not isinstance(foot.get("lines"), list) or not foot.get("lines"):
+                missing.append("%s（缺/坏 footage.json：素材线集先写 footage.json）" % eid)
             else:
-                if str(lines[0].get("kind") or "") != "hook":
-                    issues.append("开场行 kind=%r 应为 hook" % lines[0].get("kind"))
-                if str(lines[-1].get("kind") or "") != "outro":
-                    issues.append("收尾行 kind=%r 应为 outro（由模板或原剧本保证）" % lines[-1].get("kind"))
-        except NeedUser as e:
-            if "剧本不存在" in str(e):
-                missing.append("%s（缺剧本）" % eid)
-            else:
-                issues.append(str(e))
+                eff = {"lines": foot["lines"]}
+        else:
+            # 结构：首行 hook / 末行 outro（用内存有效剧本，不依赖磁盘残留）
+            try:
+                raw = _read_film(root, ep)
+                eff = _effective_script(series, ep, eps, raw)
+                lines = eff.get("lines") or []
+                if not lines:
+                    issues.append("有效剧本没有 lines")
+                else:
+                    if str(lines[0].get("kind") or "") != "hook":
+                        issues.append("开场行 kind=%r 应为 hook" % lines[0].get("kind"))
+                    if str(lines[-1].get("kind") or "") != "outro":
+                        issues.append("收尾行 kind=%r 应为 outro（由模板或原剧本保证）" % lines[-1].get("kind"))
+            except NeedUser as e:
+                if "剧本不存在" in str(e):
+                    missing.append("%s（缺剧本）" % eid)
+                else:
+                    issues.append(str(e))
         tl = _load_json_tolerant(pp["timeline"]) if os.path.isfile(pp["timeline"]) else None
-        if not isinstance(tl, dict) or not isinstance(tl.get("scenes"), list) or not tl.get("scenes"):
-            missing.append("%s（缺/坏 work/timeline.json：先出片或跑 layout）" % eid)
-        else:
-            scenes = tl["scenes"]
-            total = float(tl.get("total") or 0.0)
-            avg_scene = total / max(1, len(scenes))
-            speak_chars, speak_dur = 0, 0.0
-            for s in scenes:
-                if not isinstance(s, dict):
-                    continue
-                speak_chars += _visible_len(s.get("text") or s.get("sub"))
-                speak_dur += max(0.05, float(s.get("voice_end") or 0.0) - float(s.get("voice_start") or 0.0))
-            cps = speak_chars / speak_dur if speak_dur > 0 else 0.0
-            metrics.update({"total": round(total, 2), "scenes": len(scenes),
-                            "avgScene": round(avg_scene, 2), "cps": round(cps, 2)})
-            if not (float(qa["duration_min"]) - 1e-6 <= total <= float(qa["duration_max"]) + 1e-6):
-                issues.append("时长 %.1fs 不在系列范围 [%.1f, %.1f]s" % (total, float(qa["duration_min"]), float(qa["duration_max"])))
-            if not (float(qa["avg_scene_min"]) - 1e-6 <= avg_scene <= float(qa["avg_scene_max"]) + 1e-6):
-                issues.append("平均镜头时长 %.2fs 超出 [%.1f, %.1f]s" % (avg_scene, float(qa["avg_scene_min"]), float(qa["avg_scene_max"])))
-            if not (float(qa["cps_min"]) - 1e-6 <= cps <= float(qa["cps_max"]) + 1e-6):
-                issues.append("语速 %.2f cps 超出 [%.1f, %.1f]" % (cps, float(qa["cps_min"]), float(qa["cps_max"])))
-        # 字幕可读性（基于实际落盘的 sub.srt）
-        if not os.path.isfile(pp["sub"]):
-            missing.append("%s（缺 work/sub.srt）" % eid)
-        else:
-            cues = _parse_srt(pp["sub"])
-            if not cues:
-                issues.append("work/sub.srt 解析不出任何字幕条")
+        if mode in ("footage", "hybrid"):
+            # 素材线 timeline 形态：{total, lines:[{id,start,end,shot_start,shot_end,voice/dur...}]}，镜头数看 edl.json
+            rows = tl.get("lines") if isinstance(tl, dict) else None
+            if not isinstance(rows, list) or not rows or float(tl.get("total") or 0.0) <= 0:
+                missing.append("%s（缺/坏 work/timeline.json：先出片或跑 footage.py --stage edl）" % eid)
             else:
-                min_dur = min(max(0.0, c["end"] - c["start"]) for c in cues)
-                max_cps = max((_visible_len(c["text"]) / max(0.05, c["end"] - c["start"])) for c in cues)
-                metrics.update({"cues": len(cues), "minSubDur": round(min_dur, 2), "maxSubCps": round(max_cps, 2)})
-                if min_dur < float(qa["sub_min_dur"]) - 1e-6:
-                    issues.append("最短字幕停留 %.2fs < %.2fs" % (min_dur, float(qa["sub_min_dur"])))
-                if max_cps > float(qa["sub_cps_max"]) + 1e-6:
-                    issues.append("字幕峰值阅读速度 %.1f cps > %.1f" % (max_cps, float(qa["sub_cps_max"])))
-        ep_rows[eid] = {"status": "fail" if issues else "pass", "metrics": metrics, "issues": issues}
+                total = float(tl.get("total") or 0.0)
+                edl = _load_json_tolerant(os.path.join(pp["work"], "edl.json")) if os.path.isfile(os.path.join(pp["work"], "edl.json")) else None
+                n_clips = len((edl or {}).get("shots") or []) if isinstance(edl, dict) else len(rows)
+                n_clips = max(1, int(n_clips or len(rows)))
+                avg_scene = total / n_clips
+                speak_chars, speak_dur = 0, 0.0
+                for s in rows:
+                    if not isinstance(s, dict):
+                        continue
+                    speak_chars += _visible_len(s.get("text") or s.get("sub"))
+                    if s.get("voice_start") is not None and s.get("voice_end") is not None:
+                        d = float(s.get("voice_end") or 0.0) - float(s.get("voice_start") or 0.0)
+                    else:
+                        d = float(s.get("end") or 0.0) - float(s.get("start") or 0.0)
+                    speak_dur += max(0.05, d)
+                cps = speak_chars / speak_dur if speak_dur > 0 else 0.0
+                metrics.update({"total": round(total, 2), "scenes": len(rows), "clips": n_clips,
+                                "avgScene": round(avg_scene, 2), "cps": round(cps, 2)})
+                if not (float(qa["duration_min"]) - 1e-6 <= total <= float(qa["duration_max"]) + 1e-6):
+                    issues.append("时长 %.1fs 不在系列范围 [%.1f, %.1f]s" % (total, float(qa["duration_min"]), float(qa["duration_max"])))
+                if not (float(qa["avg_scene_min"]) - 1e-6 <= avg_scene <= float(qa["avg_scene_max"]) + 1e-6):
+                    issues.append("平均镜头时长 %.2fs 超出 [%.1f, %.1f]s" % (avg_scene, float(qa["avg_scene_min"]), float(qa["avg_scene_max"])))
+                if not (float(qa["cps_min"]) - 1e-6 <= cps <= float(qa["cps_max"]) + 1e-6):
+                    issues.append("语速 %.2f cps 超出 [%.1f, %.1f]" % (cps, float(qa["cps_min"]), float(qa["cps_max"])))
+            # 字幕可读性：素材线实际落盘是 work/sub.ass（ASS），不是 sub.srt
+            ass = os.path.join(pp["work"], "sub.ass")
+            if not os.path.isfile(ass):
+                missing.append("%s（缺 work/sub.ass）" % eid)
+            else:
+                cues = _parse_ass(ass)
+                if not cues:
+                    issues.append("work/sub.ass 解析不出任何 Main 字幕条")
+                else:
+                    min_dur = min(max(0.0, c["end"] - c["start"]) for c in cues)
+                    max_cps = max((_visible_len(c["text"]) / max(0.05, c["end"] - c["start"])) for c in cues)
+                    metrics.update({"cues": len(cues), "minSubDur": round(min_dur, 2), "maxSubCps": round(max_cps, 2)})
+                    if min_dur < float(qa["sub_min_dur"]) - 1e-6:
+                        issues.append("最短字幕停留 %.2fs < %.2fs" % (min_dur, float(qa["sub_min_dur"])))
+                    if max_cps > float(qa["sub_cps_max"]) + 1e-6:
+                        issues.append("字幕峰值阅读速度 %.1f cps > %.1f" % (max_cps, float(qa["sub_cps_max"])))
+        else:
+            if not isinstance(tl, dict) or not isinstance(tl.get("scenes"), list) or not tl.get("scenes"):
+                missing.append("%s（缺/坏 work/timeline.json：先出片或跑 layout）" % eid)
+            else:
+                scenes = tl["scenes"]
+                total = float(tl.get("total") or 0.0)
+                avg_scene = total / max(1, len(scenes))
+                speak_chars, speak_dur = 0, 0.0
+                for s in scenes:
+                    if not isinstance(s, dict):
+                        continue
+                    speak_chars += _visible_len(s.get("text") or s.get("sub"))
+                    speak_dur += max(0.05, float(s.get("voice_end") or 0.0) - float(s.get("voice_start") or 0.0))
+                cps = speak_chars / speak_dur if speak_dur > 0 else 0.0
+                metrics.update({"total": round(total, 2), "scenes": len(scenes),
+                                "avgScene": round(avg_scene, 2), "cps": round(cps, 2)})
+                if not (float(qa["duration_min"]) - 1e-6 <= total <= float(qa["duration_max"]) + 1e-6):
+                    issues.append("时长 %.1fs 不在系列范围 [%.1f, %.1f]s" % (total, float(qa["duration_min"]), float(qa["duration_max"])))
+                if not (float(qa["avg_scene_min"]) - 1e-6 <= avg_scene <= float(qa["avg_scene_max"]) + 1e-6):
+                    issues.append("平均镜头时长 %.2fs 超出 [%.1f, %.1f]s" % (avg_scene, float(qa["avg_scene_min"]), float(qa["avg_scene_max"])))
+                if not (float(qa["cps_min"]) - 1e-6 <= cps <= float(qa["cps_max"]) + 1e-6):
+                    issues.append("语速 %.2f cps 超出 [%.1f, %.1f]" % (cps, float(qa["cps_min"]), float(qa["cps_max"])))
+            # 字幕可读性（基于实际落盘的 sub.srt）
+            if not os.path.isfile(pp["sub"]):
+                missing.append("%s（缺 work/sub.srt）" % eid)
+            else:
+                cues = _parse_srt(pp["sub"])
+                if not cues:
+                    issues.append("work/sub.srt 解析不出任何字幕条")
+                else:
+                    min_dur = min(max(0.0, c["end"] - c["start"]) for c in cues)
+                    max_cps = max((_visible_len(c["text"]) / max(0.05, c["end"] - c["start"])) for c in cues)
+                    metrics.update({"cues": len(cues), "minSubDur": round(min_dur, 2), "maxSubCps": round(max_cps, 2)})
+                    if min_dur < float(qa["sub_min_dur"]) - 1e-6:
+                        issues.append("最短字幕停留 %.2fs < %.2fs" % (min_dur, float(qa["sub_min_dur"])))
+                    if max_cps > float(qa["sub_cps_max"]) + 1e-6:
+                        issues.append("字幕峰值阅读速度 %.1f cps > %.1f" % (max_cps, float(qa["sub_cps_max"])))
+        ep_rows[eid] = {"status": "fail" if issues else "pass", "metrics": metrics, "issues": issues, "mode": mode}
         if issues:
             fails.append("%s: %s" % (eid, "；".join(issues)))
             checks.append({"level": "fail", "episode": eid, "msg": "；".join(issues)})
@@ -2185,6 +2766,90 @@ def _gate_s4(series, root, anchor_state, strict=False, full_qa=False):
     for ep in eps:
         eid = ep["id"]
         pp = _episode_paths(root, ep)
+        mode = _episode_mode(ep)
+        if mode in ("footage", "hybrid"):
+            # 素材线 / hybrid：复用 F1–F9 门禁（footage-gates.json）+ 成片/QC 报告 + 输入指纹新鲜度 + 平台交付规格
+            issues, ep_missing, ep_skips, ep_waived = [], [], [], []
+            counts = {"pass": 0, "fail": 0, "skipped": 0}
+            qc_f = os.path.join(os.path.dirname(pp["out"]), "QC-REPORT-footage.md")
+            if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
+                ep_missing.append("缺成片 %s" % _rel(root, pp["out"]))
+            if not os.path.isfile(qc_f) or os.path.getsize(qc_f) <= 0:
+                ep_missing.append("缺单集 QC-REPORT-footage.md")
+            fg, why = _footage_gates_of(root, ep)
+            if fg is None:
+                ep_missing.append(why)
+            else:
+                foot_p = _episode_asset(root, ep, "footage.json")
+                foot = _load_json_tolerant(foot_p) if os.path.isfile(foot_p) else None
+                edl_p = os.path.join(pp["work"], "edl.json")
+                edl = _load_json_tolerant(edl_p) if os.path.isfile(edl_p) else None
+                if not isinstance(foot, dict) or not isinstance(edl, dict):
+                    issues.append("缺可读的 footage.json / work/edl.json，无法复算 F 门禁内容指纹")
+                else:
+                    try:
+                        import footageqa as FQ  # noqa: PLC0415
+                        want_fp = FQ._fingerprint(foot, edl)
+                    except Exception as e:  # noqa: BLE001
+                        want_fp = ""
+                        issues.append("无法复算 F 门禁内容指纹（%s: %s）" % (type(e).__name__, _clip(str(e), 80)))
+                    if want_fp and str(fg.get("fingerprint") or "") != want_fp:
+                        issues.append("footage-gates.fingerprint 与当前 footage.json/edl.json 不一致（旧 QA 已过期，重跑 footage.py --stage qa/all）")
+                g_out = str(fg.get("out") or "")
+                if g_out and os.path.abspath(g_out) != os.path.abspath(pp["out"]):
+                    issues.append("footage-gates.out=%s 与系列成片路径 %s 不一致（旧 QA 对应别的成片）"
+                                  % (_clip(g_out, 60), _rel(root, pp["out"])))
+                items = [it for it in fg.get("gates") or [] if isinstance(it, dict)]
+                for it in items:
+                    st = it.get("status")
+                    if st in counts:
+                        counts[st] += 1
+                by_f = {str(it.get("gate")): it for it in items}
+                for gid in ["F%d" % n for n in range(1, 10)]:
+                    it = by_f.get(gid)
+                    if not it:
+                        issues.append("footage-gates 缺 %s" % gid)
+                        continue
+                    st = it.get("status")
+                    if st == "fail":
+                        issues.append("%s 门禁 fail：%s" % (gid, _clip(it.get("detail"), 80)))
+                    elif st == "skipped":
+                        ep_skips.append(gid)
+                    elif st != "pass":
+                        issues.append("%s 门禁状态异常：%r" % (gid, st))
+                # 平台交付规格（G17 同口径）：按系列 format.video 画布 + timeline.total 复核
+                plat = fmt.get("platform") or ""
+                if plat:
+                    tl = _load_json_tolerant(pp["timeline"]) if os.path.isfile(pp["timeline"]) else None
+                    total = float((tl or {}).get("total") or 0.0) if isinstance(tl, dict) else 0.0
+                    try:
+                        import platforms as PLT  # noqa: PLC0415
+                        canonical = PLT.canonical_id(plat)
+                        if canonical and total > 0:
+                            res = PLT.check_delivery(canonical, width=want_w, height=want_h, duration_s=total)
+                            if not res.get("ok"):
+                                issues.append("平台 %s 交付规格不符：%s"
+                                              % (plat, "；".join(f.get("code", "?") for f in (res.get("fails") or [])[:4])))
+                    except ValueError as e:
+                        issues.append("平台交付规格复核失败：%s" % e)
+            if issues:
+                status = "fail"
+                fails.append("%s: %s" % (eid, "；".join(issues)))
+                checks.append({"level": "fail", "episode": eid, "msg": "；".join(issues)})
+            elif ep_missing or ep_skips:
+                status = "skipped"
+                why2 = "；".join((ep_missing + (["未执行：%s" % ",".join(ep_skips)] if ep_skips else []))[:5])
+                missing.append("%s（%s）" % (eid, why2))
+                checks.append({"level": "skipped", "episode": eid, "msg": why2})
+            else:
+                status = "pass"
+                checks.append({"level": "pass", "episode": eid,
+                               "msg": "素材线 F 门禁 pass %d / fail 0 / skipped 0" % counts.get("pass", 0)})
+            ep_rows[eid] = {"status": status, "counts": counts, "mode": mode,
+                            "fails": [c for c in checks if c.get("episode") == eid and c["level"] == "fail"],
+                            "skipped": ep_skips, "waived": ep_waived,
+                            "out": _rel(root, pp["out"]), "qc": _rel(root, qc_f)}
+            continue
         issues, ep_missing, ep_skips, ep_waived = [], [], [], []
         counts = {"pass": 0, "fail": 0, "skipped": 0}
         if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
@@ -2272,7 +2937,7 @@ def _gate_s4(series, root, anchor_state, strict=False, full_qa=False):
             status = "pass"
             checks.append({"level": "pass", "episode": eid,
                            "msg": "单集门禁 pass %d / fail 0 / skipped 0" % counts.get("pass", 0)})
-        ep_rows[eid] = {"status": status, "counts": counts,
+        ep_rows[eid] = {"status": status, "counts": counts, "mode": "draw",
                         "fails": [c for c in checks if c.get("episode") == eid and c["level"] == "fail"],
                         "skipped": ep_skips, "waived": ep_waived,
                         "out": _rel(root, pp["out"]), "qc": _rel(root, pp["qc"])}
@@ -2310,6 +2975,21 @@ def _gate_s5(series, root, anchor_state):
     raws, effs = {}, {}
     for ep in eps:
         eid = ep["id"]
+        if _episode_mode(ep) in ("footage", "hybrid"):
+            # 素材线 / hybrid：台词以 footage.json 的 lines 为准；若同时有 film.json（hybrid 形态 1）一并纳入去重
+            foot_p = _episode_asset(root, ep, "footage.json")
+            foot = _load_json_tolerant(foot_p) if os.path.isfile(foot_p) else None
+            if not isinstance(foot, dict) or not isinstance(foot.get("lines"), list) or not foot.get("lines"):
+                missing.append("%s（缺/坏 footage.json）" % eid)
+                continue
+            lines = list(foot["lines"])
+            film_p = _episode_paths(root, ep)["script"]
+            if os.path.isfile(film_p):
+                film_raw = _load_json_tolerant(film_p)
+                if isinstance(film_raw, dict) and isinstance(film_raw.get("lines"), list):
+                    lines += [ln for ln in film_raw["lines"] if isinstance(ln, dict)]
+            raws[eid] = {"lines": lines}
+            continue
         try:
             raw = _read_film(root, ep)
             raws[eid] = raw
@@ -2390,10 +3070,18 @@ def _gate_s5(series, root, anchor_state):
                 checks.append({"level": "fail", "episode": "*", "msg": "时长离散度 %.2f" % spread})
             else:
                 checks.append({"level": "pass", "episode": "*", "msg": "时长离散度 %.2f（上限 %.2f）" % (spread, float(qa["duration_spread_max"]))})
-    # 5) 模板 / 下集预告 / 开场收尾结构
+    # 5) 模板 / 下集预告 / 开场收尾结构（只对 draw 集：素材线 / hybrid 的台词由 footage.json 决定，不注入系列模板行）
     tpl = _templates(series)
     for idx, ep in enumerate(eps):
         eid = ep["id"]
+        if _episode_mode(ep) in ("footage", "hybrid"):
+            first_txt = next((ln.get("text") for ln in (raws.get(eid) or {}).get("lines") or [] if isinstance(ln, dict)), "")
+            ep_rows[eid] = {"status": "pass" if eid in raws else "skipped", "issues": [],
+                            "opening": _clip(first_txt, 30), "mode": _episode_mode(ep),
+                            "note": "素材线 / hybrid 不注入系列片头/下集预告模板行"}
+            if eid in raws:
+                checks.append({"level": "pass", "episode": eid, "msg": "素材线 / hybrid：无系列模板行（按设计）"})
+            continue
         eff = effs.get(eid)
         if not isinstance(eff, dict):
             continue
@@ -2461,14 +3149,24 @@ def _snapshot(series, root):
     eps_out = []
     for ep in _sorted_episodes(series):
         pp = _episode_paths(root, ep)
-        eps_out.append({
+        row = {
             "id": ep["id"], "order": ep["order"], "title": ep["title"],
             "script": _sha256_file(pp["script"]) if os.path.isfile(pp["script"]) else None,
             "effective": _sha256_file(pp["effective"]) if os.path.isfile(pp["effective"]) else None,
             "design": _sha256_file(pp["design"]) if os.path.isfile(pp["design"]) else None,
             "gates": _sha256_file(pp["gates"]) if os.path.isfile(pp["gates"]) else None,
             "out": _sha256_file(pp["out"]) if os.path.isfile(pp["out"]) else None,
-        })
+        }
+        if _episode_mode(ep) in ("footage", "hybrid"):
+            # 素材线 / hybrid：脚本与门禁在 footage.json / overlay.json / footage-gates.json，必须进快照指纹
+            fg_p = os.path.join(pp["work"], "footage-gates.json")
+            ov_p = _episode_asset(root, ep, "overlay.json")
+            ft_p = _episode_asset(root, ep, "footage.json")
+            row.update({"mode": _episode_mode(ep),
+                        "footage": _sha256_file(ft_p) if os.path.isfile(ft_p) else None,
+                        "overlay": _sha256_file(ov_p) if os.path.isfile(ov_p) else None,
+                        "footageGates": _sha256_file(fg_p) if os.path.isfile(fg_p) else None})
+        eps_out.append(row)
     style = os.path.join(root, SERIES_DIR, STYLE_NAME)
     return {"schema": SCHEMA, "series": _sha256_file(os.path.join(root, SERIES_FILE)),
             "anchor": _sha256_file(style) if os.path.isfile(style) else None,
@@ -2668,11 +3366,40 @@ def _infer_qa_mode(by_id):
     return "quick"
 
 
-def _episode_render_inputs(series, root, ep, eff_hash, design_sha, scenes_sha):
-    """核对一集成片是否对应当前输入（不看耗时；缺失返回原因）。"""
+def _episode_asset_hash(root, ep, anchor_state):
+    """素材线 / hybrid 集的输入指纹：footage.json + overlay.json + 锚点指纹。"""
+    ft_p = _episode_asset(root, ep, "footage.json")
+    ov_p = _episode_asset(root, ep, "overlay.json")
+    return _sha({"mode": _episode_mode(ep), "footage": _sha256_file(ft_p),
+                 "overlay": _sha256_file(ov_p) if os.path.isfile(ov_p) else "",
+                 "anchor": anchor_state.get("anchorHash") or ""}, 16)
+
+
+def _episode_render_inputs(series, root, ep, eff_hash, design_sha, scenes_sha, anchor_state=None):
+    """核对一集成片是否对应当前输入（不看耗时；缺失返回原因）。素材线 / hybrid 走素材线产物核对。"""
     pp = _episode_paths(root, ep)
     if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
         return False, "缺成片", None, ""
+    if _episode_mode(ep) in ("footage", "hybrid"):
+        qc_f = os.path.join(os.path.dirname(pp["out"]), "QC-REPORT-footage.md")
+        if not os.path.isfile(qc_f) or os.path.getsize(qc_f) <= 0:
+            return False, "缺单集 QC-REPORT-footage.md", None, ""
+        fg, why = _footage_gates_of(root, ep)
+        if fg is None:
+            return False, why, None, ""
+        foot_p = _episode_asset(root, ep, "footage.json")
+        edl_p = os.path.join(pp["work"], "edl.json")
+        foot = _load_json_tolerant(foot_p) if os.path.isfile(foot_p) else None
+        edl = _load_json_tolerant(edl_p) if os.path.isfile(edl_p) else None
+        if not isinstance(foot, dict) or not isinstance(edl, dict):
+            return False, "缺可读的 footage.json / edl.json", fg, ""
+        try:
+            import footageqa as FQ  # noqa: PLC0415
+            if str(fg.get("fingerprint") or "") != FQ._fingerprint(foot, edl):
+                return False, "footage-gates.fingerprint 已变（素材/EDL 改了）", fg, ""
+        except Exception:  # noqa: BLE001
+            return False, "无法复算 F 门禁指纹", fg, ""
+        return True, "", fg, "full"
     if not os.path.isfile(pp["qc"]) or os.path.getsize(pp["qc"]) <= 0:
         return False, "缺单集 QC-REPORT.md", None, ""
     data, why = _gates_of(root, ep)
@@ -2684,6 +3411,35 @@ def _episode_render_inputs(series, root, ep, eff_hash, design_sha, scenes_sha):
             return False, "gates.inputs.%s 已变" % k, data, ""
     by = {str(it.get("id")): it for it in data.get("items") or [] if isinstance(it, dict)}
     return True, "", data, _infer_qa_mode(by)
+
+
+def _footage_render_cmds(series, root, ep, pp, qa_mode, a):
+    """素材线 / hybrid 单集的出片子命令列表（按序执行，任一失败即该集失败）：
+      footage: footage.py --footage <footage.json> --work <work> --out <out> --stage all
+      hybrid : 先 footage.py --stage all（出底片 cut/mix/时间轴/字幕/F 门禁），
+               再 compose.py --footage <footage.json> --overlay <overlay.json> --work <work> --out <out> --root <ep.dir> --stage all
+    找不到 footage.json / overlay.json 直接抛 NeedUser，不会带着缺件去跑子进程。"""
+    fmt = series["format"]
+    mode = _episode_mode(ep)
+    foot_p = _episode_asset(root, ep, "footage.json")
+    if not os.path.isfile(foot_p):
+        raise NeedUser("单集 %s 是 %s 模式但找不到 footage.json（应放 episodes/%s/footage.json 或 work/footage.json）"
+                       % (ep["id"], mode, ep["id"]))
+    cmds = []
+    base = [sys.executable, os.path.join(HERE, "footage.py"),
+            "--footage", foot_p, "--work", pp["work"], "--out", pp["out"], "--stage", "all"]
+    cmds.append(base)
+    if mode == "hybrid":
+        ov_p = _episode_asset(root, ep, "overlay.json")
+        if not os.path.isfile(ov_p):
+            raise NeedUser("单集 %s 是 hybrid 模式但找不到 overlay.json（形态 3 必须写 overlay.json；见 references/hybrid-overlay.md）" % ep["id"])
+        comp = [sys.executable, os.path.join(HERE, "compose.py"),
+                "--footage", foot_p, "--overlay", ov_p, "--work", pp["work"], "--out", pp["out"],
+                "--root", pp["dir"], "--stage", "all"]
+        if getattr(a, "force", False):
+            comp.append("--force")
+        cmds.append(comp)
+    return cmds
 
 
 def _render_cmd(series, root, ep, pp, qa_mode, a):
@@ -2724,8 +3480,13 @@ def _diag_text(e):
 
 
 def _preflight_episode(root, series, ep, pp):
-    """返回 (errors, warnings)；调用前已写入有效剧本。"""
+    """返回 (errors, warnings)；调用前已写入有效剧本（draw）。素材线 / hybrid 做素材线预检，不跑 filmcheck/precheck。"""
     errors, warnings = [], []
+    if _episode_mode(ep) in ("footage", "hybrid"):
+        st = _anchor_state(series, root)
+        issues = _episode_asset_issues(series, root, st, ep) if st.get("ok") else ["锚点未就绪"]
+        errors.extend(issues[:8])
+        return errors, warnings
     plat = series["format"].get("platform") or ""
     sc = _scenes_path(root, ep)
     fc = os.path.join(HERE, "filmcheck.py")
@@ -2790,12 +3551,16 @@ def cmd_render(a):
         if res["issues"]:
             plan_errs.append("单集 %s：%s" % (ep["id"], "；".join(res["issues"][:3])))
     if plan_errs:
-        raise NeedUser("以下集的 design / proposal 未与系列锚点同步（先跑 python series.py plan）：\n  - %s" % "\n  - ".join(plan_errs))
+        raise NeedUser("以下集的 design / proposal（素材线为 footage.json/overlay.json/锚点参数）未与系列锚点同步（先跑 python series.py plan）：\n  - %s" % "\n  - ".join(plan_errs))
     for ep in sel:
+        if _episode_mode(ep) in ("footage", "hybrid"):
+            continue   # 素材线 / hybrid 没有 series-film.json；台词在 footage.json / 叠层在 overlay.json
         eff = _effective_script(series, ep, all_eps, _read_film(root, ep))
         eff_by[ep["id"]] = eff
     # 2) 写有效剧本（plan 已写过同样的内容；这里再写一次保证与当前剧本/模板一致）
     for ep in sel:
+        if _episode_mode(ep) in ("footage", "hybrid"):
+            continue
         pp = _episode_paths(root, ep)
         os.makedirs(pp["work"], exist_ok=True)
         _atomic_write(pp["effective"], _effective_text(eff_by[ep["id"]]))
@@ -2831,47 +3596,65 @@ def cmd_render(a):
     for ep in sel:
         eid = ep["id"]
         pp = _episode_paths(root, ep)
+        mode = _episode_mode(ep)
         eff_sha = _sha1_file(pp["effective"])
         design_sha = _sha1_file(pp["design"])
         scenes_sha = _sha1_file(_resolved_scenes(root, ep))
         engine = (getattr(a, "engine", "") or "pil")
-        fp = _render_fingerprint(series, eff_sha, design_sha, scenes_sha, qa_mode, engine)
+        asset_hash = _episode_asset_hash(root, ep, anchor_state) if mode in ("footage", "hybrid") else ""
+        if mode in ("footage", "hybrid"):
+            fp = _sha({"v": 1, "mode": mode, "asset": asset_hash, "qaMode": qa_mode}, 16)
+        else:
+            fp = _render_fingerprint(series, eff_sha, design_sha, scenes_sha, qa_mode, engine)
         span = state["episodes"].get(eid) if isinstance(state["episodes"].get(eid), dict) else {}
         rec = span.get("render") if isinstance(span.get("render"), dict) else None
-        inputs_ok, why, gdata, inferred = _episode_render_inputs(series, root, ep, eff_sha, design_sha, scenes_sha)
+        inputs_ok, why, gdata, inferred = _episode_render_inputs(series, root, ep, eff_sha, design_sha, scenes_sha,
+                                                                anchor_state=anchor_state)
         fresh = False
-        # 已交付档（full）对快速档请求也算最新：full 是 quick 的超集。
-        # 反之 quick 的成片不能冒充 full：请求 full 时必须重渲/补全量 QA。
-        existing_mode = ""
-        if not getattr(a, "force", False) and inputs_ok:
-            if rec and rec.get("qaMode") in ("quick", "full") and rec.get("engine") == engine:
-                want_fp = _render_fingerprint(series, eff_sha, design_sha, scenes_sha, rec["qaMode"], engine)
-                if rec.get("fingerprint") == want_fp:
-                    existing_mode = rec["qaMode"]
-            if not existing_mode and engine == "pil" and inferred in ("quick", "full"):
-                existing_mode = inferred
-            fresh = existing_mode == "full" or existing_mode == qa_mode
+        if mode in ("footage", "hybrid"):
+            # 素材线 / hybrid：成片与 F 门禁新鲜 + state 记录的素材指纹一致即可复用（无 QA 档之分：--full 不影响素材线）
+            fresh = bool(not getattr(a, "force", False) and inputs_ok and rec
+                         and rec.get("fingerprint") == fp)
+        else:
+            # 已交付档（full）对快速档请求也算最新：full 是 quick 的超集。
+            # 反之 quick 的成片不能冒充 full：请求 full 时必须重渲/补全量 QA。
+            existing_mode = ""
+            if not getattr(a, "force", False) and inputs_ok:
+                if rec and rec.get("qaMode") in ("quick", "full") and rec.get("engine") == engine:
+                    want_fp = _render_fingerprint(series, eff_sha, design_sha, scenes_sha, rec["qaMode"], engine)
+                    if rec.get("fingerprint") == want_fp:
+                        existing_mode = rec["qaMode"]
+                if not existing_mode and engine == "pil" and inferred in ("quick", "full"):
+                    existing_mode = inferred
+                fresh = existing_mode == "full" or existing_mode == qa_mode
         if fresh:
             reused += 1
             results.append({"id": eid, "title": ep["title"], "status": "reused", "out": _rel(root, pp["out"]),
-                            "qaMode": qa_mode, "wall_s": 0.0, "log": ""})
-            print("   -- %s  已是最新（输入/QA 档一致），复用 %s" % (eid, _rel(root, pp["out"])))
+                            "qaMode": qa_mode, "wall_s": 0.0, "log": "", "mode": mode})
+            print("   -- %s  已是最新（输入/门禁一致），复用 %s" % (eid, _rel(root, pp["out"])))
             continue
-        cmd = _render_cmd(series, root, ep, pp, qa_mode, a)
+        if mode in ("footage", "hybrid"):
+            cmds = _footage_render_cmds(series, root, ep, pp, qa_mode, a)
+        else:
+            cmds = [_render_cmd(series, root, ep, pp, qa_mode, a)]
         log_p = os.path.join(root, SERIES_DIR, "logs", "%s-render.log" % eid)
         os.makedirs(os.path.dirname(log_p), exist_ok=True)
-        print("\n---- [series] %s 第%d集《%s》（%s QA）----" % (eid, ep["order"], ep["title"], qa_mode))
+        print("\n---- [series] %s 第%d集《%s》（%s QA / %s）----" % (eid, ep["order"], ep["title"], qa_mode, mode))
         t0 = time.time()
+        rc = 0
         try:
             with open(log_p, "w", encoding="utf-8", errors="replace") as lf:
-                lf.write("$ " + " ".join(cmd) + "\n\n")
-                lf.flush()
-                p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-            rc = p.returncode
+                for cmd in cmds:
+                    lf.write("$ " + " ".join(cmd) + "\n\n")
+                    lf.flush()
+                    p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+                    rc = p.returncode
+                    if rc != 0:
+                        break
         except OSError as e:
             rc = 1
             with open(log_p, "a", encoding="utf-8", errors="replace") as lf:
-                lf.write("\n[series] 启动 render.py 失败：%s\n" % e)
+                lf.write("\n[series] 启动子进程失败：%s\n" % e)
         wall = round(time.time() - t0, 1)
         tail = []
         try:
@@ -2883,11 +3666,14 @@ def cmd_render(a):
         if ok:
             okn += 1
             span = state["episodes"].setdefault(eid, {})
-            span["render"] = {"fingerprint": fp, "qaMode": qa_mode, "engine": engine,
+            span["render"] = {"fingerprint": fp, "qaMode": qa_mode,
+                             "engine": (mode if mode in ("footage", "hybrid") else engine),
                              "renderedAt": _now(), "out": _rel(root, pp["out"]), "wall_s": wall}
+            if mode in ("footage", "hybrid"):
+                span["assetHash"] = asset_hash
             _write_json(state_p, state)
         results.append({"id": eid, "title": ep["title"], "status": "rendered" if ok else "failed",
-                        "exit": rc, "out": _rel(root, pp["out"]), "qaMode": qa_mode,
+                        "exit": rc, "out": _rel(root, pp["out"]), "qaMode": qa_mode, "mode": mode,
                         "wall_s": wall, "log": _rel(root, log_p), "tail": tail})
         print("   %s 用时 %.1fs -> %s（日志 %s）" % ("OK" if ok else "FAIL", wall, pp["out"], _rel(root, log_p)))
         if not ok:
@@ -3456,10 +4242,15 @@ def cmd_verify(a):
 def _episode_state(series, root, anchor_state, ep):
     all_eps = _sorted_episodes(series)
     pp = _episode_paths(root, ep)
-    es = {"id": ep["id"], "order": ep["order"], "title": ep["title"],
-          "script": _rel(root, pp["script"]), "out": _rel(root, pp["out"]),
-          "scriptExists": os.path.isfile(pp["script"]),
-          "todo": _episode_todo(root, ep) if os.path.isfile(pp["script"]) else False,
+    mode = _episode_mode(ep)
+    is_asset = mode in ("footage", "hybrid")
+    foot_p = _episode_asset(root, ep, "footage.json") if is_asset else ""
+    ov_p = _episode_asset(root, ep, "overlay.json") if mode == "hybrid" else ""
+    script_exists = os.path.isfile(pp["script"]) or (isinstance(foot_p, str) and os.path.isfile(foot_p))
+    es = {"id": ep["id"], "order": ep["order"], "title": ep["title"], "mode": mode,
+          "script": _rel(root, pp["script"] if not is_asset else foot_p), "out": _rel(root, pp["out"]),
+          "scriptExists": script_exists,
+          "todo": _episode_todo(root, ep) if script_exists else False,
           "outExists": os.path.isfile(pp["out"]) and os.path.getsize(pp["out"]) > 0,
           "styleOk": None, "styleIssues": [], "overrides": [],
           "effectiveOk": False, "effectiveError": "", "renderState": "unknown",
@@ -3470,6 +4261,24 @@ def _episode_state(series, root, anchor_state, ep):
     es["styleOk"] = not res["issues"]
     es["styleIssues"] = res["issues"]
     es["overrides"] = res["paths"]
+    if is_asset:
+        # 素材线 / hybrid：没有 design / series-film / proposal；有效剧本 = footage.json（+ overlay.json）
+        es["effectiveOk"] = True
+        es["effectiveHash"] = _episode_asset_hash(root, ep, anchor_state)
+        es["assetOk"] = not res["issues"]
+        if not es["styleOk"]:
+            es["renderState"] = "blocked"
+            return es
+        fg, why_g = _footage_gates_of(root, ep)
+        ok, why, gdata, qa_mode = _episode_render_inputs(series, root, ep, "", "", "", anchor_state=anchor_state)
+        if ok:
+            es["renderState"] = "fresh"
+            es["qaMode"] = "full"
+            es["gatesCounts"] = _gates_counts(fg.get("gates") if isinstance(fg, dict) else None)
+        else:
+            es["renderState"] = "stale" if (es["outExists"] or gdata is not None) else "missing"
+            es["renderWhy"] = why
+        return es
     eff = None
     if es["scriptExists"]:
         try:
@@ -3489,7 +4298,8 @@ def _episode_state(series, root, anchor_state, ep):
     eff_sha = _sha1_file(pp["effective"])
     design_sha = _sha1_file(pp["design"])
     scenes_sha = _sha1_file(_resolved_scenes(root, ep))
-    ok, why, gdata, qa_mode = _episode_render_inputs(series, root, ep, eff_sha, design_sha, scenes_sha)
+    ok, why, gdata, qa_mode = _episode_render_inputs(series, root, ep, eff_sha, design_sha, scenes_sha,
+                                                    anchor_state=anchor_state)
     if ok:
         es["renderState"] = "fresh"
         es["qaMode"] = qa_mode
@@ -3520,6 +4330,11 @@ def _publish_state(root, series):
     miss = [f for f in files if not os.path.isfile(os.path.join(root, str(f)))]
     if miss:
         return {"status": "stale", "reason": "发布物料缺文件：%s（重跑 publish）" % "、".join(miss[:4])}
+    # 带校验清单（多平台/系列矩阵发布）时，清单也必须完整对得上：文件被改/成片变化即过期
+    if os.path.isfile(os.path.join(d, "series-publish-manifest.json")):
+        mv = verify_series_manifest(root, series)
+        if mv.get("state") != "verified":
+            return {"status": "stale", "reason": mv.get("reason") or "系列发布校验清单不一致", "manifest": mv}
     return {"status": "verified", "dir": _rel(root, d), "data": data}
 
 
@@ -3775,6 +4590,207 @@ def _series_description(series, rows):
     return "\n".join(lines).strip()
 
 
+def _series_platform_keys(series, override=""):
+    """系列发布矩阵平台键：--platforms > series.publish.platforms > format.platform > [bilibili]。"""
+    import publishkit as PK  # noqa: PLC0415
+    raw = str(override or "").strip()
+    if raw:
+        return PK._platform_keys(raw)
+    cfg = _publish_cfg(series)
+    if isinstance(cfg.get("platforms"), list) and cfg.get("platforms"):
+        return PK._platform_keys(cfg["platforms"])
+    plat = str(series["format"].get("platform") or "").strip()
+    if plat:
+        try:
+            return PK._platform_keys(plat)
+        except PK.PublishError:
+            return list(PK.MATRIX_PLATFORMS)
+    return ["bilibili"]
+
+
+def _series_publish_platforms(series, root, rows, total_dur, pub_dir, ast, fonts, override=""):
+    """为系列生成多平台发布物料（P1-8 系列侧）：每平台一本文案 + 封面 + 规格表 + 校验清单。
+    只生成到 out/publish/，不上传；封面沿用锚点调色板/字体。返回 (files, platform_doc, spec_path, manifest_path, covers)。"""
+    import publishkit as PK  # noqa: PLC0415
+    from PIL import Image  # noqa: PLC0415
+    import platforms as PLT  # noqa: PLC0415
+    keys = _series_platform_keys(series, override)
+    fmt = series["format"]
+    W, H, fps = int(fmt["video"]["width"]), int(fmt["video"]["height"]), int(fmt["video"]["fps"])
+    title = series["title"]
+    line_kind = "series"
+    chapters = []
+    acc = 0.0
+    for r in rows:
+        chapters.append(("第%02d集 · %s" % (r["ep"]["order"], r["ep"]["title"]), acc))
+        acc += round(r["duration"], 2)
+    base_desc = _series_description(series, [{"order": r["ep"]["order"], "title": r["ep"]["title"],
+                                             "duration": r["duration"]} for r in rows])
+    film_like = {"title": title, "lines": [{"kicker": "系列合集 · 共 %d 集" % len(rows),
+                                          "sub": _clip(series.get("brief") or "", 60)}],
+                 "publish": {"description": base_desc}}
+    # 话题候选：系列标题与各集标题切段（确定性启发式）
+    topics_all = []
+    for part in [title] + [r["ep"]["title"] for r in rows]:
+        for seg in re.split(r"[，。！？、：:;；·|—\-\s/]+", str(part or "")):
+            seg = seg.strip()
+            if 2 <= len(seg) <= 12 and seg not in topics_all:
+                topics_all.append(seg)
+    plat_dir = os.path.join(pub_dir, "series-platforms")
+    os.makedirs(plat_dir, exist_ok=True)
+    platform_doc, files, manifest_entries, covers_all = {}, [], [], {}
+    for key in keys:
+        spec_src = PK._platform_spec_block(key)
+        canonical = spec_src["id"]
+        ed = dict(PK.EDITORIAL.get(key) or {})
+        max_t = ed.get("title_max", 80)
+        title_cands = [title]
+        if key != "bilibili":
+            short = PK._short_title(title, max_t)
+            if short and short != title:
+                title_cands.append(short)
+        topics = ["#" + re.sub(r"\s+", "", t) for t in topics_all[:int(ed.get("topics_max", 5))]]
+        # 封面：按 platforms.py 画布尺寸；B 站沿用横屏尺寸，其余平台取各自画布；另对竖屏系列补 1080x1920
+        plan = []
+        sw, sh = int(spec_src["size"][0]), int(spec_src["size"][1])
+        plan.append(("cover-series-%s-%dx%d" % (key, sw, sh), (sw, sh), "%s · %s" % (spec_src.get("name") or key, spec_src.get("aspect") or "")))
+        if key == "bilibili" and fmt["layout"] == "portrait":
+            plan.append(("cover-series-bilibili-1080x1920", (1080, 1920), "BILIBILI · 9:16"))
+        covers = []
+        for name, size, kick in plan:
+            png = os.path.join(pub_dir, name + ".png")
+            jpg = os.path.join(pub_dir, name + ".jpg")
+            sa = spec_src.get("safe_area") if size[1] > size[0] else None
+            PK.render_cover(film_like, ast["design"], {"total": total_dur}, size, title_override=title,
+                            out_path=png, fonts=fonts, work=root, kicker=kick, safe_area=sa)
+            Image.open(png).convert("RGB").save(jpg, quality=92)
+            covers += [png, jpg]
+            files += [_rel(root, png), _rel(root, jpg)]
+            manifest_entries.append({"path": _rel(root, png), "sha256": _sha256_file(png), "bytes": os.path.getsize(png), "role": "cover", "platform": key})
+            manifest_entries.append({"path": _rel(root, jpg), "sha256": _sha256_file(jpg), "bytes": os.path.getsize(jpg), "role": "cover", "platform": key})
+        covers_all[key] = [_rel(root, c) for c in covers]
+        # 交付规格核对（G17 同口径）
+        try:
+            res = PLT.check_delivery(canonical, width=W, height=H, duration_s=total_dur)
+            delivery = {"ok": bool(res.get("ok")), "checked": True, "fails": res.get("fails") or [],
+                        "warns": res.get("warns") or [], "measured": {"width": W, "height": H, "duration_s": round(total_dur, 2)}}
+            wc = [w.get("code") for w in delivery["warns"]]
+            delivery["unverified"] = ["duration_limit_unverified"] if "duration_limit_unverified" in wc else []
+            delivery["verdict"] = ("pass_with_unverified" if (delivery["ok"] and delivery["unverified"]) else ("pass" if delivery["ok"] else "fail"))
+        except ValueError as exc:
+            delivery = {"ok": None, "checked": False, "checked_error": str(exc), "fails": [], "warns": [],
+                        "unverified": [], "verdict": "unchecked"}
+        if key == "bilibili":
+            desc = base_desc
+            if topics:
+                desc = desc.rstrip() + "\n\n" + " ".join(topics) + "\n"
+        else:
+            pub_film = {"publish": {"description": base_desc, "topics": [t.lstrip("#") for t in topics]}}
+            desc = PK._platform_description(key, title, pub_film, line_kind, 
+                                            [], chapters if ed.get("chapters_in_desc") else [], topics, ed)
+        doc = {"schema": SCHEMA, "kind": "series-platform", "seriesId": series["id"], "title": title,
+               "platform": key, "platform_id": canonical, "platform_name": spec_src["name"],
+               "title_candidates": title_cands, "description": desc, "topics": topics,
+               "chapters": [{"title": c, "start": round(t, 2)} for c, t in chapters],
+               "durationSeconds": round(total_dur, 2),
+               "episodes": [{"order": r["ep"]["order"], "id": r["ep"]["id"], "title": r["ep"]["title"],
+                             "duration": round(r["duration"], 2)} for r in rows],
+               "covers": covers_all[key], "spec": spec_src, "delivery": delivery,
+               "editorial": {"profile": key, "heuristic": True, "title_max_heuristic": max_t,
+                             "topics_max_heuristic": ed.get("topics_max", 5), "note": PK.EDITORIAL_NOTE},
+               "verification": {"schema": SCHEMA, "snapshotHash": _snapshot_hash(series, root),
+                                "anchorHash": ast.get("anchorHash") or "", "kind": "series-platform"},
+               "note": "本地生成发布物料，不自动上传、不调用平台 API；平台规格来自 platforms.py，编辑建议为启发式。"}
+        jp = os.path.join(plat_dir, key + "-series-publish.json")
+        mp = os.path.join(plat_dir, key + "-series-publish.md")
+        _atomic_write(jp, json.dumps(doc, ensure_ascii=False, indent=2))
+        md = ["# 《%s》%s 系列发布文案" % (title, doc["platform_name"]), "",
+              "- 平台规格：%s · %s · 来源 `%s`（%s）" % (spec_src.get("name"), spec_src.get("aspect"), spec_src.get("source"), spec_src.get("verified_at")),
+              "- 编辑档位：标题建议 ≤%s 字 / 话题 ≤%s 个（%s）" % (max_t, ed.get("topics_max", 5), PK.EDITORIAL_NOTE),
+              "- 交付核对：%s" % ("pass" if delivery.get("ok") else ("FAIL" if delivery.get("checked") else "未判定")),
+              "", "## 标题候选", ""] + ["- " + t for t in title_cands] + ["", "## 简介", "", desc, ""]
+        _atomic_write(mp, "\n".join(md))
+        platform_doc[key] = doc
+        files += [_rel(root, jp), _rel(root, mp)]
+        for path_p, role in ((jp, "series-platform-kit"), (mp, "series-platform-kit-md")):
+            manifest_entries.append({"path": _rel(root, path_p), "sha256": _sha256_file(path_p),
+                                     "bytes": os.path.getsize(path_p), "role": role, "platform": key})
+    # 单页规格表（系列版）
+    rows_md = ["| 平台 | 画布 | 画幅 | 时长上限 | source | verified_at | 交付核对 |", "|---|---|---|---|---|---|---|"]
+    for key in keys:
+        d = platform_doc[key]
+        s = d["spec"]
+        dv = d["delivery"].get("verdict") or "未判定"
+        if d["delivery"].get("unverified"):
+            dv += "（未核对：%s）" % ",".join(d["delivery"]["unverified"])
+        lim = "未核对" if s.get("max_duration_s") is None else ("%gs" % float(s["max_duration_s"]))
+        src = ("⚠️" + s["source"]) if s.get("source") == "inferred" else s.get("source")
+        rows_md.append("| %s（%s） | %dx%d | %s | %s | %s | %s | %s |" % (s["name"], key, int(s["size"][0]), int(s["size"][1]), s["aspect"], lim, src, s.get("verified_at"), dv))
+    spec_md = ["# 系列发布规格表 — 《%s》" % title, "",
+               "- 合集：`%s`（%s 档，%d 集，总时长 %.2fs）" % (series["id"], series["level"], len(rows), total_dur),
+               "- 交付画布：%dx%d@%d（%s）" % (W, H, fps, fmt["layout"]),
+               "- 快照：`%s` · 锚点：`%s`" % (_snapshot_hash(series, root), ast.get("anchorHash") or ""),
+               "- 数值来自 platforms.py（不编造官方规格）；安全区为经验值；编辑档位为启发式。", ""] + rows_md + ["",
+               "## 产物", ""]
+    for key in keys:
+        spec_md.append("- **%s**：`series-platforms/%s-series-publish.json/.md` · 封面 %s" % (platform_doc[key]["platform_name"], key, "、".join("`%s`" % os.path.basename(c) for c in covers_all[key])))
+    spec_md.append("")
+    spec_path = os.path.join(pub_dir, "publish-spec.md")
+    _atomic_write(spec_path, "\n".join(spec_md))
+    files.append(_rel(root, spec_path))
+    manifest_entries.append({"path": _rel(root, spec_path), "sha256": _sha256_file(spec_path), "bytes": os.path.getsize(spec_path), "role": "spec-sheet"})
+    manifest_entries.sort(key=lambda e: e["path"])
+    manifest = {"schema": SCHEMA, "kind": "series-publish-manifest", "generatedAt": _now(),
+                "title": title, "platforms": keys, "files": manifest_entries,
+                "verification": {"schema": SCHEMA, "snapshotHash": _snapshot_hash(series, root),
+                                 "anchorHash": ast.get("anchorHash") or "",
+                                 "episodes": [{"id": r["ep"]["id"], "sha256": _sha256_file(r["paths"]["out"])} for r in rows]},
+                "note": "系列发布物料校验清单：每文件 sha256+大小；合集快照变化即过期。"}
+    manifest_path = os.path.join(pub_dir, "series-publish-manifest.json")
+    _atomic_write(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
+    files += [_rel(root, spec_path), _rel(root, manifest_path)]
+    return files, platform_doc, spec_path, manifest_path, covers_all
+
+
+def verify_series_manifest(root, series):
+    """校验 series-publish-manifest.json 与当前快照/文件一致 -> {state, stale, reason}。只读。"""
+    pub = _publish_dir(root)
+    p = os.path.join(pub, "series-publish-manifest.json")
+    if not os.path.isfile(p):
+        return {"state": "missing", "stale": ["series-publish-manifest.json(缺失)"], "reason": "系列发布校验清单不存在"}
+    data = _load_json_tolerant(p)
+    if not isinstance(data, dict):
+        return {"state": "stale", "stale": ["series-publish-manifest.json(不可读)"], "reason": "系列发布校验清单不是合法 JSON"}
+    v = data.get("verification") if isinstance(data.get("verification"), dict) else {}
+    cur = _snapshot_hash(series, root)
+    stale = []
+    if str(v.get("snapshotHash") or "") != cur:
+        stale.append("series-publish-manifest.json(快照已变化)")
+    if str(v.get("anchorHash") or "") != _anchor_state(series, root).get("anchorHash"):
+        stale.append("series-publish-manifest.json(锚点已变化)")
+    eps = v.get("episodes") if isinstance(v.get("episodes"), list) else []
+    for e in eps:
+        if not isinstance(e, dict):
+            stale.append("series-publish-manifest.json(episodes 条目损坏)"); continue
+        pp = _episode_paths(root, next((x for x in _sorted_episodes(series) if x["id"] == e.get("id")), {"id": str(e.get("id"))}))
+        if not os.path.isfile(pp["out"]) or _sha256_file(pp["out"]) != e.get("sha256"):
+            stale.append("成片已变化/缺失：%s" % e.get("id"))
+    for ent in data.get("files") or []:
+        if not isinstance(ent, dict) or not ent.get("path"):
+            stale.append("series-publish-manifest.json(文件条目损坏)"); continue
+        fp = os.path.join(root, str(ent["path"]))
+        if not os.path.isfile(fp):
+            stale.append("%s(缺失)" % ent["path"])
+        elif ent.get("bytes") is not None and os.path.getsize(fp) != ent.get("bytes"):
+            stale.append("%s(大小已变化)" % ent["path"])
+        elif ent.get("sha256") and _sha256_file(fp) != ent.get("sha256"):
+            stale.append("%s(内容已变化)" % ent["path"])
+    if stale:
+        return {"state": "stale", "stale": stale,
+                "reason": "系列发布物料与校验清单不一致（重跑 python series.py publish）：%s" % "；".join(stale[:6])}
+    return {"state": "verified", "stale": [], "reason": ""}
+
+
 def cmd_publish(a):
     sp, root, series = _load_series(a.series)
     ast = _anchor_state(series, root)
@@ -3825,6 +4841,7 @@ def cmd_publish(a):
     files.append(_rel(root, os.path.join(pub, "series-index.md")))
     # 系列封面（复用 publishkit.render_cover；沿用锚点调色板/字体，不另造风格）
     covers = []
+    fonts = None
     if pubcfg.get("cover", True) and not getattr(a, "no_cover", False):
         _layout_env(series["format"]["layout"])
         try:
@@ -3834,18 +4851,34 @@ def cmd_publish(a):
                          "lines": [{"kicker": "系列合集 · 共 %d 集" % len(rows),
                                     "sub": _clip(series.get("brief") or "", 60)}]}
             fonts = PK._cover_font_paths(root, ast["design"])
-            for name, size in (("series-cover-bilibili-1920x1080", (1920, 1080)),
-                               ("series-cover-bilibili-1146x717", (1146, 717))):
+            cover_specs = [("series-cover-bilibili-1920x1080", (1920, 1080)),
+                           ("series-cover-bilibili-1146x717", (1146, 717))]
+            if series["format"]["layout"] == "portrait":
+                # 竖屏系列：保留旧 4 个 B 站横屏文件（向后兼容），另出 1080x1920 竖屏封面
+                cover_specs.append(("series-cover-portrait-1080x1920", (1080, 1920)))
+            for name, size in cover_specs:
                 png = os.path.join(pub, name + ".png")
                 jpg = os.path.join(pub, name + ".jpg")
                 PK.render_cover(film_like, ast["design"], {"total": total_dur}, size,
-                                title_override=series["title"], out_path=png, fonts=fonts, work=root)
+                                title_override=series["title"], out_path=png, fonts=fonts, work=root,
+                                kicker=("竖屏合集 · 9:16" if size[1] > size[0] else ""))
                 Image.open(png).convert("RGB").save(jpg, quality=92)
                 covers += [png, jpg]
                 files += [_rel(root, png), _rel(root, jpg)]
         except Exception as e:  # noqa: BLE001
             raise Failure("系列封面渲染失败：%s: %s（可设置 series.publish.cover=false 或加 --no-cover 跳过）"
                           % (type(e).__name__, e)) from e
+    # 多平台发布矩阵（P1-8）：series.publish.platforms 显式开启，或 CLI --platforms 显式指定
+    plat_doc, spec_path, manifest_path = {}, "", ""
+    plat_override = str(getattr(a, "platforms", "") or "").strip()
+    want_plat = bool(plat_override) or bool((pubcfg.get("platforms") or []))
+    if want_plat:
+        try:
+            pf, plat_doc, spec_path, manifest_path, p_covers = _series_publish_platforms(
+                series, root, rows, total_dur, pub, ast, fonts, plat_override)
+            files += pf
+        except Exception as e:  # noqa: BLE001
+            raise Failure("系列多平台发布物料生成失败：%s: %s" % (type(e).__name__, e)) from e
     # 发布 JSON / Markdown
     snap_hash = _snapshot_hash(series, root)
     payload = {
@@ -3862,6 +4895,12 @@ def cmd_publish(a):
                                        "sha256": _sha256_file(r["paths"]["out"])} for r in rows]},
         "note": "本地生成发布物料，不自动上传、不调用平台 API。",
     }
+    if plat_doc:
+        payload["platforms"] = {k: {"name": v.get("platform_name"), "covers": v.get("covers") or [],
+                                  "delivery": (v.get("delivery") or {}).get("verdict"),
+                                  "kit": "out/publish/series-platforms/%s-series-publish.json" % k} for k, v in plat_doc.items()}
+        payload["publishSpec"] = "out/publish/publish-spec.md"
+        payload["manifest"] = "out/publish/series-publish-manifest.json"
     _write_json(os.path.join(pub, "series-publish.json"), payload)
     _atomic_write(os.path.join(pub, "series-publish.md"), "# 《%s》系列发布文案\n\n%s\n" % (series["title"], description))
     state_p = os.path.join(root, SERIES_DIR, STATE_NAME)
@@ -3876,6 +4915,7 @@ def cmd_publish(a):
         gate_warn = "注意：当前快照尚未通过交付档验收（verify --strict --full-qa --review）；发布前请先补验收。"
     if getattr(a, "json", False):
         print(json.dumps({"ok": True, "dir": _rel(root, pub), "files": payload["files"],
+                          "platforms": sorted(plat_doc) if plat_doc else [],
                           "snapshotHash": snap_hash, "warning": gate_warn}, ensure_ascii=False))
         return 0
     print("== 已生成系列发布物料：%s" % pub)
@@ -3884,6 +4924,121 @@ def cmd_publish(a):
     if gate_warn:
         print("   " + gate_warn)
     print("   下一步：python series.py verify --strict --full-qa --review；交付摘要用 python series.py report")
+    return 0
+
+
+# ---------------------------------------------------------------- 从一集已验收成片反提锚点候选（P1-9）
+def build_anchor_candidate_from_episode(series, ep, root):
+    """只读：从一集已验收成片的 work/design.json + film.json 反提系列锚点候选（不改任何文件）。
+    返回候选 dict（含 anchorHash、design、source、diff 路径）；不满足「已验收」前置条件抛 NeedUser。"""
+    if _episode_mode(ep) != "draw":
+        raise NeedUser("反提锚点只支持 draw（零素材自绘）集：单集 %s 的 mode=%s 没有 design.json 可反提"
+                       % (ep["id"], _episode_mode(ep)))
+    pp = _episode_paths(root, ep)
+    if not os.path.isfile(pp["design"]):
+        raise NeedUser("单集 %s 缺 work/design.json：先完成该集提案/出片" % ep["id"])
+    design = _load_json_tolerant(pp["design"])
+    if not isinstance(design, dict):
+        raise NeedUser("单集 %s 的 work/design.json 不是合法 JSON 对象" % ep["id"])
+    if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
+        raise NeedUser("单集 %s 还没有成片：反提要求这一集已验收（先 render）" % ep["id"])
+    # 已验收 = 本集 gates 无 fail 且系列最近一次 verify 未 fail / 已通过
+    g, why_g = _gates_of(root, ep)
+    if g is None:
+        raise NeedUser("单集 %s 没有可读的门禁台账（%s）：反提要求这一集已验收" % (ep["id"], why_g))
+    item_fail = [str(it.get("id")) for it in g.get("items") or [] if isinstance(it, dict)
+                 and it.get("status") == "fail" and str(it.get("id")) not in ADVISORY_IDS]
+    if item_fail:
+        raise NeedUser("单集 %s 的门禁有 fail（%s）：反提要求这一集已验收通过" % (ep["id"], ",".join(item_fail)))
+    sg_p = os.path.join(root, SERIES_DIR, GATES_NAME)
+    sg = _load_json_tolerant(sg_p) if os.path.isfile(sg_p) else None
+    if isinstance(sg, dict):
+        if sg.get("passed") is False:
+            raise NeedUser("系列最近一次 verify 未通过：先把系列修到通过再反提（避免从有问题的集提取锚点）")
+        snap = _snapshot_hash(series, root)
+        if sg.get("snapshotHash") and str(sg.get("snapshotHash")) != snap:
+            raise NeedUser("单集 %s 验收后系列内容已变化（快照不一致）：先重跑 series.py verify 再反提" % ep["id"])
+    DK = _import_designkit(series)
+    # 反提候选：规整成系列锚点形状（id/画幅/去掉 target_sec），但保留被反提设计的其余字段
+    anchor = _normalize_anchor(design, series, "R")
+    bad = DK.validate_design(anchor)
+    if bad:
+        raise NeedUser("单集 %s 的 design.json 反提为锚点后未过校验：%s" % (ep["id"], "；".join(bad[:4])))
+    try:
+        DK.design_to_plan(anchor)
+    except Exception as e:  # noqa: BLE001
+        raise NeedUser("单集 %s 的 design.json 反提为锚点后无法解析成主题：%s" % (ep["id"], e)) from e
+    old = _anchor_state(series, root)
+    diff = []
+    if old.get("ok") and isinstance(old.get("design"), dict):
+        diff = _diff_paths(old["design"], anchor)[:20]
+    ep_info = {"id": ep["id"], "order": int(ep["order"]), "title": ep["title"]}
+    return {"anchor": anchor, "anchorHash": _anchor_hash(series, anchor), "diffPaths": diff,
+            "sourceEpisode": ep_info,
+            "source": {"episode": ep["id"], "designSha256": _sha256_file(pp["design"]),
+                       "scriptSha256": _sha256_file(pp["script"]), "outSha256": _sha256_file(pp["out"])}}
+
+
+def cmd_from_episode(a):
+    """只读反提 + 生成待人工确认的提案：写 series/proposal.json（draft，候选 R），绝不覆盖 series/style.json。"""
+    sp, root, series = _load_series(a.series)
+    ast = _anchor_state(series, root)
+    eps = _sorted_episodes(series)
+    by = {e["id"]: e for e in eps}
+    eid = str(a.from_episode or "").strip()
+    if eid not in by:
+        raise NeedUser("--from-episode=%r 不是合集里的集：现有 %s" % (eid, ",".join(e["id"] for e in eps)))
+    cand = build_anchor_candidate_from_episode(series, by[eid], root)
+    if getattr(a, "dry_run", False):
+        if getattr(a, "json", False):
+            print(json.dumps({"ok": True, "dryRun": True, "candidate": "R",
+                              "anchorHash": cand["anchorHash"], "sourceEpisode": cand["sourceEpisode"],
+                              "diffPaths": cand["diffPaths"], "design": cand["anchor"]}, ensure_ascii=False))
+        else:
+            print("== 反提候选（只读，未写盘）：来自单集 %s 的 design.json" % eid)
+            print("   候选 R  anchorHash=%s  与当前锚点差异 %d 项：%s"
+                  % (cand["anchorHash"], len(cand["diffPaths"]), "、".join(cand["diffPaths"][:8]) or "（无）"))
+        return 0
+    DK = _import_designkit(series)
+    pst = _proposal_state(root)
+    prev_rev = int(pst.get("rev") or 0) if pst.get("status") != "absent" else 0
+    rev = prev_rev + 1
+    revdir = os.path.join(root, SERIES_DIR, PROPOSALS_DIR_NAME, "rev%d" % rev)
+    os.makedirs(revdir, exist_ok=True)
+    cid = "R"
+    row = {"id": cid, "label": _clip("反提自 %s" % eid, 40), "pitch": "从单集 %s 的已验收设计反提的锚点候选（需人工确认）" % eid,
+           "design": cand["anchor"], "anchorHash": cand["anchorHash"],
+           "preview": {"sheet": "", "episodes": [], "frames": 0, "secs": 0.0},
+           "episodeDesigns": [], "diversity": {"min_n": 0, "detail": {}},
+           "source": cand["source"], "diffFromCurrent": cand["diffPaths"]}
+    payload = {
+        "schema": SCHEMA, "rev": rev, "parentRev": prev_rev or None, "at": _now(),
+        "status": "draft", "chosen": None,
+        "series": {"id": series["id"], "title": series["title"], "level": series["level"],
+                   "format": {"layout": series["format"]["layout"], "video": series["format"]["video"],
+                              "platform": series["format"].get("platform") or ""}},
+        "brief": str(series.get("brief") or ""), "briefText": str(series.get("brief") or ""),
+        "seed": None, "n": 1, "episodePreview": [], "wall_s": 0.0, "candidates": [row],
+        "compare": "", "unmatched": [], "preview": {"enabled": False, "framesPerEpisode": 0},
+        "fromEpisode": {"episode": eid, "source": cand["source"], "diffFromCurrent": cand["diffPaths"],
+                         "note": "只读反提：未自动覆盖 series/style.json；请人工核对候选 R 后 confirm --candidate R"},
+    }
+    _write_json(os.path.join(revdir, PROPOSAL_NAME), payload)
+    _write_json(os.path.join(root, SERIES_DIR, PROPOSAL_NAME), payload)
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": True, "rev": rev, "candidate": cid, "anchorHash": cand["anchorHash"],
+                          "sourceEpisode": cand["sourceEpisode"], "diffPaths": cand["diffPaths"],
+                          "styleTouched": False, "next": "python series.py confirm --candidate R"},
+                         ensure_ascii=False))
+        return 0
+    print("== 反提提案 rev%d：候选 R 来自单集 %s 的已验收 design.json" % (rev, eid))
+    print("   anchorHash=%s" % cand["anchorHash"])
+    if cand["diffPaths"]:
+        print("   与当前锚点差异（%d 项）：%s" % (len(cand["diffPaths"]), "、".join(cand["diffPaths"][:10])))
+    else:
+        print("   与当前锚点无差异")
+    print("   注意：series/style.json 未被覆盖；确认后才切换锚点（旧锚点自动备份）。")
+    print("   下一步：python series.py confirm --candidate R" + ("（当前已有锚点 %s，确认会备份旧锚点）" % ast.get("anchorHash") if ast.get("ok") else ""))
     return 0
 
 
@@ -3912,6 +5067,10 @@ def build_parser():
                 "  python series.py publish\n"))
     ap.add_argument("--series", default=SERIES_FILE, help="合集配置路径（默认 series.json）")
     ap.add_argument("--json", action="store_true", help="机读输出")
+    # 只读反提（P1-9）：也支持顶层写法 `python series.py --from-episode ep01 [--dry-run]`
+    ap.add_argument("--from-episode", default="", metavar="EPISODE",
+                    help="只读反提：从指定已验收集的 work/design.json+film.json 生成锚点候选（写提案待人工 confirm，绝不覆盖 style.json）")
+    ap.add_argument("--dry-run", action="store_true", help="配合 --from-episode：只打印候选与差异，不写任何文件")
     sub = ap.add_subparsers(dest="cmd")
     # new
     p = _common(sub.add_parser("new", help="创建合集目录、series.json 与分集 film.json 骨架"))
@@ -3961,6 +5120,10 @@ def build_parser():
     p.add_argument("--candidate", required=True, help="候选 id（A/B/C…）")
     p.add_argument("--by", default="user", help="确认人（默认 user）")
     p.set_defaults(func=cmd_confirm)
+    p = _common(sub.add_parser("from-episode", help="只读反提：从一集已验收成片的 design.json+film.json 生成锚点候选提案（不改 style.json）"))
+    p.add_argument("episode", help="已验收的集 id（如 ep01）")
+    p.add_argument("--dry-run", action="store_true", help="只读：只打印候选与差异，不写提案文件")
+    p.set_defaults(func=cmd_from_episode, from_episode="")
     p = _common(sub.add_parser("plan", help="从锚点派生每集 design.json / proposal.json / 有效剧本"))
     p.set_defaults(func=cmd_plan)
     # render
@@ -3994,8 +5157,9 @@ def build_parser():
     p.set_defaults(func=cmd_status)
     p = _common(sub.add_parser("report", help="只读：合集交付摘要（照抄 QC 报告数字）"))
     p.set_defaults(func=cmd_report)
-    p = _common(sub.add_parser("publish", help="生成系列封面/简介/分集索引/播放顺序（本地，不上传）"))
+    p = _common(sub.add_parser("publish", help="生成系列封面/简介/分集索引/播放顺序/多平台发布矩阵（本地，不上传）"))
     p.add_argument("--no-cover", action="store_true", help="跳过系列封面渲染")
+    p.add_argument("--platforms", default="", help="多平台发布矩阵（逗号分隔，如 douyin,xiaohongshu,bilibili；缺省读 series.publish.platforms / format.platform）")
     p.set_defaults(func=cmd_publish)
     return ap
 
@@ -4009,8 +5173,20 @@ def main(argv=None):
     ap = build_parser()
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
     if not getattr(a, "cmd", None):
+        if getattr(a, "from_episode", ""):
+            try:
+                return int(cmd_from_episode(a) or 0)
+            except NeedUser as e:
+                sys.stderr.write("[series] %s\n" % e)
+                return 2
+            except Failure as e:
+                sys.stderr.write("[series] %s\n" % e)
+                return 1
         ap.print_help()
         return 2
+    # 子命令 from-episode 的位置参数 episode -> 统一存进 a.from_episode
+    if getattr(a, "cmd", "") == "from-episode" and not getattr(a, "from_episode", ""):
+        a.from_episode = str(getattr(a, "episode", "") or "")
     try:
         return int(a.func(a) or 0)
     except NeedUser as e:
