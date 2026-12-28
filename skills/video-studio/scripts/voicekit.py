@@ -241,6 +241,34 @@ def is_edge_voice(name):
     return ("-" in n) and n.endswith("Neural")
 
 
+def is_local_backend(backend):
+    """是否是本地 TTS 后端名（"local" / "local:piper" / "local:kokoro" / 以 local 开头）。"""
+    b = str(backend or "").strip().lower()
+    return b == "local" or b.startswith("local:") or b.startswith("local_")
+
+
+def is_local_voice(name, backend="local"):
+    """本地 TTS 声线 id：非空、无空白/控制字符、长度 <= 128（如 zh_CN-huayan-medium、模型名）。
+
+    为什么不要求 edge 的 Neural 后缀：本地引擎的声线是模型/说话人名（piper 的
+    zh_CN-huayan-medium、kokoro 的 voice 名）。只在 tts.backend 显式写本地后端时放行，
+    edge 后端仍严格校验 edge voice id——避免写错声线时静默换人。
+    """
+    if not is_local_backend(backend):
+        return False
+    n = str(name or "").strip()
+    if not n or len(n) > 128:
+        return False
+    return all((ch.isalnum() or ch in "._-:@/+") for ch in n)
+
+
+def is_valid_voice(name, backend="edge"):
+    """按后端校验声线：edge 要求 edge voice id；本地后端接受本地声线 id。"""
+    if is_local_backend(backend):
+        return is_local_voice(name, backend)
+    return is_edge_voice(name)
+
+
 def _as_bool(v, default=False):
     if v is None:
         return default
@@ -431,7 +459,13 @@ _MIGRATE = (
 )
 
 
-def _bad_voice(field, value):
+def _bad_voice(field, value, backend="edge"):
+    if is_local_backend(backend):
+        return ValueError("%s = %r 不是合法的本地 TTS 声线 id（要求：非空、无空白/控制字符、"
+                          "长度 <= 128，例如 zh_CN-huayan-medium；本地后端由 film.json 的 "
+                          "tts.backend=%r 显式选择）。\n"
+                          "  本地后端未启用时默认仍要求 edge voice id（形如 zh-CN-YunxiNeural）。"
+                          % (field, value, str(backend)))
     return ValueError("%s = %r 不是 edge voice id，而 voicekit 从 D3 起已删掉 persona 身份表。\n%s"
                       % (field, value, _MIGRATE))
 
@@ -448,10 +482,10 @@ def _old_structure(script, sp, scalar=None):
         % ("；".join(bits) or "没有 design.audio.voice，也没有 lines[].voice / voice.map", _MIGRATE))
 
 
-def _validate_voice_map(field, vmap):
+def _validate_voice_map(field, vmap, backend="edge"):
     for kind, vid in vmap.items():
-        if not is_edge_voice(vid):
-            raise _bad_voice("%s[%r]" % (field, kind), vid)
+        if not is_valid_voice(vid, backend):
+            raise _bad_voice("%s[%r]" % (field, kind), vid, backend)
 
 
 def _fmt_num(v):
@@ -518,13 +552,17 @@ def voice_plan(script, style_plan=None):
         vmap.update(d_map)
         vmap.update(s_map)
         default = s_vid or d_vid or p_default
+    # 本地后端（P1-5）：tts.backend 显式写 "local" / "local:piper" / "local:kokoro" 时，
+    # 声线 id 放宽为本地引擎的声线/模型名（不再要求 Neural 后缀）；edge 后端校验不变。
+    _tts_sec = script.get("tts") if isinstance(script.get("tts"), dict) else {}
+    _backend = str(_tts_sec.get("backend") or "edge")
     for field, m in (("script.voice.map", s_map), ("tts.voice.map", t_map),
                      ("design.audio.voice.map", d_map), ("style_plan.voice.map", p_map)):
-        _validate_voice_map(field, m)
+        _validate_voice_map(field, m, _backend)
     for field, vid in (("script.voice.id", s_vid), ("tts.voice.id", t_vid),
                        ("design.audio.voice.id", d_vid), ("style_plan.voice.default", p_default)):
-        if vid and not is_edge_voice(vid):
-            raise _bad_voice(field, vid)
+        if vid and not is_valid_voice(vid, _backend):
+            raise _bad_voice(field, vid, _backend)
 
     scalar = script.get("voice")
     has_line_voice = any(isinstance(ln, dict) and ln.get("voice") for ln in lines)
@@ -570,8 +608,8 @@ def voice_plan(script, style_plan=None):
         raw_v = ln.get("voice")
         if raw_v not in (None, ""):
             voice = str(raw_v).strip()
-            if not is_edge_voice(voice):
-                raise _bad_voice("lines[%d].voice" % i, raw_v)
+            if not is_valid_voice(voice, _backend):
+                raise _bad_voice("lines[%d].voice" % i, raw_v, _backend)
             reasons.append("explicit:voice")
         else:
             mapped = vmap.get(kind, vmap.get("*"))
@@ -594,6 +632,8 @@ def voice_plan(script, style_plan=None):
         gain = float(VOICE_LOUDNESS.get(voice, 0.0)) + float(tone["gain_db"])
         if voice not in VOICE_LOUDNESS:
             reasons.append("unmeasured_voice")
+        if is_local_backend(_backend):
+            reasons.append("local_backend")
 
         rate_v = tone["rate_delta"] + rules["rate"]
         pitch_v = tone["pitch_delta"]
