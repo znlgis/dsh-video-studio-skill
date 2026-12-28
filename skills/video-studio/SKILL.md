@@ -91,7 +91,7 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 | 查某个脚本的完整参数与坑位 | [script-index.md](references/script-index.md) |
 | 竖屏（9:16）/ 亚像素推镜为何不采用 | [portrait-and-motion.md](references/portrait-and-motion.md) |
 
-**脚本入口**：`make.py`（一条命令）/ `render.py`（17 stage）/ `propose.py` / `intake.py` / `footage.py` / `hybrid.py`（形态 1）/ `compose.py`（形态 3）。完整表见 [script-index.md](references/script-index.md)。
+**脚本入口**：`make.py`（一条命令）/ `render.py`（17 stage）/ `propose.py` / `intake.py` / `footage.py` / `hybrid.py`（形态 1）/ `compose.py`（形态 3）/ `series.py`。完整表见 [script-index.md](references/script-index.md)。
 
 ## 高频分支（细节都在对应 reference）
 

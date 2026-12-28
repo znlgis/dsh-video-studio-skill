@@ -1,5 +1,7 @@
 # 八阶段管线规格
 
+> **多集合集（系列）**：`series.py` 在单集管线之上增加系列层（一次确认风格锚点、每集派生、S1–S5 系列门禁、系列评审包与发布物料）；完整流程、`series.json` 字段、三档覆盖白名单与门禁判据见 [series.md](series.md)。单集八阶段仍按本文执行，系列层不改变单集管线。
+
 ## P0 定基准（先写文档，再写代码）
 
 一份 `CONVENTIONS.md` 锁死所有换算，全项目只引用它：
@@ -142,6 +144,10 @@ myfilm/
   out/
     film.mp4
 ```
+
+### 合集（系列）目录约定
+
+合集根目录用 `series.json` 描述集序/格式/档位/QA 阈值；每集是独立的单集工程（`episodes/<id>/film.json`，`plan` 派生的 `work/design.json` + `work/series-film.json` + `work/proposal.json`，`render.py` 产物与单集 QC 报告），系列级产物在 `series/`（`style.json` 锚点、`proposal.json`、`proposals/rev<N>/`、`gates.json`、`QC-REPORT.md`、`review/`、`state.json`）与 `out/publish/`。完整目录树与命令流程见 [series.md](series.md)。
 
 ## 多 agent 并行分工（长片适用）
 

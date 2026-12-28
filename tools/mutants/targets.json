@@ -1061,21 +1061,21 @@
    "name": "R1 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3702"
+   "where": "render.py:3715"
   },
   {
    "id": "ledger:G15",
    "name": "G15 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3762"
+   "where": "render.py:3775"
   },
   {
    "id": "ledger:G14",
    "name": "G14 账本判据",
    "fn": "",
    "kind": "ledger",
-   "where": "render.py:3820"
+   "where": "render.py:3833"
   },
   {
    "id": "ledger:G4",

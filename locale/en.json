@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Video studio",
-    "description": "Two production lines for Chinese videos: cut licensed footage to a script when you have it, otherwise draw every frame in code. Both use edge-tts measured timelines, sample-level mixing and ledgered QA gates. Covers promos, documentaries, report-to-video, narrated subtitles and A/V sync fixes."
+    "description": "Two production lines for Chinese videos: cut licensed footage to a script when you have it, otherwise draw every frame in code. Both use edge-tts measured timelines, sample-level mixing and ledgered QA gates. Also supports multi-episode series (one style anchor, derived episodes, S1-S5 series gates). Covers promos, documentaries, report-to-video, narrated subtitles, A/V sync fixes and series."
   }
 }

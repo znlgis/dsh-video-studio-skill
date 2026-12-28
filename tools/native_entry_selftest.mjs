@@ -1,9 +1,10 @@
 /**
  * native_entry_selftest.mjs — providers/native-entry.js 的 Node 桩自检（不需要 DSH 运行时）。
  *
- * 覆盖：配置容错、可选服务缺失降级、tools/commands 注册与释放、手写 ToolDefinition 形状、
+ * 覆盖：配置容错、可选服务缺失降级、tools 注册与释放、手写 ToolDefinition 形状、
  * 结果有界与严格 JSON、runManagedProcess 的真实超时/取消/输出上限/环境白名单、
- * video_status / video_next / video_evidence / video_preview 的失败与成功路径、命令文本。
+ * video_status / video_next / video_evidence / video_preview / video_experiment 的失败与成功路径。
+ * 斜杠命令（/video-status、/video-next）已移除：本自检断言不再注册任何命令。
  *
  * 这不是宿主验证：真实 DSH 0.4.0-rc.1 的注册/执行契约由 tools/native_entry_host_check.mjs
  * 单独验证（读不到宿主时为 SKIP，未执行不等于通过）。
@@ -72,13 +73,11 @@ function makeServiceStub(name, registry, failOn = null) {
 
 function makeStubCtx(wdRoot) {
   const tools = new Map();
-  const commands = new Map();
   const ctx = {
     workingDirectory: { get: () => wdRoot, host: () => undefined },
     tools: makeServiceStub("tools", tools),
-    commands: makeServiceStub("commands", commands),
   };
-  return { ctx, tools, commands };
+  return { ctx, tools };
 }
 
 function makeRunner(handler) {
@@ -202,15 +201,14 @@ async function main() {
       await noCtx.dispose();
       const emptyHandle = mod.applyNative({}, {});
       eq(emptyHandle.status, "unavailable", "空 ctx 无服务时 unavailable");
-      check(emptyHandle.warnings.length >= 2, "缺少 tools 与 commands 各有一条告警");
+      check(emptyHandle.warnings.length >= 1 && emptyHandle.warnings.some((w) => w.includes("ctx.tools")), "缺少 tools 有明确告警");
+      eq("commands" in emptyHandle, false, "handle 不再暴露 commands 字段（斜杠命令已移除）");
       const disabledHandle = mod.applyNative(makeStubCtx(project).ctx, { enabled: false });
       eq(disabledHandle.status, "disabled", "enabled:false => disabled");
       eq(disabledHandle.tools.length, 0, "disabled 不注册工具");
-      const toolsOnly = makeStubCtx(project); delete toolsOnly.ctx.commands;
-      const h = mod.applyNative(toolsOnly.ctx, {}, { runner: standardFakeRunner() });
-      eq(h.tools.length, mod.NATIVE_TOOL_NAMES.length, "缺 commands 仍注册全部约定工具");
-      eq(h.commands.length, 0, "缺 commands 不注册命令");
-      check(h.warnings.some((w) => w.includes("ctx.commands")), "缺 commands 有告警");
+      const h = mod.applyNative(makeStubCtx(project).ctx, {}, { runner: standardFakeRunner() });
+      eq(h.tools.length, mod.NATIVE_TOOL_NAMES.length, "正常上下文注册全部约定工具");
+      check(h.warnings.length === 0, "正常注册无告警");
       await h.dispose();
     }
 
@@ -219,9 +217,10 @@ async function main() {
       const stub = makeStubCtx(project);
       const runner = standardFakeRunner();
       const handle = mod.applyNative(stub.ctx, {}, { runner });
-      eq(handle.status, "registered", "有 tools/commands 服务 => registered");
+      eq(handle.status, "registered", "有 tools 服务 => registered");
       eq(JSON.stringify(handle.tools), JSON.stringify(mod.NATIVE_TOOL_NAMES), "注册全部约定的工具名");
-      eq(JSON.stringify(handle.commands), JSON.stringify(mod.NATIVE_COMMAND_NAMES), "注册 2 个约定的命令名");
+      eq("commands" in handle, false, "handle 不暴露 commands 字段");
+      eq("commands" in handle.getState(), false, "getState() 不再包含 commands（斜杠命令已移除）");
       for (const [name, def] of stub.tools) {
         check(typeof def.description === "string" && def.description.length > 20, name + " 有工具描述");
         check(def.parameters && def.parameters.type === "object" && def.parameters.properties, name + " 有参数 JSON Schema");
@@ -232,7 +231,6 @@ async function main() {
       check(Array.isArray(rendered) && rendered[0]?.type === "text" && JSON.parse(rendered[0].text).text === "x", "output.render 返回 text ContentBlock");
       await handle.dispose();
       eq(stub.tools.size, 0, "dispose 后工具全部注销");
-      eq(stub.commands.size, 0, "dispose 后命令全部注销");
       eq(handle.status, "disposed", "dispose 后状态 disposed");
       check(Array.isArray(handle.getState().warnings), "getState() 可机读");
       await handle.dispose();
@@ -240,15 +238,11 @@ async function main() {
     }
     {
       const tools = new Map();
-      const commands = new Map();
-      const ctx = {
-        tools: makeServiceStub("tools", tools, "video_next"),
-        commands: makeServiceStub("commands", commands, "video-next"),
-      };
+      const ctx = { tools: makeServiceStub("tools", tools, "video_next") };
       const h = mod.applyNative(ctx, {}, { runner: standardFakeRunner() });
       eq(h.tools.length, mod.NATIVE_TOOL_NAMES.length - 1, "一个工具注册失败时其余约定工具仍注册");
-      eq(h.commands.length, 1, "一个命令注册失败时另一个仍注册");
-      check(h.warnings.some((w) => w.includes("video_next")) && h.warnings.some((w) => w.includes("video-next")), "注册失败有明确告警");
+      eq("commands" in h, false, "部分失败场景 handle 也不暴露 commands");
+      check(h.warnings.some((w) => w.includes("tools.video_next")) && !h.warnings.some((w) => w.includes("video-next")), "工具注册失败有明确告警（不出现已移除命令的告警）");
       await h.dispose();
     }
 
@@ -473,42 +467,14 @@ async function main() {
       runnerState.mode = "ok";
     }
 
-    /* ---------- 9. 命令：直接返回文本、不进模型消息（桩层验证） ---------- */
-    {
-      const inv = { agent: { session: {} }, rawInput: "", signal: new AbortController().signal, attachments: [] };
-      runnerState.mode = "ok";
-      const statusCmd = stub.commands.get("video-status");
-      const res = await statusCmd.handler(inv);
-      eq(res.kind, "success", "/video-status 成功时 kind=success");
-      check(typeof res.text === "string" && res.text.includes("intake") && res.text.includes("唯一下一步"), "/video-status 文本包含步骤与下一步");
-      check(res.text.length <= 2401, "/video-status 文本有界");
-      const nextCmd = stub.commands.get("video-next");
-      const res2 = await nextCmd.handler(inv);
-      eq(res2.kind, "success", "/video-next 成功时 kind=success");
-      check(res2.text.includes("命令：") && res2.text.includes(nextPayload().cmd), "/video-next 文本含原样命令");
-      const quoted = await nextCmd.handler({ ...inv, rawInput: '  "' + project + '"  ' });
-      eq(quoted.kind, "success", "命令 rawInput 支持带引号的项目目录");
-      runnerState.mode = "enoent";
-      const errRes = await statusCmd.handler(inv);
-      eq(errRes.kind, "error", "状态读取失败时命令 kind=error");
-      check(errRes.text.includes("python_unavailable") && errRes.text.includes("静态事实"), "失败文本带 code 与静态事实");
-      const badInput = await nextCmd.handler({ ...inv, rawInput: "x".repeat(2000) });
-      eq(badInput.kind, "error", "过长的项目目录输入返回 kind=error 而不抛错");
-      const noInput = await nextCmd.handler(undefined);
-      eq(noInput.kind, "error", "缺失 invocation 也容错返回 error 文本");
-      runnerState.mode = "ok";
-      check(typeof mod.formatStatusText({ ok: false, code: "x", message: "y" }) === "string", "formatStatusText 容错失败结果");
-      check(typeof mod.formatNextText({ ok: false, code: "x", message: "y" }) === "string", "formatNextText 容错失败结果");
-    }
     await handle.dispose();
     eq(stub.tools.size, 0, "stub handle.dispose 清空工具");
-    eq(stub.commands.size, 0, "stub handle.dispose 清空命令");
+    check(typeof mod.createVideoStudioCommands === "undefined" && typeof mod.NATIVE_COMMAND_NAMES === "undefined", "命令工厂/命令名常量已从模块导出移除");
 
     /* ---------- 10. 模拟 ctx.inject + ctx.effect 的 Cordis 清理路径 ---------- */
     {
       const tools = new Map();
-      const commands = new Map();
-      const services = { tools: makeServiceStub("tools", tools), commands: makeServiceStub("commands", commands) };
+      const services = { tools: makeServiceStub("tools", tools) };
       const injectLog = [];
       const ctx = {
         workingDirectory: { get: () => project, host: () => undefined },
@@ -525,20 +491,18 @@ async function main() {
         effect(fn) { return fn(); },
       };
       const h = mod.applyNative(ctx, {}, { runner: standardFakeRunner() });
-      eq(JSON.stringify(injectLog), JSON.stringify(["tools", "commands"]), "tools/commands 分别通过 ctx.inject 注入");
+      eq(JSON.stringify(injectLog), JSON.stringify(["tools"]), "只通过 ctx.inject 注入 tools 服务（不再注入 commands）");
       eq(tools.size, mod.NATIVE_TOOL_NAMES.length, "inject 路径注册全部约定工具");
-      eq(commands.size, 2, "inject 路径注册 2 个命令");
+      eq("commands" in h, false, "inject 路径 handle 不包含 commands");
       eq(h.status, "registered", "inject 路径 handle 状态 registered");
       await h.dispose();
       eq(tools.size, 0, "inject 路径 handle.dispose 清理工具");
-      eq(commands.size, 0, "inject 路径 handle.dispose 清理命令");
     }
     /* ---------- 11. 远程执行主机保护（不误读本机） ---------- */
     {
       const remoteCtx = {
         workingDirectory: { get: () => project, host: () => ({ id: "host-remote", cwd: project }) },
         tools: makeServiceStub("tools", new Map()),
-        commands: makeServiceStub("commands", new Map()),
       };
       const h = mod.registerVideoStudioHost(remoteCtx, {}, { runner: standardFakeRunner() });
       await h.dispose();

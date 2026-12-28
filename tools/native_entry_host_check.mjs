@@ -1,14 +1,14 @@
 /**
  * native_entry_host_check.mjs — 在真实 DSH 安装上验 providers/native-entry.js（不是桩）。
  *
- * 做法：从正在运行的安装里 import 真 cordis、dsh-tools、dsh-commands、dsh-tool-registry-native，
- * 用最少的 systemPrompt 服务桩挂起真 ToolRuntime + 真 NativeToolRegistry + 真 CommandRuntime，
+ * 做法：从正在运行的安装里 import 真 cordis、dsh-tools、dsh-tool-registry-native，
+ * 用最少的 systemPrompt 服务桩挂起真 ToolRuntime + 真 NativeToolRegistry，
  * 调 applyNative()，然后走宿主自己的注册表/流水线验证：
- *   - NATIVE_TOOL_NAMES 的全部工具真的可见（ctx.tools.get / getAll），NATIVE_COMMAND_NAMES 的命令真的 discovery 得到；
- *   - ctx.tools.execute() 能执行 video_status / video_next / video_evidence，返回规范 value；
+ *   - NATIVE_TOOL_NAMES 的全部工具真的可见（ctx.tools.get / getAll）；
+ *   - ctx.tools.execute() 能执行 video_status / video_next / video_evidence / video_preview / video_experiment，返回规范 value；
  *   - 参数错误由宿主变成 isError 结果；
- *   - CommandRuntime.execute() 记录 command/run + command/done 并返回可直接渲染的文本；
- *   - handle.dispose() 后工具与命令全部消失。
+ *   - handle.dispose() 后工具全部消失。
+ * 斜杠命令（/video-status、/video-next）已移除：本脚本不再加载 dsh-commands 或验证命令。
  * 不写 profile、不启动 GUI、不读任何密钥/配置；只在系统临时目录建只读夹具工程。
  *
  * 退出码（与 host_contract_check / ci_check 同口径）：
@@ -85,10 +85,8 @@ async function main() {
   const scopeDir = resolve(installDir, "..");
   const cordis = await loadHostModule(join(scopeDir, "cordis", "lib", "index.js"), "cordis");
   const toolsMod = await loadHostModule(join(scopeDir, "dsh-tools", "lib", "index.js"), "dsh-tools");
-  const commandsMod = await loadHostModule(join(scopeDir, "dsh-commands", "lib", "index.js"), "dsh-commands");
   const nativeMod = await loadHostModule(join(scopeDir, "dsh-tool-registry-native", "lib", "index.js"), "dsh-tool-registry-native");
   const toolsManifest = JSON.parse(await readFile(join(scopeDir, "dsh-tools", "package.json"), "utf8"));
-  const commandsManifest = JSON.parse(await readFile(join(scopeDir, "dsh-commands", "package.json"), "utf8"));
   const plugin = await loadHostModule(join(ROOT, "providers", "native-entry.js"), "providers/native-entry.js");
 
   // 只提供 ToolsService 构造/注册所需的 systemPrompt 最小接口；不挂完整 SystemPrompt（它依赖 sessionProjections）。
@@ -100,11 +98,8 @@ async function main() {
   });
   await ctx.plugin(toolsMod.default);
   await ctx.plugin(nativeMod);
-  await ctx.plugin(commandsMod.default);
   const tools = await waitFor(() => ctx.get("tools"), 5000);
   check(tools !== undefined, "真 ToolRuntime 没有挂到 ctx.tools");
-  const commands = await waitFor(() => ctx.get("commands"), 5000);
-  check(commands !== undefined, "真 CommandRuntime 没有挂到 ctx.commands");
 
   // 临时夹具工程：用 bundled fixture design/film 做真实试渲，out/ 放哨兵确认不覆盖。
   const fixture = await mkdtemp(join(tmpdir(), "vs-native-host-"));
@@ -117,20 +112,19 @@ async function main() {
     await copyFile(join(ROOT, "skills/video-studio/assets/film.json"), join(project, "film.json"));
     await writeFile(join(project, "out/film.mp4"), "HOST-CHECK-ORIGINAL-FINAL", "utf8");
     // 用真 workingDirectory 形状：提供服务的 get(session) 返回夹具根；session 只作键。
-    const cmdEvents = [];
-    const fakeSession = { id: "host-check-session", append(type, payload) { cmdEvents.push({ type, payload }); } };
+    const fakeSession = { id: "host-check-session" };
     ctx.provide("workingDirectory", { get: (session) => session === fakeSession ? project : undefined, host: () => undefined });
     const rawConfig = {};
     handle = plugin.applyNative(ctx, rawConfig);
-    const ready = await waitFor(() => tools.get("video_status") && commands.find(undefined, "video-status"), 8000);
-    check(ready !== undefined, "applyNative 后真工具注册表在 8s 内没有出现 video_status / video-status；handle=" + JSON.stringify(handle.getState()));
+    const ready = await waitFor(() => tools.get("video_status"), 8000);
+    check(ready !== undefined, "applyNative 后真工具注册表在 8s 内没有出现 video_status；handle=" + JSON.stringify(handle.getState()));
     eq(handle.status, "registered", "handle.status 应为 registered");
     const names = tools.getAll().map((t) => t.name).sort();
-    eq(JSON.stringify(names), JSON.stringify([...plugin.NATIVE_TOOL_NAMES].sort()), "ctx.tools 可见工具恰为 4 个约定工具");
-    const descriptors = commands.list(undefined);
-    eq(JSON.stringify(descriptors.map((d) => d.name).sort()), JSON.stringify([...plugin.NATIVE_COMMAND_NAMES].sort()), "CommandRuntime.list 返回 2 个约定命令描述符");
-    const statusDef = tools.get("video_status");
-    check(descriptors.every((d) => typeof d.description === "string" && d.description.length > 0), "命令描述符带非空 description");
+    eq(JSON.stringify(names), JSON.stringify([...plugin.NATIVE_TOOL_NAMES].sort()), "ctx.tools 可见工具恰为 5 个约定工具");
+    eq("commands" in handle, false, "handle 不暴露 commands 字段（斜杠命令已移除）");
+    check(typeof tools.get("video_status")?.execute === "function", "video_status 工具存在且有 execute");
+    eq(typeof plugin.createVideoStudioCommands, "undefined", "命令工厂 createVideoStudioCommands 已移除");
+    eq(typeof plugin.NATIVE_COMMAND_NAMES, "undefined", "NATIVE_COMMAND_NAMES 已移除");
     const schemaCheck = [];
     for (const name of plugin.NATIVE_TOOL_NAMES) {
       const def = tools.get(name);
@@ -238,27 +232,7 @@ async function main() {
       notes.push("experiment: run 未通过 filmcheck/precheck，apply 未执行（符合门禁）");
     }
 
-    // 5) 真 CommandRuntime.execute：/video-status、/video-next；事件是 command/run + command/done，不产生模型消息。
-    const fakeAgent = { session: fakeSession };
-    const cmdSignal = new AbortController().signal;
-    const cmd1 = await commands.execute(fakeAgent, "/video-status", [], cmdSignal);
-    check(cmd1 !== undefined && cmd1.result.kind === "success", "/video-status 经真 CommandRuntime 执行成功：" + JSON.stringify(cmd1?.result).slice(0, 300));
-    check(typeof cmd1.result.text === "string" && cmd1.result.text.includes("video-studio 状态") && cmd1.result.text.includes(sv.state.step), "/video-status 文本包含真实步骤（" + JSON.stringify(cmd1?.result?.text).slice(0, 500) + "）");
-    check(cmd1.result.text.length <= 2500, "/video-status 文本有界");
-    eq(JSON.stringify(cmdEvents.map((e) => e.type)), JSON.stringify(["command/run", "command/done"]), "命令只追加 command/run + command/done 两个日志事件（不是模型消息）");
-    eq(cmdEvents[1].payload.kind, "success", "command/done 记录 success");
-    const cmdEventsBefore = cmdEvents.length;
-    const cmd2 = await commands.execute(fakeAgent, "/video-next", [], cmdSignal);
-    check(cmd2 !== undefined && cmd2.result.kind === "success" && cmd2.result.text.includes(nextRes.value.command), "/video-next 经真 CommandRuntime 执行并返回下一步命令");
-    eq(cmdEvents.length - cmdEventsBefore, 2, "第二次命令再追加一对生命周期事件");
-    const withInput = await commands.execute(fakeAgent, "/video-status " + project, [], cmdSignal);
-    check(withInput !== undefined && withInput.result.kind === "success", "/video-status 可带显式项目目录（rawInput）");
-    const unknownCmd = await commands.execute(fakeAgent, "/video-nope", [], cmdSignal);
-    eq(unknownCmd, undefined, "未知命令不被注册表接纳");
-    const cmdBad = await commands.execute(fakeAgent, "/video-next " + "x".repeat(2000), [], cmdSignal);
-    check(cmdBad !== undefined && cmdBad.result.kind === "error", "过长输入返回 command error 而非崩溃");
-
-    // 6) 重复注册同名命令由真 CommandRuntime 拒绝，并只影响该实例（applyNative 必须捕获并告警）。
+    // 5) 重复注册同名工具由真 ToolRegistry 拒绝，并只影响该实例（applyNative 必须捕获并告警）。
     const duplicate = plugin.applyNative(ctx, {});
     await waitFor(() => duplicate.getState().warnings.some((w) => w.includes("already registered")) || duplicate.status === "registered", 3000);
     check(duplicate.warnings.length > 0, "第二实例同名注册冲突必须反映在 warnings（" + JSON.stringify(duplicate.warnings).slice(0, 300) + "）");
@@ -271,11 +245,9 @@ async function main() {
     handle = undefined;
     const after = tools.getAll().map((t) => t.name).filter((n) => n.startsWith("video_"));
     eq(after.length, 0, "handle.dispose() 后 ctx.tools.getAll() 不再含 video_* 工具（实际 " + JSON.stringify(after) + "）");
-    eq(commands.find(undefined, "video-status"), undefined, "handle.dispose() 后 video-status 命令已注销");
-    eq(commands.find(undefined, "video-next"), undefined, "handle.dispose() 后 video-next 命令已注销");
     // 释放后新加载的注册不应复活；再 apply 一次应可重新注册（服务重载/插件重启用场景）。
     const again = plugin.applyNative(ctx, rawConfig);
-    const readyAgain = await waitFor(() => tools.get("video_status") && commands.find(undefined, "video-status"), 5000);
+    const readyAgain = await waitFor(() => tools.get("video_status"), 5000);
     check(readyAgain !== undefined && again.status === "registered", "dispose 后可重新 applyNative 注册");
     await again.dispose();
 
@@ -291,21 +263,18 @@ async function main() {
     ctxEntry.provide("workingDirectory", { get: (session) => session === fakeSession ? project : undefined, host: () => undefined });
     await ctxEntry.plugin(toolsMod.default);
     await ctxEntry.plugin(nativeMod);
-    await ctxEntry.plugin(commandsMod.default);
     const entryTools = await waitFor(() => ctxEntry.get("tools"), 5000);
-    const entryCommands = await waitFor(() => ctxEntry.get("commands"), 5000);
-    check(entryTools !== undefined && entryCommands !== undefined, "集成入口 Context 缺真 tools/commands 服务");
+    check(entryTools !== undefined, "集成入口 Context 缺真 tools 服务");
     entryMod.apply(ctxEntry, { native: { enabled: true, timeoutMs: 5000 } });
-    const entryReady = await waitFor(() => entryTools.get("video_status") && entryCommands.find(undefined, "video-status"), 8000);
-    check(entryReady !== undefined, "index.apply 后真宿主没有自动注册 video_status/video-status（检查 attachNative 动态 import）");
+    const entryReady = await waitFor(() => entryTools.get("video_status"), 8000);
+    check(entryReady !== undefined, "index.apply 后真宿主没有自动注册 video_status（检查 attachNative 动态 import）");
     eq(providers.length, 1, "index.apply 在注册原生入口的同时仍注册技能 provider");
     eq(JSON.stringify(entryTools.getAll().map((t) => t.name).filter((n) => n.startsWith("video_")).sort()), JSON.stringify([...plugin.NATIVE_TOOL_NAMES].sort()), "index.apply 后可见的 video_* 工具恰为约定的全部工具");
-    eq(entryCommands.find(undefined, "video-next") !== undefined, true, "index.apply 后 video-next 命令已注册");
     try { await ctxEntry.fiber?.dispose?.(); } catch { /* 尽力清理 */ }
 
-    console.log("PASS 原生入口宿主验证：DSH " + cliManifest.version + "（dsh-tools " + toolsManifest.version + " / dsh-commands " + commandsManifest.version
+    console.log("PASS 原生入口宿主验证：DSH " + cliManifest.version + "（dsh-tools " + toolsManifest.version
       + " / cordis " + (await readFile(join(scopeDir, "cordis/package.json"), "utf8").then((t) => JSON.parse(t).version).catch(() => "?")) + "）"
-      + "：真 Cordis Context + ToolRuntime + NativeToolRegistry + CommandRuntime 上注册 " + plugin.NATIVE_TOOL_NAMES.length + " 工具/" + plugin.NATIVE_COMMAND_NAMES.length + " 命令，经宿主流水线执行 status/next/evidence/preview/experiment/review/history 与两条命令；index.apply 自动接入已验证；"
+      + "：真 Cordis Context + ToolRuntime + NativeToolRegistry 上注册 " + plugin.NATIVE_TOOL_NAMES.length + " 工具（无斜杠命令），经宿主流水线执行 status/next/evidence/preview/experiment/review/history；index.apply 自动接入已验证；"
       + checks + " 条断言通过；" + notes.join("；"));
     return 0;
   } finally {

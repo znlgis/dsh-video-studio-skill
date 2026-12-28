@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.5.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.6.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -9,7 +9,7 @@
 >
 > Coverage note: this page covers the core pipeline (intake -> proposal -> render -> QA). It does
 > **not** duplicate the Chinese-only sections on the footage line, hybrid orchestration, G16 cost
-> routing, review packets or edit hand-off; read README.md for those.
+> routing, review packets, edit hand-off or the multi-episode series layer; read README.md for those.
 
 **A DeepSeek Harness skill plugin: two production lines for Chinese-language video. If you have
 footage, cut it (footage mode). If you do not, draw every frame in code.**
@@ -43,6 +43,7 @@ whole production pipeline comes along with the skill into every session.
 | The machine picks the style and you never took part | **Proposal first**: `propose.py` shows N candidates (each with a still contact sheet + design distance); only `--confirm` freezes `design.json` |
 | Every video looks the same | The design DSL samples live (fresh nonce each time) + candidates differ in >=2 dimensions + base-hue divergence + a **cross-film dedupe ledger** |
 | Appearance limited to a few templates | No built-in style table: continuous hue space, and motif / transition / easing / layout / subtitle are all open fields; candidates must pass a `theme_lint` contrast check |
+| Multi-episode series drift in style/voice and lack a series-level receipt | `series.py` freezes one **series style anchor** after a multi-episode proposal, derives per-episode designs/effective scripts, runs **S1-S5 series gates** (style identity / sound consistency / pacing structure / delivery spec / viewing experience), and produces a series review packet and publish kit; three levels (strict/balanced/loose) and whitelisted overrides (see [references/series.md](skills/video-studio/references/series.md)) |
 
 ## Same brief, two runs, two different films (reproducible)
 
@@ -147,15 +148,29 @@ The `--stage all` order is `style -> tts -> layout -> score -> beats -> cues -> 
 Long films: `--stage frames --jobs 4` (parallel chunks by absolute frame number) + `--resume`
 (only missing chunks are re-rendered).
 
+**Multi-episode series** (code-drawn line only; one anchor, derived episodes, series gates, publish kit):
+
+```bash
+python <SKILL_DIR>/scripts/series.py new --title "Series title" --episodes 3 --brief "series style brief"
+python <SKILL_DIR>/scripts/series.py propose --brief "series style brief"   # side-by-side multi-episode candidates
+python <SKILL_DIR>/scripts/series.py confirm --candidate A
+python <SKILL_DIR>/scripts/series.py plan
+python <SKILL_DIR>/scripts/series.py render --full
+python <SKILL_DIR>/scripts/series.py verify --strict --full-qa --review
+python <SKILL_DIR>/scripts/series.py publish
+```
+
+The series layer currently supports the zero-footage code-drawn pipeline only (footage / hybrid episodes are future work). Full schema, override whitelist, S1-S5 criteria and unverified boundaries are in [references/series.md](skills/video-studio/references/series.md).
+
 ## Repository layout (abridged)
 
 ```
 index.js                      Plugin entry: mounts skills/ as a bundled skill root
 cordis.patch.yml              Composition patch (insert: video-studio)
 icon.svg / locale/*.json      Plugin page metadata (en / zh)
-skills/video-studio/          SKILL.md + references/ (29 docs) + scripts/ + assets/
-schemas/*.json                design / proposal / film / footage / review contracts
-providers/*.js                Capability-tier routing and the optional native Host tools/commands
+skills/video-studio/          SKILL.md + references/ (30 docs) + scripts/ (incl. series.py) + assets/
+schemas/*.json                design / proposal / film / footage / review / series / series-style contracts
+providers/*.js                Capability-tier routing and the optional native Host tools
 tools/                        Repo-level checks: ci_check, estimate, golden_frames, refscan, asset_license
 docs/compatibility.md         Compatibility evidence report (generated)
 ```
@@ -191,14 +206,14 @@ installation itself — `dsh-app-boot`'s `evaluatePluginCompatibility()` accepts
 real `ctx.skills` registry (real `cordis.Context` + real `SkillRegistry`) `list()` returns
 `video-studio` and `get()` returns a body byte-identical to the on-disk `SKILL.md`. It exits 3 when no
 DSH runtime is installed, which is recorded as not-run, never as a pass.
-On 0.4.0-rc.1, `node tools/native_entry_host_check.mjs` also registers all 5 tools and 2 commands on the
-real Cordis / ToolRuntime / NativeToolRegistry / CommandRuntime and exercises them through the host pipeline (99 checks passed).
+On 0.4.0-rc.1, `node tools/native_entry_host_check.mjs` also registers all 5 tools on the
+real Cordis / ToolRuntime / NativeToolRegistry (no slash commands: `/video-status` and `/video-next` were removed) and exercises them through the host pipeline (87 checks passed).
 
 Also verified on DSH Desktop **0.2.2-rc.5** with `node tools/plugin_entry_check.mjs` (minimal ctx stub:
 one provider registered, `list()`/`get()` shapes correct).
 
-The upper bound is 0.5.0 because 0.4.0-rc.1 kept the `SkillProvider`, `dsh-tools` and `dsh-commands`
-contracts used by this plugin (registration signatures, candidate/definition shapes, bundled rank 600), and none
+The upper bound is 0.5.0 because 0.4.0-rc.1 kept the `SkillProvider` and `dsh-tools`
+contracts used by this plugin (registration signatures, candidate/definition shapes, bundled rank 600; slash commands were removed and `dsh-commands` is no longer used), and none
 of the 0.4 upgrade-guide items touch its call surface. Bump it only after `host_contract_check.mjs` and
 `native_entry_host_check.mjs` are green on the new host.
 

@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.5.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.6.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -32,6 +32,7 @@ ffmpeg 编码 → 采样级混音 → **四层质检**（容器 / 信号 / 时�
 | 机器替你选风格、你从头到尾没参与 | **提案优先**：`propose.py` 先出 N 个候选（各带静帧联系表 + 设计距离），人 `--confirm` 后才冻结 `design.json` |
 | 每个视频都差不多 | 设计 DSL 现场采样（每次新 nonce）+ 候选两两 ≥2 维不同 + 底色色相分叉 + **片间去重台账** |
 | 外观只能从几套模板里挑 | 没有内置风格表：配色是连续色相空间、母题/转场/缓动/版式/字幕全字段开放，且候选要过 `theme_lint` 对比度体检（剪影可区分是仓库离线门禁 `S13`，CI 与 selfcheck 第 55 条守着判据） |
+| 做多集合集时各集风格/声音漂移、没有整套验收凭据 | `series.py` 一次提案确认**系列风格锚点**（多集并排预览），每集派生设计/有效剧本，跑 **S1–S5 系列门禁**（风格身份/声音一致/节奏结构/交付规格/观看体验），产出系列评审包与发布物料；支持 strict/balanced/loose 三档与白名单 override（详见 [series.md](skills/video-studio/references/series.md)） |
 
 ## 效果：同一个 brief，两次就是两部不同的片（可复现）
 
@@ -162,6 +163,22 @@ python <SKILL_DIR>/scripts/seal.py --work work --out out --dest work/sealed
 python <SKILL_DIR>/scripts/seal.py --work work --out out --dest work/sealed --verify
 ```
 
+**做合集（系列）**（零素材自绘线；一次定锚点，多集派生、出片、验收、发布）：
+
+```bash
+python <SKILL_DIR>/scripts/series.py new --title "合集标题" --episodes 3 --brief "系列风格要求"
+# 编辑 episodes/ep01/film.json …（只写 lines 台词与画面字段，不要写 voice/music/sfx/design 等锚点字段）
+python <SKILL_DIR>/scripts/series.py propose --brief "系列风格要求"   # 看多集并排候选图 series/proposals/rev1/_compare.png
+python <SKILL_DIR>/scripts/series.py confirm --candidate A            # 冻结合集风格锚点
+python <SKILL_DIR>/scripts/series.py plan                             # 派生每集 design / 有效剧本 / proposal
+python <SKILL_DIR>/scripts/series.py render --full                    # 逐集出片；默认快速档
+python <SKILL_DIR>/scripts/series.py verify --strict --full-qa --review  # S1–S5 + 系列评审包
+python <SKILL_DIR>/scripts/series.py publish                          # 系列封面/简介/分集索引/播放顺序
+python <SKILL_DIR>/scripts/series.py next                             # 只读：现在到哪一步 + 唯一该跑的命令
+```
+
+合集当前只支持零素材自绘线（`design` + `scenes.py` + `film.json`）；素材线 / hybrid 集留待后续扩展。完整字段、三档白名单、S1–S5 判据与未验证边界见 [series.md](skills/video-studio/references/series.md)。
+
 <details><summary>等价的分步命令（要细调某个阶段时用）</summary>
 
 ```bash
@@ -235,12 +252,12 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage acce
 ```
 index.js                     插件入口：把 skills/ 挂成 bundled 技能根
 providers/flash.js           能力档位（fast/balanced/quality）→ 实现的解析层（无模型名/无凭证）
-providers/native-entry.js    可选 Host 原生入口（video_status/next/evidence/preview/experiment + /video-status、/video-next）
+providers/native-entry.js    可选 Host 原生入口（video_status/next/evidence/preview/experiment 五个工具；无斜杠命令）
 cordis.patch.yml             组合包 patch（insert: video-studio）
 icon.svg / locale/*.json     插件页展示元数据
 skills/video-studio/
   SKILL.md                   主线：零拷贝上手 / 提案 / 设计 DSL / 八阶段 / 引擎 / 画质 / 声音 / 提示点 / 质检 / 升级
-  references/                （29 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
+  references/                （30 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
                              footage · hybrid-overlay · audio · audio-variation · sfx-design
                              web-engine · frame-qa · quality-gates · delivery-gates · word-timeline · change-impact
                              portrait-and-motion · machine-facts · pitfalls · script-index
@@ -248,8 +265,9 @@ skills/video-studio/
                              aesthetic-rules（判例式审美准则）· final-review（独立终检回执）
                              beat-sync（节拍网格 / beat 锚点 / 动效预设 / 参考片逆向）
                              shot-cards（10 张镜头配方卡）· export-handoff（剪辑清单 / 剪映草稿 / 素材授权）
-                             native-entry（DSH Host 工具/斜杠命令/启用与边界）· review-loop（证据包、REVIEW.json 与服务端复算）
+                             native-entry（DSH Host 工具 / 启用与边界）· review-loop（证据包、REVIEW.json 与服务端复算）
                              change-experiment（受控 JSON 修改 / 沙盒前后对照 / 显式确认写回）
+                             series（视频合集/系列：锚点、每集派生、S1–S5 门禁、评审包、发布物料）
   scripts/intake.py          出片前问诊（固定 8 题 -> work/intake.json -> brief；含制作方式推荐与产线路由）
   scripts/propose.py         提案器（--brief/--revise/--confirm/--diff + 片间去重台账）
   scripts/designkit.py       设计 DSL（采样/校验/转计划/设计距离/字幕参数）
@@ -266,6 +284,7 @@ skills/video-studio/
   scripts/qavmaf.py          全片 VMAF/SSIM（参考帧由场景函数实时重渲，门禁 G11）
   scripts/qaasr.py           ASR 回读（成片音轨转文字对账，门禁 G12）
   scripts/make.py            一条命令推进整条产线（next/new/auto/verify[--delivery]/fix/cover/publish-kit/diff/report；低 token 编排器，转发给 intake/propose/render）
+  scripts/series.py          视频合集（系列）层（new/add/remove/reorder/propose/confirm/plan/render/verify/next/status/report/publish；锚点派生 + S1–S5 系列门禁 + 评审包/发布物料）
   scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
   scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
   scripts/selfcheck.py       回归自检（144 条针对真实缺陷的断言）
@@ -336,6 +355,8 @@ schemas/proposal.schema.json 提案契约
 schemas/film.schema.json     film.json 字段说明（给人/IDE 补全；执行者是 scripts/filmcheck.py）
 schemas/footage.schema.json  素材线契约（footage.json；执行者是 scripts/footagekit.py）
 schemas/review.schema.json  独立审片回执 REVIEW.json 契约（由 reviewloop/reviewscore 校验与复算）
+schemas/series.schema.json  合集清单 series.json 契约（字段/枚举，执行校验以 series.py 为准）
+schemas/series-style.schema.json 系列风格锚点 series/style.json 契约（冻结设计 + anchorHash）
 tools/audio_offset.py        音轨偏移实测（成片音轨 vs 混音母带做互相关，输出 mux.audio_offset_ms 建议值）
 tools/refscan.py             参考片逆向（scene 切点 + 逐镜时长/动幅/亮度 + 三列拆解模板 REVERSE.md）
 tools/asset_license.py       外部音频素材授权台账（来源/授权/商用/署名；缺项不可交付，可生成 CREDITS 与台账）
@@ -359,10 +380,11 @@ tools/diagnose.mjs           一行诊断入口（npm run diagnose：技能数 /
 tools/diagnose_selftest.mjs  诊断入口的坏包回归（好包全绿 / 删除 references 报 danglingRefs / frontmatter 非法与 name 不一致报 degraded / 缺失与 IO 降级）
 tools/compat_report.mjs      兼容性报告生成器（npm run compat:report -> docs/compatibility.md；真跑入口冒烟 + 真实宿主契约 + 仓库体检，跑不了写 not-run）
 tools/native_entry_selftest.mjs 原生入口 Node 桩自检（注册/释放、参数校验、环境隔离、preview 确认门禁）
-tools/native_entry_host_check.mjs 原生入口真实 DSH 宿主检查（真 tools/commands 流水线；缺宿主退出 3，不算通过）
+tools/native_entry_host_check.mjs 原生入口真实 DSH 宿主检查（真 tools 流水线；缺宿主退出 3，不算通过）
 tools/reviewloop_selftest.py 审片证据包/回执/复算/台账闭环自测（标准库；jsonschema 可选）
 tools/review_integration_selftest.py 审片闭环与 make/render 接线回归（next 阻断优先、只读、幂等重放）
 tools/changekit_selftest.py 受控修改沙盒回归（补丁白名单、前后预览、确认/过期/备份与写回）
+tools/series_selftest.py    合集层自检（series.py 契约/派生/override/门禁/渲染复用/发布离线用例）
 tools/platform_delivery_selftest.py 平台交付规格接入自测（解析优先级 / pass / skipped / fail / n/a / precheck / G17 报告，纯标准库）
 tools/render_core_selftest.py 渲染与编排核心回归（竖屏混合逐类停留、带读音词典 TTS 缓存命中、hybrid 可执行定位、--no-subs 分段指纹、batch 参数透传、外挂字幕 max_hold）
 tools/platform_gate_selftest.py G17 平台交付门禁自测（真实调用 render._qa_platform_gate：超规 fail / 合规 pass / 未确认 skipped 与 platform.json 落盘；不联网）
@@ -450,9 +472,9 @@ python <SKILL_DIR>/scripts/reviewloop.py history --work work --json   # 只读�
 
 ## DSH 原生入口（可选，v4.0.0）
 
-`index.js` 在可用时自动加载 `providers/native-entry.js`，注册 Host 工具 `video_status`、`video_next`、`video_evidence`、`video_preview`、`video_experiment`，以及面向用户的 `/video-status [项目目录]`、`/video-next [项目目录]`。`video_experiment` 仅在 `work/experiments/<id>/` 沙盒里补丁、试渲前后静帧并对比 filmcheck/precheck；写回正式文件需用户确认且显式 `confirm:true`，可用范围限 `film.json` / `work/design.json`，详见 [change-experiment.md](skills/video-studio/references/change-experiment.md)。当前会话由 DSH 的模型通道执行；插件不直调任何模型 API。
+`index.js` 在可用时自动加载 `providers/native-entry.js`，注册 Host 工具 `video_status`、`video_next`、`video_evidence`、`video_preview`、`video_experiment`（**不再提供斜杠命令**：原 `/video-status`、`/video-next` 已移除；查状态/下一步用 `video_status` / `video_next` 工具，或在终端跑 `make.py next` / `series.py next`）。`video_experiment` 仅在 `work/experiments/<id>/` 沙盒里补丁、试渲前后静帧并对比 filmcheck/precheck；写回正式文件需用户确认且显式 `confirm:true`，可用范围限 `film.json` / `work/design.json`，详见 [change-experiment.md](skills/video-studio/references/change-experiment.md)。当前会话由 DSH 的模型通道执行；插件不直调任何模型 API。
 
-可选配置 `apply(ctx, { native: { enabled, projectRoot, python, timeoutMs, previewTimeoutMs, previewMaxFrames } })`：默认 `enabled: true`，没有 tools/commands 服务或加载失败时只告警并保留技能模式。`video_preview` 是受控局部预览（必须 `confirm:true`），只写新建的 `work/native-preview/run-*`，用 `previewkit.py` 生成少量静帧和联系表，不覆盖 `out/`，不是正式成片；有超时与取消。DSH rc.4 中 `present` 是模型侧工具，本插件不伪造 `ctx.present` 或交付事件。详细用法、真实宿主验证与未验证边界见 [native-entry.md](skills/video-studio/references/native-entry.md)。
+可选配置 `apply(ctx, { native: { enabled, projectRoot, python, timeoutMs, previewTimeoutMs, previewMaxFrames } })`：默认 `enabled: true`，没有 `tools` 服务或加载失败时只告警并保留技能模式。`video_preview` 是受控局部预览（必须 `confirm:true`），只写新建的 `work/native-preview/run-*`，用 `previewkit.py` 生成少量静帧和联系表，不覆盖 `out/`，不是正式成片；有超时与取消。DSH rc.4 中 `present` 是模型侧工具，本插件不伪造 `ctx.present` 或交付事件。详细用法、真实宿主验证与未验证边界见 [native-entry.md](skills/video-studio/references/native-entry.md)。
 
 验证命令：`npm run native:selftest`（Node 桩）、`npm run review:selftest`（Python 标准库）、`npm run native:host`（需 `DSH_INSTALL_DIR`；无宿主时退出码 3，不冒充通过）。
 
@@ -464,7 +486,7 @@ DSH 的加载器读 `engines.dsh` 判插件能否跑；写这个字段时**只�
 
 **已实测**：
 
-- DSH Desktop **0.4.0-rc.1**（2026-12-27）—— `node tools/host_contract_check.mjs` 用真实 `dsh-app-boot` / `SkillRegistry` 验证：兼容判据通过、默认 `list()`/`get()` 通过，且**带 config 的真实宿主路径**注入配置并列出能力降级提示；`node tools/native_entry_host_check.mjs` 在真 Cordis / ToolRuntime / NativeToolRegistry / CommandRuntime 上注册 5 工具 / 2 命令并走通宿主流水线（99 项校验全部通过）。
+- DSH Desktop **0.4.0-rc.1**（2026-12-27 实测；2026-12-28 移除斜杠命令后复验）—— `node tools/host_contract_check.mjs` 用真实 `dsh-app-boot` / `SkillRegistry` 验证：兼容判据通过、默认 `list()`/`get()` 通过，且**带 config 的真实宿主路径**注入配置并列出能力降级提示；`node tools/native_entry_host_check.mjs` 在真 Cordis / ToolRuntime / NativeToolRegistry 上注册 5 工具（无斜杠命令）并走通宿主流水线（87 项校验全部通过）。
 - DSH Desktop **0.3.0-rc.4**（2026-12-19）—— `node tools/host_contract_check.mjs` 用真实 `dsh-app-boot` / `SkillRegistry` 验证：兼容判据通过、默认 `list()`/`get()` 通过，且**带 config 的真实宿主路径**注入配置并列出能力降级提示。
 - DSH Desktop **0.3.0-rc.1** —— `node tools/host_contract_check.mjs` 跑在**宿主自己的判据**上：
   `dsh-app-boot` 的 `evaluatePluginCompatibility()` 判本包兼容；再把本插件挂到**真的** `ctx.skills`
@@ -476,8 +498,8 @@ DSH 的加载器读 `engines.dsh` 判插件能否跑；写这个字段时**只�
   注册 1 个 provider、`list()`/`get()` 形状与配置面注入都正确。
 
 **上界为什么是 0.5.0**：0.4.0-rc.1 没有改本插件用到的契约——`SkillRegistry.registerProvider(create)` 的形参、
-候选与 `get()` 的返回、`BUNDLED_SKILL_RANK=600`、`invocation` 校验，以及 `dsh-tools` / `dsh-commands` 的
-`register` 与执行流水线都保持兼容；0.4 的升级指南条目（`ctx.on` 布尔第三参、关联服务键冒号化、
+候选与 `get()` 的返回、`BUNDLED_SKILL_RANK=600`、`invocation` 校验，以及 `dsh-tools` 的
+`register` 与执行流水线都保持兼容（本插件不再使用 `dsh-commands`）；0.4 的升级指南条目（`ctx.on` 布尔第三参、关联服务键冒号化、
 `ctx.agentLoop.create`、`timer` → `std:timer` 等）均不涉及本插件的调用面，主路径也不 import 任何 `@deepseek-ai/*` 包。
 上面两条实测就是按它验的；0.5 若再改，`engines.dsh` 上界必须重新验一遍——升级 DSH 大版本前先跑
 `host_contract_check.mjs` 与 `native_entry_host_check.mjs`（装了 DSH）以及 `plugin_entry_check.mjs`（没装也能跑），
@@ -543,10 +565,11 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
 查的是"技能本身还能不能出片"（**144 条**断言）。
 
-产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；Node 工具不由 skill job 跑，其中前两个由 `ci_check` 第 2 项在 repo job 调起，`diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
+产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；`series_selftest.py` 与 `native_entry_selftest.mjs` 在 repo job 里跑（Linux job 装 fonts-noto-cjk 让预览/封面子项真跑），其余 Node 工具中 `diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 
 ```bash
 python tools/footage_selftest.py      # 素材线：自己造带烧录字幕/水印的片子，跑 F1–F9 全链路
+python tools/series_selftest.py       # 合集：series.py 契约/派生/override/系列门禁/渲染复用/发布离线用例
 python tools/matchstyle_selftest.py   # hybrid：素材画像 -> 图文段配色，含"左右黑带"回归
 node tools/plugin_entry_check.mjs   # 插件入口：apply 必须真的注册 provider（0.2.x 契约）
 node tools/host_contract_check.mjs # 真实宿主：宿主自己的兼容性判据 + 真 SkillRegistry 上的 list/get（没装 DSH 退 3，未执行）

@@ -134,7 +134,7 @@ export function apply(ctx, config) {
       warn(ctx, "注册技能 provider 失败（本次只是空行）：" + errorText(error));
     }
   }
-  // 可选原生入口：只给已经提供 tools/commands 的宿主；无服务或包内缺模块时静默降级，技能照常。
+  // 可选原生入口：只给已经提供 tools 服务的宿主（斜杠命令已移除）；无服务或包内缺模块时静默降级，技能照常。
   attachNative(ctx, normalized?.native);
   if (typeof registry?.registerProvider === "function") return;
   // 0.1.x 形态：没有 registerProvider 时才走老的 filesystem provider。
@@ -151,8 +151,7 @@ export function apply(ctx, config) {
 
 /** 动态加载可选 native 入口；不阻塞 apply，也不把任何失败抛回宿主。 */
 function attachNative(ctx, nativeConfig) {
-  if (!ctx || (typeof ctx.inject !== "function" && typeof ctx.tools !== "object"
-      && typeof ctx.commands !== "object")) return;
+  if (!ctx || (typeof ctx.inject !== "function" && typeof ctx.tools !== "object")) return;
   import("./providers/native-entry.js").then((mod) => {
     if (typeof mod.applyNative !== "function") return;
     const handle = mod.applyNative(ctx, nativeConfig);

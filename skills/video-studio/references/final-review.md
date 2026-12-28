@@ -110,3 +110,11 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --out out/fi
 | 看什么 | 成片 + 逐镜帧 + 门禁 + 清单 | 一遍成片 + 报告 |
 | 绑什么 | 内容指纹（review 包） | 内容指纹（signoff.json，改了内容自动失效） |
 | 不能替代 | 人工签核（要人负责） | 独立评审（要独立视角） |
+
+## 七、合集（系列）的独立终检
+
+多集系列除逐集评审外还有**系列级评审包**：`python series.py verify --strict --full-qa --review` 生成 `series/review/{PACKET.md,packet.json,frames/,_sheet.png}`，覆盖 X1–X10（风格身份、声音身份、节奏统一、有变化不过界、开场/收尾与下集预告、跨集去重、单集质量、每集画面亲眼看、发布物料一致、可复现与指纹）及逐集画面项。`--full-qa` 默认生成评审包（`--no-review` 可关）；验收未通过也会生成，供评审对照。
+
+- **生成包 ≠ 评审完成**：评审者应是未参与制作的干净上下文，只读 `series/review/` 与其中引用的证据，逐条写「✓ / ✗ / 无法验证」并附证据（集 id + 帧文件名 / 报告行 / 实测数值），回执写入 `series/review/REVIEW.md`；格式见 PACKET 第五节。
+- 评审帧优先复用 `work/review/frames` 或 `work/stills`，其次 ffmpeg 从成片抽 3 帧；本机无 ffmpeg 且无既有帧时记 `framesMissing`，PACKET 标「无抽帧→无法验证」，**不会伪造抽帧**。
+- 单集独立终检（`--stage review` + `--stage accept --gate review`）与系列评审包各自独立；系列 `verify` 通过只代表机器门禁通过，不能替代干净上下文评审。完整规则与清单见 [series.md](series.md) §8。

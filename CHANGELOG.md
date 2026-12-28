@@ -1,3 +1,41 @@
+## 4.6.0 — 视频合集（系列）支持：一次确认风格锚点，每集派生、出片、验收、发布（2026-12-28）
+
+> 解决多集连载/课程逐集制作的漂移问题：视觉、声线、配乐参数、字幕与节奏各集各做，没有整套合集的一致性与观看体验凭据。单集管线（propose/render/gates）保持不变，本版只在其上新增『系列层』。当前只支持**零素材自绘线**（`design` + `scenes.py` + `film.json`），素材线与 hybrid 集留待后续扩展。
+
+### 功能
+
+- **新增 `scripts/series.py`**（14 个命令）：`new`（建合集与分集 `film.json` 骨架）/ `add` / `remove`（文件保留不删）/ `reorder`（维护集序）/ `propose`（出系列锚点候选，每个候选带多集离线预览与并排对比图 `series/proposals/rev<N>/_compare.png`）/ `confirm`（冻结 `series/style.json` 锚点，写入 `anchorHash`、旧锚点自动备份）/ `plan`（从锚点派生每集 `work/design.json`、`work/series-film.json` 有效剧本、绑定锚点的 `work/proposal.json`）/ `render`（全量 `filmcheck`+`precheck` 预检，一条不过一条都不跑；逐集隔离出片，单集失败不阻断其余；按输入指纹增量复用）/ `verify`（S1–S5 系列门禁，写 `series/gates.json` 与 `series/QC-REPORT.md`）/ `next` / `status` / `report`（只读排程与交付摘要）/ `publish`（系列封面、简介、分集索引、播放顺序与带快照校验的发布 JSON，本地生成不上传）。
+- **契约与默认值**：`series.json` 采用 fail-closed 校验（未知键、类型/枚举/取值越界、重复 id/order、绝对路径与 `..` 逃逸均报出）；`format.video` 只许同比例下采样、fps 限 24/25/30/50/60；`templates.intro/outro` 默认注入系列片头 `sx-intro`、下集预告 `sx-next`、大结局 `sx-finale`（占位符未知即报错）；`qa` 默认阈值按 `episode_seconds` 推导（时长 0.6×–1.5×、均镜 1.2–16.0s、口播 2.8–6.8 cps、字幕停留 ≥0.5s / 峰值 ≤9.0 cps、时长离散度 ≤1.8、跨集重复台词 0 组、开场相似度 ≤0.92、响度 −17~−15 LUFS、真峰 ≤−1 dBTP）。
+- **三档一致性（strict / balanced / loose）**：锚点锁定声线、配乐 `mode/scale/key/gain_db/duck_db`、音效与 `pacing`；`balanced` 每集派生 `seed+order-1` 与 `layout_cycle` 轮换，允许白名单 override（`structure.target_sec`、`structure.target_mode`、`audio.music.seed`、`visual.layout`、`visual.layout_cycle`）；`loose` 另允许 `audio.music.bpm`（锚点 ±12）、`audio.music.mood`（`designkit.MOODS`）、`visual.palette`（bg 色相差 ≤25° / accent ≤35° 且底色深浅族一致）；`strict` 禁止任何 override。偏离锚点必须写 `episodes/<id>/series-overrides.json`（`schema`/`reason`/`design`，带取值校验）后重跑 `plan`，不允许手改 `design.json`。
+- **有效剧本规则**：单集 `film.json` 禁止写 `design`/`style`/`voice`/`rate`/`pitch`/`bpm`/`seed`/`music`/`sfx`/`whoosh`/`whoosh_amp`/`lead`/`tail`/`min_dur`/`hold`（顶层）/`pacing`/`visual`；`tts` 只允许 `pronunciations`；禁止逐句换声线与保留 id 冲突；`film.video`/`film.platform` 若写必须与系列一致。
+- **系列门禁 S1–S5**：S1 风格身份（锚点/派生/override 绑定、proposal 绑定、`design.json` 不得手改、scenes 一致、只支持零素材线）；S2 声音一致（声线/锁定配乐参数/音效/seed 策略 + 从各集 G5 提取响度/真峰复核）；S3 节奏结构（有效剧本首尾 kind、时长/均镜/语速、`sub.srt` 最短停留与峰值 cps）；S4 交付规格（成片与单集 QC 存在、`gates.inputs` 输入指纹新鲜度、单集门禁 fail/skipped、G4 分辨率帧率对齐系列、可选 G17 平台、`--full-qa` 下 G11/G12 必须 pass）；S5 观看体验（集序连续、标题去重、跨集重复台词、开场相似度、时长离散度、片头/下集预告/大结局模板齐全且预告指向正确下一集）。三档状态 `pass/fail/skipped`，`--strict` 下 skipped 算失败；`--full-qa` 默认生成系列评审包（`--no-review` 关闭）。
+- **多集预览**：`propose --frames` 默认 3（首/中/尾三帧，范围仍 1~4），多集并排对比图标签用内置 CJK 字体（`_label_font`，中文不再画成方块）。
+- **系列评审包**：`series/review/{PACKET.md,packet.json,frames/,_sheet.png}`，含 X1–X10 审查清单与逐集画面项；评审帧优先复用 `work/review/frames` 或 `work/stills`，其次 ffmpeg 抽 3 帧，都不可用则记 `framesMissing` 并在 PACKET 标明「无抽帧→无法验证」；生成包 ≠ 评审完成，需干净上下文评审者逐条回执写入 `series/review/REVIEW.md`。
+- **增量复用**：每集按 `qaMode/engine/layout/video/platform` + 有效剧本/design/scenes 哈希与 `gates.inputs` 判断能否复用；改某集只重渲该集，`next` 给出 `render --episodes ...`；锚点/档位/格式变化会使旧锚点 `stale`，需重新 `propose`→`confirm`→`plan`。
+- **低 token 入口集成**：合集根执行 `make.py next` 转发到 `series.py next`；`make.py auto` 在合集目录拒绝并提示改用系列流程（合集不是单集工程）。
+- **移除斜杠命令（2026-12-28 修订）**：原 `/video-status`、`/video-next` 在实际使用中几乎用不到，已从原生入口彻底移除；同时删除 `NATIVE_COMMAND_NAMES`、`createVideoStudioCommands`、`formatStatusText`/`formatNextText`、`ctx.commands` 注入/注册与 `handle.commands`。工具 `video_status` / `video_next` 保留不变（模型仍可调用；终端用 `make.py next` / `series.py next`）。原生入口现在只依赖 `tools` 服务，`index.js` 不再等待/探测 `commands`。验证：`node tools/native_entry_selftest.mjs` 167 条断言 PASS；`node tools/native_entry_host_check.mjs` 在 DSH 0.4.0-rc.1 上 87 条断言 PASS（5 工具，无命令）；README / native-entry.md / package.json / compat_report 同步。
+- **文档**：新增 `skills/video-studio/references/series.md`（合集概念、目录结构、`series.json` 字段、命令全流程、三档锁定/可覆盖清单、`series-overrides.json` 格式、有效剧本规则、S1–S5 判据与阈值、评审包与回执、发布物料、增量复用、已知边界）；`SKILL.md` 仅在「脚本入口」追加 `series.py`（不改写无关原文）；`pipeline.md` / `script-index.md` / `change-impact.md` / `final-review.md` / `change-experiment.md` 只做 series 条目与链接的增量补充；`README.md` / `README.en.md` 增加合集能力简介、最短用法示例与文件结构条目，徽章升 4.6.0；`marketplace-entry.json` 与 `locale/{zh,en}.json` 补充合集能力描述（保持既有自检/体检口径）。
+
+### 测试与验收（本机如实记录）
+
+- `python tools/ci_check.py -v`：仓库体检仍为 18 项，自检仍为 144 条口径；本次文档改动覆盖第 7 项（文档路径/链接）、第 11 项（常驻上下文 4199/4200 token，符合预算；纯增量受 5 token 余量限制，故 SKILL.md 只追加 `series.py`）、第 14 项（断言条数口径未变）、第 17 项（README 文件结构覆盖全部 scripts/tools/schemas/references）、第 18 项（文档命令行开关全部能在对应脚本找到）。
+- `python skills/video-studio/scripts/series.py --help` 与各子命令 argparse 核对：文档中出现的 `series.py` 开关均在 `build_parser` 中存在。
+- 合集层离线回归 `tools/series_selftest.py`（49 项用例）已实跑通过：**PASS 49 / FAIL 0 / SKIP 0**（离线、无 ffmpeg；已接入 CI repo job）；契约文件 `schemas/series.schema.json`、`schemas/series-style.schema.json` 已随本次交付落地。
+- 提交前独立审查补齐：`tools/series_selftest.py` 已接入 CI 的 repo job（Linux 装 fonts-noto-cjk；缺中文字体时预览/封面子项显式 SKIP，不冒充通过）；交付档 verify 在评审包生成失败时 `passed=false`/退出码 1（新增用例 9.3）；`_infer_qa_mode` 缺 G11/G12 证据时返回 `unknown` 而非 `quick`；`_atomic_write` 在 Windows 占用冲突下短暂重试并清理临时文件；`series_selftest.py` 用例 49 项。\n- 独立审查发现并修复 3 处真缺陷并补回归：`add --insert-after` 因旧 `order` 最大被排回末尾（11.1b）；改 `film.json` 后不 `plan` 直接 `verify` 仍通过（现 S1 校验有效剧本新鲜度，8.2 增加断言）；禁止字段写 `null` 被放行（现出现即拒绝，4.2 增加 3 组 null 变体）。
+- 既有单集 `selfcheck.py`（144 条）、`footage_selftest.py`、`changekit_selftest.py` 等未改判据与用例。
+
+### 未验证 / 边界
+
+- **真实多集 `render --full` 成片未验证**：本机无 ffmpeg，未实际跑通真实多集成片的 `render --full`；已用合成证据跑通 `verify --strict --full-qa --review` 与 `publish`（封面用 PIL + publishkit 实际渲染）；真实成片下的 G11（VMAF）/G12（ASR）与成片抽帧未实测。
+- **独立评审未发生**：系列评审包与 PACKET 模板只做生成逻辑验证，未派真实干净上下文评审者逐条回执；不得把 `verify` 机器通过当作独立终检完成。
+- **只支持零素材自绘线**：素材线（footage）与 hybrid 集未纳入系列锚点；`intake` 模式为 `footage`/`hybrid` 或存在 `footage.json`/`overlay.json` 时 S1 判 fail；P0–P3 推荐范围仅覆盖零素材自绘线。
+- **竖屏仍为 experimental**：`format.layout=portrait` 支持 1080x1920 / 720x1280 / 540x960，但未按系列逐集复核版式与节奏。
+- **本机无 ffmpeg 时的评审抽帧降级**：若既无 `work/review/frames`/`work/stills` 既有帧、又无 ffmpeg，评审包 `framesMissing` 会列出缺帧集，PACKET 标「无抽帧→无法验证」，不会伪造证据。
+- `publish` 只生成 `out/publish/` 本地物料，不自动上传、不调用平台 API；封面依赖字体与 `publishkit`，失败即报错（可 `publish.cover=false` 或 `--no-cover` 跳过）。
+- 未在不同机器/字体/平台环境复核系列视觉一致性；也未验证 `series.json` 与 `style.json` schema 文件被编辑器/外部校验器的兼容性（执行校验仍以 `series.py` 为准）。
+
+---
+
 ## 4.5.0 — 适配 DSH 0.4.0-rc.1：兼容判据放宽到 0.4.x（2026-12-27）
 
 > 来源：本机 DSH Desktop 升级到 **0.4.0-rc.1** 后，插件被宿主以 `incompatible-version` 拒绝——

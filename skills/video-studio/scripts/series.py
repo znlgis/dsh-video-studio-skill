@@ -1,0 +1,3742 @@
+# -*- coding: utf-8 -*-
+"""series.py — 视频合集（系列）生产：一次确认风格锚点，每集派生、出片、验收。
+
+定位：单集管线（propose/render/gates）保持不变；本脚本只新增『系列层』：
+  1) series.json            合集清单、集序、格式、一致性档位、模板、QA 阈值
+  2) series/style.json      已确认冻结的系列风格锚点（一份完整 design DSL）
+  3) series/proposal.json   系列级候选与确认记录（候选含多集预览联系表）
+  4) episodes/<id>/work/    每集 design.json（从锚点派生）+ proposal.json（绑定锚点）
+  5) series/gates.json / QC-REPORT.md / review/   系列门禁 S1–S5、报告、评审包
+
+命令：new / add / remove / reorder / propose / confirm / plan / render / verify / next / status / report / publish
+
+边界（P0–P3 推荐方案）：只支持零素材自绘线（design + scenes.py + film.json），
+素材线与 hybrid 集留给后续扩展；任何单集与锚点的偏离都必须写入
+episodes/<id>/series-overrides.json（按档位白名单校验），不允许手改 design.json。
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import difflib
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+# 必须在任何业务 import（filmkit / designkit / previewkit）之前：--layout 落到环境变量。
+from _bootstrap import early_layout  # noqa: E402
+
+early_layout()
+
+SCHEMA = 1
+SERIES_FILE = "series.json"
+SERIES_DIR = "series"
+STYLE_NAME = "style.json"
+PROPOSAL_NAME = "proposal.json"
+STATE_NAME = "state.json"
+GATES_NAME = "gates.json"
+REPORT_NAME = "QC-REPORT.md"
+RENDER_REPORT_NAME = "render-report.json"
+
+LEVELS = ("strict", "balanced", "loose")
+TOP_KEYS = ("schema", "id", "title", "brief", "level", "format", "templates",
+            "qa", "publish", "episodes", "_comment")
+FORMAT_KEYS = ("layout", "video", "platform", "episode_seconds", "_comment")
+VIDEO_KEYS = ("width", "height", "fps")
+EP_KEYS = ("id", "order", "title", "script", "work", "out", "dir", "overrides", "_comment")
+TEMPLATE_INTRO_KEYS = ("enabled", "text", "sub", "big", "kicker", "chapter", "type", "kind", "_comment")
+TEMPLATE_OUTRO_KEYS = ("enabled", "next_preview", "next_text", "next_sub", "next_big", "next_kicker",
+                       "next_chapter", "next_type", "next_kind", "end_text", "end_sub", "end_big",
+                       "end_kicker", "end_chapter", "end_type", "end_kind", "_comment")
+PUBLISH_KEYS = ("cover", "index", "description", "_comment")
+
+# 与 layoutkit / filmkit 的允许画幅同源（横屏只许 16:9 下采样、竖屏只许 9:16 下采样）。
+# series_selftest 会与 designkit.SIZES / FPSES 对照，漂移当场红。
+VIDEO_SIZES = {
+    "landscape": ((1920, 1080), (1280, 720), (960, 540)),
+    "portrait": ((1080, 1920), (720, 1280), (540, 960)),
+}
+FPSES = (24, 25, 30, 50, 60)
+
+# 模板注入行的固定 id：不能与用户剧本里的 id 撞车；filmcheck 的 ID_RE 只认 [A-Za-z0-9_.-]。
+INTRO_ID = "sx-intro"
+NEXT_ID = "sx-next"
+FINALE_ID = "sx-finale"
+RESERVED_IDS = (INTRO_ID, NEXT_ID, FINALE_ID)
+
+# 单集 film.json 里会绕过系列锚点（或让单集与系列失配）的字段：一律拒绝，由锚点 / 模板统一管理。
+# 值是给用户看的原因；哪怕写了空值也拒绝（避免『我写了以为生效』）。
+FORBIDDEN_FILM_KEYS = {
+    "design": "内联 design 会绕过系列锚点与提案；请删掉，改由 series/style.json 派生",
+    "style": "film.style 已废弃且不受系列支持；外观只来自系列锚点",
+    "voice": "顶层 voice 会与系列声线冲突；声线由系列锚点 audio.voice 锁定",
+    "rate": "语速属于系列声音身份；由锚点 voice policy / 台词长度控制，删掉顶层 rate",
+    "pitch": "音高属于系列声音身份；删掉顶层 pitch",
+    "bpm": "配乐参数由系列锚点锁定；删掉顶层 bpm",
+    "seed": "配乐 seed 由系列按集派生；删掉顶层 seed",
+    "music": "film.music 会覆盖系列锚点的配乐参数；删掉，改由锚点控制",
+    "sfx": "film.sfx 会覆盖系列锚点的音效参数；删掉，改由锚点控制",
+    "whoosh": "whoosh 属于声音设计；由锚点 sfx / cues 统一管理",
+    "whoosh_amp": "whoosh_amp 属于声音设计；由锚点统一管理",
+    "lead": "节奏由系列锚点 pacing 锁定；如需逐句停留请写 lines[].hold",
+    "tail": "节奏由系列锚点 pacing 锁定；如需逐句留白请写 tail_map",
+    "min_dur": "节奏由系列锚点 pacing 锁定",
+    "hold": "节奏由系列锚点 pacing 锁定；逐句停留请写 lines[].hold",
+    "pacing": "节奏由系列锚点 pacing 锁定；删掉顶层 pacing",
+    "visual": "视觉由系列锚点 visual 锁定；删掉顶层 visual",
+}
+
+# 档位与可覆盖白名单（series-overrides.json 的 design 块）。
+OVERRIDE_BALANCED = ("structure.target_sec", "structure.target_mode", "audio.music.seed",
+                     "visual.layout", "visual.layout_cycle")
+OVERRIDE_LOOSE = OVERRIDE_BALANCED + ("audio.music.bpm", "audio.music.mood", "visual.palette")
+
+ADVISORY_IDS = ("G16",)
+
+
+class NeedUser(Exception):
+    """需要用户补输入 / 做选择（CLI 退出码 2）。"""
+
+
+class Failure(Exception):
+    """执行失败（CLI 退出码 1）。"""
+
+
+# ============================================================================
+# 一、通用读写 / 指纹 / 时间
+# ============================================================================
+
+_TMP_SEQ = [0]
+
+
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _canonical(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _sha(obj, n=16):
+    return hashlib.sha1(_canonical(obj).encode("utf-8")).hexdigest()[:n]
+
+
+def _sha1_bytes(data, n=16):
+    return hashlib.sha1(data).hexdigest()[:n]
+
+
+def _sha1_text(text, n=16):
+    return _sha1_bytes(text.encode("utf-8"), n)
+
+
+def _sha1_file(path, n=16):
+    """文件内容指纹（sha1）；缺失返回 'missing'。"""
+    try:
+        h = hashlib.sha1()
+        with open(str(path), "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()[:n]
+    except OSError:
+        return "missing"
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(str(path), "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_json(path, default=None):
+    """读 JSON：缺失返回 default；坏 JSON 抛 Failure（调用方按场景包装）。"""
+    try:
+        with open(str(path), "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return default
+    except (OSError, json.JSONDecodeError) as e:
+        raise Failure("%s 读不出来：%s" % (path, e)) from e
+
+
+def _atomic_write(path, text):
+    d = os.path.dirname(os.path.abspath(str(path)))
+    if d:
+        os.makedirs(d, exist_ok=True)
+    _TMP_SEQ[0] += 1
+    tmp = "%s.part-%d-%d" % (path, os.getpid(), _TMP_SEQ[0])
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        # Windows 上 os.replace 可能遇到目标文件被编辑器/杀软短暂占用（WinError 5/32）：
+        # 做极短重试；仍失败则清掉临时文件再抛出，绝不在盘上留 .part-* 垃圾。
+        last = None
+        for attempt in range(6):
+            try:
+                os.replace(tmp, str(path))
+                return
+            except PermissionError as e:
+                last = e
+                time.sleep(0.05 * (attempt + 1))
+        raise last
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _write_json(path, obj):
+    _atomic_write(path, json.dumps(obj, ensure_ascii=False, indent=1) + "\n")
+
+
+def _clip(text, n):
+    s = str(text or "")
+    return s if len(s) <= n else s[:max(0, n - 1)] + "…"
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _unknown_keys(obj, allowed, path, bad):
+    if isinstance(obj, dict):
+        for k in obj:
+            if k not in allowed and not str(k).startswith("_"):
+                bad.append("%s 有未知键 %r（只认 %s）" % (path, k, " / ".join(allowed)))
+
+
+def _safe_rel(p, what):
+    """系列配置里的路径必须是合集根内的相对路径：拒绝绝对路径与 .. 逃逸。"""
+    if not isinstance(p, str) or not p.strip():
+        return "%s 必须是非空相对路径" % what
+    s = p.replace("\\", "/")
+    if s.startswith("/") or re.match(r"^[A-Za-z]:", s) or os.path.isabs(p):
+        return "%s 必须是合集根内的相对路径（收到绝对路径 %r）" % (what, p)
+    parts = [x for x in s.split("/") if x not in ("", ".")]
+    if any(x == ".." for x in parts):
+        return "%s 不允许包含 ..（不能逃出合集根）：%r" % (what, p)
+    return ""
+
+
+# ============================================================================
+# 二、series.json 契约、默认值、路径解析
+# ============================================================================
+
+def _default_templates():
+    return {
+        "intro": {
+            "enabled": True,
+            "type": "hero",
+            "kind": "hook",
+            "chapter": "00 · 系列开场",
+            "kicker": "SERIES",
+            "text": "欢迎来到《{series_title}》，第 {episode_no} 集：{episode_title}。",
+            "sub": "《{series_title}》· 第 {episode_no} 集",
+            "big": "{episode_title}",
+        },
+        "outro": {
+            "enabled": True,
+            "next_preview": True,
+            "next_chapter": "99 · 下集预告",
+            "next_kicker": "NEXT",
+            "next_text": "下一集，{next_title}，我们接着讲。",
+            "next_sub": "下一集 · {next_title}",
+            "next_big": "{next_title}",
+            "end_chapter": "99 · 合集完结",
+            "end_kicker": "FINALE",
+            "end_text": "《{series_title}》合集完结，感谢一路同行。",
+            "end_sub": "合集完结 · 感谢观看",
+            "end_big": "合集完结",
+        },
+    }
+
+
+def _default_qa(episode_seconds, layout):
+    sec = float(episode_seconds)
+    return {
+        "duration_min": round(sec * 0.6, 2),
+        "duration_max": round(sec * 1.5, 2),
+        "avg_scene_min": 1.2,
+        "avg_scene_max": 16.0,
+        "cps_min": 2.8,
+        "cps_max": 6.8,
+        "sub_min_dur": 0.5,
+        "sub_cps_max": 9.0,
+        "duration_spread_max": 1.8,
+        "duplicate_line_max": 0,
+        "opening_similarity_max": 0.92,
+        "loudness_min": -17.0,
+        "loudness_max": -15.0,
+        "true_peak_max": -1.0,
+    }
+
+
+def _default_intro_line():
+    return copy.deepcopy(_default_templates()["intro"])
+
+
+def _qa(series):
+    fmt = series["format"]
+    out = _default_qa(fmt.get("episode_seconds", 45.0), fmt.get("layout", "landscape"))
+    if isinstance(series.get("qa"), dict):
+        out.update(copy.deepcopy(series["qa"]))
+    return out
+
+
+def _templates(series):
+    base = _default_templates()
+    got = series.get("templates") if isinstance(series.get("templates"), dict) else {}
+    for key in ("intro", "outro"):
+        if isinstance(got.get(key), dict):
+            base[key].update(copy.deepcopy(got[key]))
+    return base
+
+
+def _publish_cfg(series):
+    base = {"cover": True, "index": True, "description": ""}
+    if isinstance(series.get("publish"), dict):
+        base.update(copy.deepcopy(series["publish"]))
+    return base
+
+
+def _norm_episode_id(raw):
+    s = str(raw or "").strip().lower()
+    return s
+
+
+def _episode_paths(root, ep):
+    """解析一集的路径（全部返回绝对路径），默认相对合集根。"""
+    root = os.path.abspath(str(root))
+    eid = str(ep["id"])
+    dir_rel = str(ep.get("dir") or os.path.join("episodes", eid)).replace("\\", "/")
+    script_rel = str(ep.get("script") or os.path.join(dir_rel, "film.json")).replace("\\", "/")
+    work_rel = str(ep.get("work") or os.path.join(dir_rel, "work")).replace("\\", "/")
+    out_rel = str(ep.get("out") or os.path.join(dir_rel, "out", eid + ".mp4")).replace("\\", "/")
+    ov_rel = str(ep.get("overrides") or os.path.join(dir_rel, "series-overrides.json")).replace("\\", "/")
+
+    def _abs(p):
+        return os.path.normpath(os.path.join(root, p))
+
+    return {
+        "dir": _abs(dir_rel),
+        "script": _abs(script_rel),
+        "work": _abs(work_rel),
+        "out": _abs(out_rel),
+        "overrides": _abs(ov_rel),
+        "design": os.path.join(_abs(work_rel), "design.json"),
+        "proposal": os.path.join(_abs(work_rel), "proposal.json"),
+        "effective": os.path.join(_abs(work_rel), "series-film.json"),
+        "timeline": os.path.join(_abs(work_rel), "timeline.json"),
+        "gates": os.path.join(_abs(work_rel), "gates.json"),
+        "qc": os.path.join(os.path.dirname(_abs(out_rel)), "QC-REPORT.md"),
+        "sub": os.path.join(_abs(work_rel), "sub.srt"),
+    }
+
+
+def _sorted_episodes(series):
+    eps = series.get("episodes") if isinstance(series.get("episodes"), list) else []
+    return sorted(eps, key=lambda e: (int(e.get("order") or 0), str(e.get("id") or "")))
+
+
+def validate_series(doc):
+    """返回问题列表（空 = 通过）。fail-closed：未知键、越界、路径逃逸全部报出。"""
+    bad = []
+    if not isinstance(doc, dict):
+        return ["series.json 必须是 JSON 对象"]
+    _unknown_keys(doc, TOP_KEYS, "series", bad)
+    if doc.get("schema") != SCHEMA:
+        bad.append("schema 必须是整数 %d，收到 %r" % (SCHEMA, doc.get("schema")))
+    sid = doc.get("id")
+    if not isinstance(sid, str) or not re.match(r"^[a-z0-9][a-z0-9._-]{1,63}$", sid):
+        bad.append("id=%r 必须匹配 ^[a-z0-9][a-z0-9._-]{1,63}$" % (sid,))
+    title = doc.get("title")
+    if not isinstance(title, str) or not title.strip():
+        bad.append("title 必须是非空字符串")
+    if "brief" in doc and not isinstance(doc.get("brief"), str):
+        bad.append("brief 必须是字符串")
+    if doc.get("level") not in LEVELS:
+        bad.append("level=%r 必须是 %s" % (doc.get("level"), " / ".join(LEVELS)))
+    fmt = doc.get("format")
+    if not isinstance(fmt, dict):
+        bad.append("format 必须是对象")
+        fmt = {}
+    else:
+        _unknown_keys(fmt, FORMAT_KEYS, "format", bad)
+        layout = fmt.get("layout")
+        if layout not in ("landscape", "portrait"):
+            bad.append("format.layout 必须是 landscape / portrait，收到 %r" % (layout,))
+        vid = fmt.get("video")
+        if not isinstance(vid, dict):
+            bad.append("format.video 必须是对象 {width,height,fps}")
+            vid = {}
+        else:
+            _unknown_keys(vid, VIDEO_KEYS, "format.video", bad)
+            w, h, fps = vid.get("width"), vid.get("height"), vid.get("fps")
+            if not (_is_int(w) and _is_int(h) and _is_int(fps)):
+                bad.append("format.video.width / height / fps 必须是整数")
+            elif layout in VIDEO_SIZES:
+                if (w, h) not in VIDEO_SIZES[layout]:
+                    bad.append("format.video=%dx%d 不在 %s 允许画幅 %s 内（只许同比例下采样）"
+                               % (w, h, layout, list(VIDEO_SIZES[layout])))
+                if fps not in FPSES:
+                    bad.append("format.video.fps=%r 不在允许帧率 %s 内" % (fps, list(FPSES)))
+        plat = fmt.get("platform", "")
+        if plat not in (None, ""):
+            if not isinstance(plat, str):
+                bad.append("format.platform 必须是字符串")
+            else:
+                try:
+                    import platforms as PLT
+                    if PLT.canonical_id(plat) is None:
+                        bad.append("format.platform=%r 不是已知平台 id（platforms.py）" % (plat,))
+                except Exception:
+                    pass
+        sec = fmt.get("episode_seconds")
+        if not _is_num(sec) or not (3.0 <= float(sec) <= 1800.0):
+            bad.append("format.episode_seconds 必须是 3~1800 的数字，收到 %r" % (sec,))
+    # templates
+    if "templates" in doc:
+        tpl = doc.get("templates")
+        if not isinstance(tpl, dict):
+            bad.append("templates 必须是对象")
+        else:
+            _unknown_keys(tpl, ("intro", "outro"), "templates", bad)
+            for key, allowed in (("intro", TEMPLATE_INTRO_KEYS), ("outro", TEMPLATE_OUTRO_KEYS)):
+                if key in tpl:
+                    blk = tpl[key]
+                    if not isinstance(blk, dict):
+                        bad.append("templates.%s 必须是对象" % key)
+                        continue
+                    _unknown_keys(blk, allowed, "templates." + key, bad)
+                    if "enabled" in blk and not isinstance(blk["enabled"], bool):
+                        bad.append("templates.%s.enabled 必须是布尔值" % key)
+                    if key == "outro" and "next_preview" in blk and not isinstance(blk["next_preview"], bool):
+                        bad.append("templates.outro.next_preview 必须是布尔值")
+                    for k, v in blk.items():
+                        if k in ("enabled", "next_preview") or str(k).startswith("_"):
+                            continue
+                        if not isinstance(v, str):
+                            bad.append("templates.%s.%s 必须是字符串" % (key, k))
+    # qa
+    if "qa" in doc:
+        qa = doc.get("qa")
+        if not isinstance(qa, dict):
+            bad.append("qa 必须是对象")
+        else:
+            base = _default_qa(fmt.get("episode_seconds", 45.0), fmt.get("layout", "landscape"))
+            _unknown_keys(qa, tuple(base.keys()), "qa", bad)
+            for k, v in qa.items():
+                if str(k).startswith("_"):
+                    continue
+                if not _is_num(v):
+                    bad.append("qa.%s 必须是数字" % k)
+            q = dict(base)
+            q.update(qa)
+            if "duration_min" in qa and _is_num(q.get("duration_min")):
+                if not (3.0 <= float(q["duration_min"]) <= 1800.0):
+                    bad.append("qa.duration_min 必须在 3~1800 秒")
+            if "duration_max" in qa and _is_num(q.get("duration_max")):
+                if not (3.0 <= float(q["duration_max"]) <= 1800.0):
+                    bad.append("qa.duration_max 必须在 3~1800 秒")
+            if _is_num(q.get("duration_min")) and _is_num(q.get("duration_max")):
+                if float(q["duration_min"]) >= float(q["duration_max"]):
+                    bad.append("qa.duration_min 必须小于 qa.duration_max")
+            for k in ("cps_min", "cps_max", "sub_min_dur", "sub_cps_max", "duration_spread_max",
+                      "avg_scene_min", "avg_scene_max"):
+                if _is_num(q.get(k)) and float(q[k]) <= 0:
+                    bad.append("qa.%s 必须大于 0" % k)
+            if _is_num(q.get("cps_min")) and _is_num(q.get("cps_max")) and float(q["cps_min"]) >= float(q["cps_max"]):
+                bad.append("qa.cps_min 必须小于 qa.cps_max")
+            if _is_num(q.get("loudness_min")) and _is_num(q.get("loudness_max")) and float(q["loudness_min"]) >= float(q["loudness_max"]):
+                bad.append("qa.loudness_min 必须小于 qa.loudness_max")
+    if "publish" in doc:
+        pub = doc.get("publish")
+        if not isinstance(pub, dict):
+            bad.append("publish 必须是对象")
+        else:
+            _unknown_keys(pub, PUBLISH_KEYS, "publish", bad)
+            for k in ("cover", "index"):
+                if k in pub and not isinstance(pub[k], bool):
+                    bad.append("publish.%s 必须是布尔值" % k)
+            if "description" in pub and not isinstance(pub["description"], str):
+                bad.append("publish.description 必须是字符串")
+    # episodes
+    eps = doc.get("episodes")
+    if not isinstance(eps, list) or not eps:
+        bad.append("episodes 必须是非空数组（合集至少 1 集）")
+    else:
+        ids, orders = [], []
+        for i, ep in enumerate(eps):
+            where = "episodes[%d]" % i
+            if not isinstance(ep, dict):
+                bad.append("%s 必须是对象" % where)
+                continue
+            _unknown_keys(ep, EP_KEYS, where, bad)
+            eid = ep.get("id")
+            if not isinstance(eid, str) or not re.match(r"^[a-z0-9][a-z0-9._-]{0,31}$", eid):
+                bad.append("%s.id=%r 必须匹配 ^[a-z0-9][a-z0-9._-]{0,31}$" % (where, eid))
+            else:
+                if eid in ids:
+                    bad.append("episodes 里 id 重复：%r" % eid)
+                ids.append(eid)
+            od = ep.get("order")
+            if not _is_int(od) or od < 1:
+                bad.append("%s.order 必须是 >=1 的整数" % where)
+            else:
+                if od in orders:
+                    bad.append("episodes 里 order 重复：%r" % od)
+                orders.append(od)
+            if not isinstance(ep.get("title"), str) or not ep.get("title", "").strip():
+                bad.append("%s.title 必须是非空字符串" % where)
+            for k in ("script", "work", "out", "dir", "overrides"):
+                if k in ep:
+                    msg = _safe_rel(ep[k], "%s.%s" % (where, k))
+                    if msg:
+                        bad.append(msg)
+        if orders and sorted(orders) != list(range(1, len(orders) + 1)):
+            bad.append("episodes[].order 必须是从 1 开始连续的整数（当前 %s）" % sorted(orders))
+    return bad
+
+
+def _series_path(arg):
+    p = os.path.abspath(os.path.expanduser(str(arg or SERIES_FILE)))
+    if os.path.isdir(p):
+        p = os.path.join(p, SERIES_FILE)
+    if not os.path.isfile(p):
+        raise NeedUser("找不到合集配置 %s：先 python series.py new --title \"...\" --episodes 3，或用 --series 指定" % p)
+    return p
+
+
+def _load_series(arg):
+    sp = _series_path(arg)
+    root = os.path.dirname(sp)
+    try:
+        with open(sp, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        raise NeedUser("series.json 读不出来：%s" % e) from e
+    bad = validate_series(doc)
+    if bad:
+        raise NeedUser("series.json 校验失败（%d 条）：\n  - %s" % (len(bad), "\n  - ".join(bad)))
+    return sp, root, doc
+
+
+def _layout_env(layout):
+    """在懒 import designkit / previewkit / filmkit 之前把画布切到系列格式。"""
+    os.environ["VIDEO_STUDIO_LAYOUT"] = "portrait" if layout == "portrait" else "landscape"
+
+
+def _import_designkit(series):
+    _layout_env(series["format"]["layout"])
+    import designkit as DK  # noqa: PLC0415
+    return DK
+
+
+def _import_previewkit(series):
+    _layout_env(series["format"]["layout"])
+    import previewkit as PK  # noqa: PLC0415
+    return PK
+
+
+def _design_id(series_id, ep_id):
+    base = ("%s-%s" % (series_id, ep_id)).lower()
+    base = re.sub(r"[^a-z0-9._-]+", "-", base).strip("._-") or "ep"
+    if not base[0].isalnum():
+        base = "ep-" + base
+    if len(base) > 64:
+        base = base[:55] + "-" + _sha1_text(base, 8)
+    if len(base) < 2:
+        base = base + "-x"
+    return base
+
+
+def _allowed_layouts(anchor):
+    vis = anchor.get("visual") if isinstance(anchor.get("visual"), dict) else {}
+    out = set()
+    if vis.get("layout"):
+        out.add(str(vis["layout"]))
+    for x in vis.get("layout_cycle") or []:
+        out.add(str(x))
+    return out
+
+
+def _leaf_paths(obj, prefix=""):
+    """override 中实际改到的字段路径：字典逐层展开，列表整体算一个叶子。"""
+    out = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            p = (prefix + "." + str(k)) if prefix else str(k)
+            if isinstance(v, dict) and v:
+                out.extend(_leaf_paths(v, p))
+            else:
+                out.append(p)
+    elif prefix:
+        out.append(prefix)
+    return out
+
+
+def _deep_merge(base, patch):
+    out = copy.deepcopy(base)
+    for k, v in (patch or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _diff_paths(a, b, prefix="", limit=8):
+    """返回两个 JSON 值的差异路径（a 实际, b 期望）。"""
+    out = []
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            p = (prefix + "." + str(k)) if prefix else str(k)
+            if k not in a:
+                out.append(p + "（缺）")
+            elif k not in b:
+                out.append(p + "（多出）")
+            else:
+                out.extend(_diff_paths(a[k], b[k], p, limit))
+    elif isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            out.append("%s（长度 %d != %d）" % (prefix or "$", len(a), len(b)))
+        else:
+            for i, (x, y) in enumerate(zip(a, b)):
+                out.extend(_diff_paths(x, y, "%s[%d]" % (prefix, i), limit))
+    elif a != b:
+        out.append("%s（%r != %r）" % (prefix or "$", a, b))
+    return out[:limit]
+
+
+def _rgb_of(v, key):
+    import stylekit as ST  # noqa: PLC0415
+    return ST._color_of(v, key)
+
+
+def _hue_gap(a, b):
+    d = abs(float(a) - float(b)) % 360.0
+    return min(d, 360.0 - d)
+
+
+def _override_problems(series, anchor, merged, ov, paths):
+    """校验 override 的字段白名单与取值；返回问题列表（空 = 通过）。"""
+    DK = _import_designkit(series)
+    bad = []
+    level = series["level"]
+    if level == "strict":
+        return ["strict 档禁止单集 override（所有集必须与锚点完全一致）"]
+    allowed = OVERRIDE_BALANCED if level == "balanced" else OVERRIDE_LOOSE
+    for p in paths:
+        if not any(p == a or p.startswith(a + ".") for a in allowed):
+            bad.append("%s 档不允许覆盖 %s（允许：%s）" % (level, p, " / ".join(allowed)))
+    if bad:
+        return bad
+    qa = _qa(series)
+    st = merged.get("structure") if isinstance(merged.get("structure"), dict) else {}
+    if "structure.target_sec" in paths:
+        ts = st.get("target_sec")
+        if ts is not None:
+            if not _is_num(ts) or not (float(qa["duration_min"]) <= float(ts) <= float(qa["duration_max"])):
+                bad.append("structure.target_sec=%r 必须在系列时长范围 [%s, %s] 秒内"
+                           % (ts, qa["duration_min"], qa["duration_max"]))
+    if "structure.target_mode" in paths:
+        if st.get("target_mode") not in ("exact", "at_least"):
+            bad.append("structure.target_mode 只能是 exact / at_least")
+    if "audio.music.seed" in paths:
+        seed = ((merged.get("audio") or {}).get("music") or {}).get("seed")
+        if not _is_int(seed) or seed < 0:
+            bad.append("audio.music.seed 必须是非负整数")
+    layouts = _allowed_layouts(anchor)
+    vis = merged.get("visual") if isinstance(merged.get("visual"), dict) else {}
+    if "visual.layout" in paths:
+        if vis.get("layout") not in layouts:
+            bad.append("visual.layout=%r 不在锚点允许的版式集合 %s 内" % (vis.get("layout"), sorted(layouts)))
+    if "visual.layout_cycle" in paths:
+        cyc = vis.get("layout_cycle")
+        if (not isinstance(cyc, list) or len(cyc) < 2
+                or len(set(str(x) for x in cyc)) < 2
+                or any(x not in layouts for x in cyc)):
+            bad.append("visual.layout_cycle 必须是 >=2 种不同版式，且都在锚点允许集合 %s 内" % sorted(layouts))
+    if "audio.music.bpm" in paths:
+        bpm = ((merged.get("audio") or {}).get("music") or {}).get("bpm")
+        abpm = ((anchor.get("audio") or {}).get("music") or {}).get("bpm")
+        if not _is_num(bpm) or abs(float(bpm) - float(abpm)) > 12.0 + 1e-9:
+            bad.append("loose 档 audio.music.bpm=%r 只能在锚点 %.1f ±12 BPM 内" % (bpm, float(abpm)))
+    if "audio.music.mood" in paths:
+        mood = ((merged.get("audio") or {}).get("music") or {}).get("mood")
+        if mood not in DK.MOODS:
+            bad.append("loose 档 audio.music.mood=%r 不在 %s 内" % (mood, " / ".join(DK.MOODS)))
+    if any(p == "visual.palette" or p.startswith("visual.palette.") for p in paths):
+        ap = (anchor.get("visual") or {}).get("palette") or {}
+        mp = vis.get("palette") if isinstance(vis.get("palette"), dict) else {}
+        try:
+            import stylekit as ST  # noqa: PLC0415
+            for role, limit in (("bg", 25.0), ("accent", 35.0)):
+                ha = ST.rgb_to_hsv(_rgb_of(ap[role], "palette." + role))[0]
+                hm = ST.rgb_to_hsv(_rgb_of(mp[role], "palette." + role))[0]
+                gap = _hue_gap(ha, hm)
+                if gap > limit:
+                    bad.append("loose 档 palette.%s 与锚点色相差 %.1f° > %.0f°（超出同色系范围）" % (role, gap, limit))
+            if DK._bg_is_dark(ap) != DK._bg_is_dark(mp):
+                bad.append("loose 档 palette 不能改变底色的明暗族（深/浅必须与锚点一致）")
+        except Exception as e:  # noqa: BLE001
+            bad.append("palette 同色系校验失败：%s" % e)
+    return bad
+
+
+def derive_episode_design(series, anchor, ep, overrides=None):
+    """从锚点派生一集 design：返回 (design, overridden_paths)。违反策略直接抛 NeedUser/Failure。"""
+    DK = _import_designkit(series)
+    d = copy.deepcopy(anchor)
+    level = series["level"]
+    order = int(ep["order"])
+    d["id"] = _design_id(series["id"], ep["id"])
+    d["label"] = _clip("%s · %s" % (anchor.get("label") or "", ep["id"]), 40)
+    d["pitch"] = _clip("%s（第 %d 集：%s）" % (anchor.get("pitch") or "", order, ep["title"]), 120)
+    if level != "strict":
+        mu = d.setdefault("audio", {}).setdefault("music", {})
+        if _is_int(mu.get("seed")):
+            mu["seed"] = int(mu["seed"]) + order - 1
+        vis = d.setdefault("visual", {})
+        cyc = vis.get("layout_cycle")
+        if isinstance(cyc, list) and len(cyc) >= 2:
+            k = (order - 1) % len(cyc)
+            vis["layout_cycle"] = list(cyc[k:]) + list(cyc[:k])
+    paths = []
+    if isinstance(overrides, dict) and isinstance(overrides.get("design"), dict):
+        ov = overrides["design"]
+        paths = _leaf_paths(ov)
+        problems = _override_problems(series, anchor, _deep_merge(d, ov), ov, paths)
+        if problems:
+            raise NeedUser("单集 %s 的 series-overrides.json 不合规：\n  - %s"
+                           % (ep["id"], "\n  - ".join(problems)))
+        d = _deep_merge(d, ov)
+    bad = DK.validate_design(d)
+    if bad:
+        raise NeedUser("单集 %s 的派生设计没过校验（%d 条）：\n  - %s"
+                       % (ep["id"], len(bad), "\n  - ".join(bad[:10])))
+    try:
+        DK.design_to_plan(d)
+    except Exception as e:  # noqa: BLE001
+        raise NeedUser("单集 %s 的派生设计无法解析成主题：%s" % (ep["id"], e)) from e
+    return d, paths
+
+
+def _load_overrides(root, ep):
+    """读取 episodes/<id>/series-overrides.json -> dict|None（带 hash）；坏文件抛 NeedUser。"""
+    p = _episode_paths(root, ep)["overrides"]
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        raise NeedUser("%s 读不出来：%s" % (p, e)) from e
+    if not isinstance(data, dict):
+        raise NeedUser("%s 必须是 JSON 对象" % p)
+    _bad = []
+    _unknown_keys(data, ("schema", "reason", "design"), p, _bad)
+    if _bad:
+        raise NeedUser("；".join(_bad))
+    if data.get("schema") != SCHEMA:
+        raise NeedUser("%s 的 schema 必须是 1" % p)
+    if not isinstance(data.get("reason"), str) or not data.get("reason", "").strip():
+        raise NeedUser("%s 必须写非空 reason（说明为什么要偏离系列锚点）" % p)
+    if not isinstance(data.get("design"), dict) or not data.get("design"):
+        raise NeedUser("%s 的 design 必须是非空对象（要覆盖的设计字段）" % p)
+    return {"path": p, "reason": data["reason"], "design": data["design"],
+            "hash": _sha(data["design"], 16)}
+
+
+# ============================================================================
+# 三、系列锚点状态 / 提案状态 / 模板渲染 / 有效剧本
+# ============================================================================
+
+def _anchor_hash(series, design):
+    payload = {
+        "schema": SCHEMA,
+        "series_id": series["id"],
+        "level": series["level"],
+        "format": {
+            "layout": series["format"]["layout"],
+            "video": series["format"]["video"],
+            "platform": series["format"].get("platform") or "",
+        },
+        "design": {k: design.get(k) for k in ("structure", "visual", "audio", "pacing")},
+    }
+    return _sha(payload, 16)
+
+
+def _anchor_state(series, root):
+    """读取并核对 series/style.json -> {ok,status,reason,design,anchorHash,...}。只读。"""
+    p = os.path.join(root, SERIES_DIR, STYLE_NAME)
+    if not os.path.isfile(p):
+        return {"ok": False, "status": "absent", "reason": "还没有确认系列风格锚点（series/style.json 不存在）"}
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            st = json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        return {"ok": False, "status": "broken", "reason": "series/style.json 读不出来：%s" % e}
+    if not isinstance(st, dict) or not isinstance(st.get("design"), dict):
+        return {"ok": False, "status": "broken", "reason": "series/style.json 缺 design 对象"}
+    DK = _import_designkit(series)
+    design = st["design"]
+    bad = DK.validate_design(design)
+    if bad:
+        return {"ok": False, "status": "broken", "reason": "系列锚点设计没过校验：%s" % "；".join(bad[:4])}
+    try:
+        DK.design_to_plan(design)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "status": "broken", "reason": "系列锚点无法解析成主题：%s" % e}
+    got = _anchor_hash(series, design)
+    if str(st.get("anchorHash") or "") != got:
+        return {"ok": False, "status": "stale",
+                "reason": "系列锚点与当前 series.json 不一致（level/format/锚点文件被改过）：需重新 propose/confirm",
+                "design": design, "anchorHash": got, "storedHash": st.get("anchorHash")}
+    return {"ok": True, "status": "confirmed", "design": design, "anchorHash": got,
+            "candidate": st.get("candidate"), "confirmedAt": st.get("confirmedAt"),
+            "confirmedBy": st.get("confirmedBy"), "path": p, "raw": st}
+
+
+def _proposal_state(root):
+    p = os.path.join(root, SERIES_DIR, PROPOSAL_NAME)
+    if not os.path.isfile(p):
+        return {"status": "absent", "reason": "还没有系列提案"}
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        return {"status": "broken", "reason": "series/proposal.json 读不出来：%s" % e}
+    if not isinstance(data, dict):
+        return {"status": "broken", "reason": "series/proposal.json 不是 JSON 对象"}
+    status = str(data.get("status") or "draft")
+    cands = data.get("candidates") if isinstance(data.get("candidates"), list) else []
+    return {"status": status, "reason": "", "data": data, "candidates": cands,
+            "chosen": data.get("chosen"), "rev": data.get("rev"), "path": p}
+
+
+def _series_brief(series, text):
+    """把合集 brief 文本解析成 designkit.sample_designs 要的 brief dict。
+
+    复用 propose._brief_of 的约束识别（颜色/母题/转场/情绪/声线/气质词表只维护一份）；
+    但**不把时长塞进 target_sec**：系列时长由 series.qa.duration_min/max 判，
+    避免 G15 把锚点 target_sec 当硬下限而误杀短集。"""
+    raw = str(text if text is not None else (series.get("brief") or "")).strip() or series["title"]
+    try:
+        import propose as PP  # noqa: PLC0415
+        brief = PP._brief_of(raw, series)
+    except Exception:  # noqa: BLE001
+        brief = {"topic": raw, "duration_target": None, "duration_mode": None,
+                 "must_have": [], "avoid": []}
+    brief = dict(brief)
+    brief["duration_target"] = None
+    brief["duration_mode"] = None
+    return raw, brief
+
+
+def _normalize_anchor(design, series, cid):
+    """把采样设计规整成系列锚点：series 画幅、去掉 target_sec（时长由系列 QA 判）、合法 id。"""
+    DK = _import_designkit(series)
+    d = copy.deepcopy(design)
+    fmt = series["format"]
+    d["id"] = _design_id(series["id"], "anchor-%s" % str(cid).lower())
+    vis = d.setdefault("visual", {})
+    vis["size"] = "%dx%d" % (int(fmt["video"]["width"]), int(fmt["video"]["height"]))
+    vis["fps"] = int(fmt["video"]["fps"])
+    if vis["size"] not in DK.SIZES:
+        raise NeedUser("format.video=%s 不在 designkit 允许的画幅 %s 内" % (vis["size"], list(DK.SIZES)))
+    if int(vis["fps"]) not in DK.FPSES:
+        raise NeedUser("format.video.fps=%r 不在 designkit 允许的帧率 %s 内" % (vis["fps"], list(DK.FPSES)))
+    st = d.setdefault("structure", {})
+    st["target_sec"] = None
+    st["target_mode"] = None
+    bad = DK.validate_design(d)
+    if bad:
+        raise Failure("系列锚点设计没过校验（%d 条）：\n  - %s" % (len(bad), "\n  - ".join(bad[:10])))
+    try:
+        DK.design_to_plan(d)
+    except Exception as e:  # noqa: BLE001
+        raise Failure("系列锚点无法解析成主题：%s" % e) from e
+    return d
+
+
+def _render_template(text, ctx, field):
+    """模板占位符渲染；未知占位符直接报错并列出可用字段（不静默留空）。"""
+    try:
+        return str(text).format_map(ctx)
+    except KeyError as e:
+        raise NeedUser("模板字段 %s 里有未知占位符 %s；可用：%s"
+                       % (field, e, "、".join("{%s}" % k for k in sorted(ctx)))) from e
+    except (ValueError, IndexError) as e:
+        raise NeedUser("模板字段 %s 的占位符语法不对：%s（字面花括号要写成 {{ }}）" % (field, e)) from e
+
+
+def _template_ctx(series, ep, all_eps):
+    eps = list(all_eps)
+    idx = next((i for i, e in enumerate(eps) if str(e["id"]) == str(ep["id"])), 0)
+    nxt = eps[idx + 1] if idx + 1 < len(eps) else None
+    ctx = {
+        "series_title": series["title"],
+        "series_id": series["id"],
+        "episode_id": ep["id"],
+        "episode_title": ep["title"],
+        "episode_no": "%02d" % int(ep["order"]),
+        "episode_number": int(ep["order"]),
+        "total": len(eps),
+        "total_no": "%02d" % len(eps),
+        "next_title": nxt["title"] if nxt else "",
+        "next_id": nxt["id"] if nxt else "",
+        "next_no": ("%02d" % int(nxt["order"])) if nxt else "",
+        "next_number": int(nxt["order"]) if nxt else 0,
+    }
+    return ctx, nxt
+
+
+def _template_line(kind, tpl, ctx, lid, defaults, field):
+    """由模板块拼一条 film line（只带 LINE_SPEC 认得的字段）。"""
+    line = {"id": lid}
+    for k in ("kind", "type", "chapter", "kicker", "text", "sub", "big"):
+        sentinel = object()
+        raw = tpl.get(k, sentinel) if k not in ("kind", "type") else tpl.get(k, defaults.get(k))
+        if raw is sentinel:
+            if k in defaults:
+                raw = defaults[k]
+            else:
+                continue
+        if raw is None or raw == "":
+            continue
+        val = _render_template(raw, ctx, "%s.%s" % (field, k)) if isinstance(raw, str) else raw
+        if k in ("kind", "type") and not str(val).strip():
+            continue
+        if str(val).strip():
+            line[k] = val if k in ("kind", "type") else str(val)
+    if not line.get("text"):
+        raise NeedUser("模板 %s 必须给出非空 text（否则不会注入）" % field)
+    return line
+
+
+def _effective_script(series, ep, all_eps, raw):
+    """单集 film.json + 系列模板 -> 有效剧本（不改用户原文件）。违反系列锁定的字段直接拒绝。"""
+    eps = list(all_eps)
+    if not isinstance(raw, dict):
+        raise NeedUser("单集 %s 的 film.json 不是 JSON 对象" % ep["id"])
+    for k, why in FORBIDDEN_FILM_KEYS.items():
+        if k in raw:
+            raise NeedUser("单集 %s 的 film.json 含系列不允许的字段 %r（写了就拒绝，空值/ null 也不行）：%s" % (ep["id"], k, why))
+    tts = raw.get("tts")
+    if isinstance(tts, dict):
+        extra = [k for k in tts if k not in ("pronunciations",) and not str(k).startswith("_")]
+        if extra:
+            raise NeedUser("单集 %s 的 film.tts 只允许 pronunciations（系列锁定声线与 TTS 后端）：发现 %s"
+                           % (ep["id"], ", ".join(extra)))
+    elif tts is not None:
+        raise NeedUser("单集 %s 的 film.tts 必须是对象" % ep["id"])
+    raw_lines = raw.get("lines")
+    if not isinstance(raw_lines, list) or not raw_lines:
+        raise NeedUser("单集 %s 的 film.json 没有 lines（至少 1 行）" % ep["id"])
+    for i, ln in enumerate(raw_lines):
+        if not isinstance(ln, dict):
+            raise NeedUser("单集 %s 的 lines[%d] 不是对象" % (ep["id"], i))
+        if str(ln.get("id") or "") in RESERVED_IDS:
+            raise NeedUser("单集 %s 的 lines[%d].id=%r 与系列模板保留 id %s 冲突，请换一个 id"
+                           % (ep["id"], i, ln.get("id"), list(RESERVED_IDS)))
+        if "voice" in ln:
+            raise NeedUser("单集 %s 的 lines[%d] 含 voice 字段（值=%r）：系列合集禁止逐句换声线（写了就拒绝，声线由锚点锁定）"
+                           % (ep["id"], i, ln.get("voice")))
+        if ln.get("persona") not in (None, ""):
+            raise NeedUser("单集 %s 的 lines[%d] 写了已废弃的 persona，请删除" % (ep["id"], i))
+    fmt = series["format"]
+    want_video = {"width": int(fmt["video"]["width"]), "height": int(fmt["video"]["height"]),
+                  "fps": int(fmt["video"]["fps"])}
+    raw_video = raw.get("video")
+    if raw_video is not None:
+        if not isinstance(raw_video, dict):
+            raise NeedUser("单集 %s 的 film.video 必须是对象" % ep["id"])
+        extra_v = [k for k in raw_video if k not in ("width", "height", "fps")]
+        if extra_v:
+            raise NeedUser("单集 %s 的 film.video 含系列不支持字段 %s（系列画幅由 format.video 统一）"
+                           % (ep["id"], extra_v))
+        for k in ("width", "height", "fps"):
+            if k in raw_video and raw_video[k] != want_video[k]:
+                raise NeedUser("单集 %s 的 film.video.%s=%r 与系列 format.video.%s=%r 不一致；请删掉 film.video 或改成一致"
+                               % (ep["id"], k, raw_video[k], k, want_video[k]))
+    want_plat = str(fmt.get("platform") or "")
+    raw_plat = raw.get("platform")
+    if raw_plat not in (None, ""):
+        try:
+            import platforms as PLT  # noqa: PLC0415
+            raw_plat_c = PLT.canonical_id(str(raw_plat)) or str(raw_plat)
+            want_plat_c = PLT.canonical_id(want_plat) or want_plat
+        except Exception:
+            raw_plat_c, want_plat_c = str(raw_plat), want_plat
+        if raw_plat_c != want_plat_c:
+            raise NeedUser("单集 %s 的 film.platform=%r 与系列 format.platform=%r 不一致；系列统一投放平台"
+                           % (ep["id"], raw_plat, want_plat))
+    eff = copy.deepcopy(raw)
+    eff["video"] = dict(want_video)
+    if want_plat:
+        eff["platform"] = want_plat
+    else:
+        eff.pop("platform", None)
+    eff["lines"] = list(eff.get("lines") or [])
+    tpl = _templates(series)
+    ctx, nxt = _template_ctx(series, ep, eps)
+    intro = tpl.get("intro") if isinstance(tpl.get("intro"), dict) else {}
+    outro = tpl.get("outro") if isinstance(tpl.get("outro"), dict) else {}
+    if intro.get("enabled", True):
+        dflt = {"type": "hero", "kind": "hook"}
+        eff["lines"].insert(0, _template_line("intro", intro, ctx, INTRO_ID, dflt, "templates.intro"))
+    if outro.get("enabled", True):
+        if nxt is not None and outro.get("next_preview", True):
+            block = {
+                "type": outro.get("next_type", outro.get("type", "outro")),
+                "kind": outro.get("next_kind", "outro"),
+                "chapter": outro.get("next_chapter", "99 · 下集预告"),
+                "kicker": outro.get("next_kicker", "NEXT"),
+                "text": outro.get("next_text", "下一集，{next_title}，我们接着讲。"),
+                "sub": outro.get("next_sub", "下一集 · {next_title}"),
+                "big": outro.get("next_big", "下一集 · {next_title}"),
+            }
+            eff["lines"].append(_template_line("outro", block, ctx, NEXT_ID, {"type": "outro", "kind": "outro"}, "templates.outro(next)"))
+        elif nxt is None:
+            if outro.get("end_text"):
+                block = {
+                    "type": outro.get("end_type", outro.get("type", "outro")),
+                    "kind": outro.get("end_kind", "outro"),
+                    "chapter": outro.get("end_chapter", "99 · 合集完结"),
+                    "kicker": outro.get("end_kicker", "FINALE"),
+                    "text": outro.get("end_text"),
+                    "sub": outro.get("end_sub", "合集完结 · 感谢观看"),
+                    "big": outro.get("end_big", "合集完结"),
+                }
+                eff["lines"].append(_template_line("outro", block, ctx, FINALE_ID, {"type": "outro", "kind": "outro"}, "templates.outro(end)"))
+    return eff
+
+
+def _effective_text(eff):
+    return json.dumps(eff, ensure_ascii=False, indent=1) + "\n"
+
+
+def _effective_hash(eff):
+    return _sha1_text(_effective_text(eff), 16)
+
+
+def _read_film(root, ep):
+    p = _episode_paths(root, ep)["script"]
+    if not os.path.isfile(p):
+        raise NeedUser("单集 %s 的剧本不存在：%s（先写 film.json，或 python make.py new --script %s）" % (ep["id"], p, p))
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        raise NeedUser("单集 %s 的剧本读不出来：%s" % (ep["id"], e)) from e
+    if not isinstance(data, dict):
+        raise NeedUser("单集 %s 的剧本不是 JSON 对象：%s" % (ep["id"], p))
+    return data
+
+
+def _scenes_path(root, ep):
+    """系列级 scenes.py（合集根，全系列统一）优先；单集目录自带 scenes.py 若与系列版不一致会被 S1 判失败。"""
+    ep_sc = os.path.join(_episode_paths(root, ep)["dir"], "scenes.py")
+    root_sc = os.path.join(root, "scenes.py")
+    if os.path.isfile(ep_sc):
+        return ep_sc
+    if os.path.isfile(root_sc):
+        return root_sc
+    return ""
+
+
+def _episode_todo(root, ep):
+    """剧本是否还是骨架占位（TODO 文案）。只读。"""
+    try:
+        raw = _read_film(root, ep)
+    except NeedUser:
+        return False
+    for ln in raw.get("lines") or []:
+        if not isinstance(ln, dict):
+            continue
+        for k in ("text", "sub", "big"):
+            if "TODO" in str(ln.get(k) or ""):
+                return True
+    return False
+
+
+# ============================================================================
+# 四、new / add / remove / reorder
+# ============================================================================
+
+def _skeleton_film(title, ep_title, idx):
+    """新集的 film.json 骨架：干净、无锚点冲突字段（没有 voice/music 等）。"""
+    lines = [
+        {"id": "l01", "kind": "hook", "chapter": "01 · 开场",
+         "text": "TODO 第 %d 集「%s」的开场旁白（12~40 字，会被 TTS 读出来）" % (idx, ep_title),
+         "sub": "TODO 开场字幕", "big": "TODO 开场大字"},
+        {"id": "l02", "kind": "body", "chapter": "02 · 正文一",
+         "text": "TODO 第二段旁白：把这一集的核心信息讲清楚。", "sub": "TODO 要点一"},
+        {"id": "l03", "kind": "body", "chapter": "03 · 正文二",
+         "text": "TODO 第三段旁白：补充一个例子或解释。", "sub": "TODO 要点二"},
+        {"id": "l04", "kind": "outro", "chapter": "99 · 收尾",
+         "text": "TODO 收尾旁白：回扣本集主题。", "sub": "TODO 收尾", "big": "TODO 收尾大字"},
+    ]
+    return {"title": title, "lines": lines}
+
+
+def _write_skeleton_film(path, title, ep_title, idx):
+    if os.path.isfile(path):
+        return False
+    _write_json(path, _skeleton_film(title, ep_title, idx))
+    return True
+
+
+def _default_series_doc(args):
+    title = str(args.title or "").strip()
+    if not title:
+        raise NeedUser("new 需要 --title（合集标题）")
+    level = args.level
+    if level not in LEVELS:
+        raise NeedUser("--level 只能是 %s" % " / ".join(LEVELS))
+    if args.layout in ("", "landscape", "portrait"):
+        layout = args.layout or "landscape"
+    else:
+        raise NeedUser("--layout 只能是 landscape / portrait")
+    w = int(args.width) if args.width else (1080 if layout == "portrait" else 1920)
+    h = int(args.height) if args.height else (1920 if layout == "portrait" else 1080)
+    fps = int(args.fps) if args.fps else 30
+    # 未显式给 --layout 时按宽高推断；给了 --layout 又给了不一致宽高画面 => 报错。
+    inferred = "portrait" if h > w else "landscape"
+    if inferred != layout:
+        raise NeedUser("--layout=%s 与 --width/--height=%dx%d 不一致（%s 应是 %s）"
+                       % (layout, w, h, layout, "1080x1920 系" if layout == "portrait" else "1920x1080 系"))
+    if (w, h) not in VIDEO_SIZES[layout]:
+        raise NeedUser("--width/--height=%dx%d 不在 %s 允许画幅 %s 内" % (w, h, layout, list(VIDEO_SIZES[layout])))
+    if fps not in FPSES:
+        raise NeedUser("--fps=%r 不在允许帧率 %s 内" % (fps, list(FPSES)))
+    platform = "" if args.platform is None else str(args.platform).strip()
+    if platform:
+        try:
+            import platforms as PLT  # noqa: PLC0415
+            cid = PLT.canonical_id(platform)
+            if cid is None:
+                raise NeedUser("--platform=%r 不是已知平台 id" % (platform,))
+            platform = cid
+        except NeedUser:
+            raise
+        except Exception:
+            pass
+    sid = str(args.id or "").strip().lower()
+    if not sid:
+        sid = "series-" + _sha1_text(title + "|" + str(args.brief or ""), 8)
+    if not re.match(r"^[a-z0-9][a-z0-9._-]{1,63}$", sid):
+        raise NeedUser("--id=%r 必须匹配 ^[a-z0-9][a-z0-9._-]{1,63}$（小写字母/数字/._-）" % (sid,))
+    sec = float(args.episode_seconds) if args.episode_seconds else 45.0
+    if not (3.0 <= sec <= 1800.0):
+        raise NeedUser("--episode-seconds 必须是 3~1800 秒")
+    qa = {}
+    base_qa = _default_qa(sec, layout)
+    if args.duration_min is not None:
+        qa["duration_min"] = float(args.duration_min)
+    if args.duration_max is not None:
+        qa["duration_max"] = float(args.duration_max)
+    qa_final = dict(base_qa)
+    qa_final.update(qa)
+    if qa_final["duration_min"] >= qa_final["duration_max"]:
+        raise NeedUser("--duration-min 必须小于 --duration-max")
+    if qa_final["duration_min"] < 3.0:
+        raise NeedUser("--duration-min 不能小于 3 秒")
+    # 集号：--episode-ids 优先；否则 N 集默认 ep01..epNN。
+    if args.episode_ids:
+        ids = [x.strip().lower() for x in str(args.episode_ids).split(",") if x.strip()]
+        if not ids:
+            raise NeedUser("--episode-ids 为空")
+    else:
+        n = int(args.episodes) if args.episodes else 3
+        if n < 1 or n > 100:
+            raise NeedUser("--episodes 必须在 1~100 之间")
+        ids = ["ep%02d" % (i + 1) for i in range(n)]
+    # 标题：--episode-titles 可逗号给出，缺省占位。
+    titles = [x.strip() for x in str(getattr(args, "episode_titles", "") or "").split(",") if x.strip()]
+    episodes = []
+    for i, eid in enumerate(ids):
+        et = titles[i] if i < len(titles) and titles[i] else "第 %d 集（待定标题）" % (i + 1)
+        episodes.append({"id": eid, "order": i + 1, "title": et,
+                         "script": "episodes/%s/film.json" % eid,
+                         "work": "episodes/%s/work" % eid,
+                         "out": "episodes/%s/out/%s.mp4" % (eid, eid)})
+    doc = {
+        "schema": SCHEMA,
+        "id": sid,
+        "title": title,
+        "brief": str(args.brief or ""),
+        "level": level,
+        "format": {"layout": layout, "video": {"width": w, "height": h, "fps": fps},
+                   "platform": platform, "episode_seconds": sec},
+        "templates": _default_templates(),
+        "qa": {"duration_min": qa_final["duration_min"], "duration_max": qa_final["duration_max"]},
+        "publish": {"cover": True, "index": True, "description": ""},
+        "episodes": episodes,
+    }
+    return doc, ids, titles
+
+
+def cmd_new(a):
+    target_dir = os.path.abspath(os.path.expanduser(a.dir or "."))
+    sp = os.path.join(target_dir, SERIES_FILE)
+    if os.path.exists(sp) and not a.force:
+        raise NeedUser("%s 已存在（要覆盖加 --force；建议先备份或换目录）" % sp)
+    doc, ids, _titles = _default_series_doc(a)
+    os.makedirs(target_dir, exist_ok=True)
+    if a.force and os.path.isfile(sp):
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        bdir = os.path.join(target_dir, SERIES_DIR, "backup")
+        os.makedirs(bdir, exist_ok=True)
+        bpath = os.path.join(bdir, "series.new-%s.json" % stamp)
+        n = 2
+        while os.path.exists(bpath):
+            bpath = os.path.join(bdir, "series.new-%s-%d.json" % (stamp, n))
+            n += 1
+        shutil.copyfile(sp, bpath)
+    bad = validate_series(doc)
+    if bad:
+        raise NeedUser("生成的 series.json 不合规：\n  - " + "\n  - ".join(bad))
+    _write_json(sp, doc)
+    created = []
+    for i in range(len(ids)):
+        ep = doc["episodes"][i]
+        pp = _episode_paths(target_dir, ep)
+        os.makedirs(os.path.dirname(pp["script"]), exist_ok=True)
+        os.makedirs(os.path.dirname(pp["out"]), exist_ok=True)
+        if _write_skeleton_film(pp["script"], "%s · %s" % (doc["title"], ep["title"]), ep["title"], i + 1):
+            created.append(os.path.relpath(pp["script"], target_dir))
+    os.makedirs(os.path.join(target_dir, SERIES_DIR), exist_ok=True)
+    print("== 已创建合集《%s》 -> %s" % (doc["title"], sp))
+    print("   id=%s · %d 集 · 档位=%s · 画幅=%s %dx%d@%d"
+          % (doc["id"], len(ids), doc["level"], doc["format"]["layout"],
+             doc["format"]["video"]["width"], doc["format"]["video"]["height"], doc["format"]["video"]["fps"]))
+    print("   时长范围: %.1f~%.1fs（成片总时长，含片头/预告；qa.duration_min/max 可改）"
+          % (doc["qa"]["duration_min"], doc["qa"]["duration_max"]))
+    if created:
+        print("   已生成 %d 份剧本骨架: %s" % (len(created), "、".join(created)))
+    print("   下一步：python series.py propose --brief \"%s\"（先出锚点候选，再 confirm）"
+          % (doc["brief"] or "系列风格要求"))
+    return 0
+
+
+def _renumber(episodes):
+    eps = sorted(episodes, key=lambda e: int(e.get("order") or 0))
+    for i, ep in enumerate(eps):
+        ep["order"] = i + 1
+    return eps
+
+
+def cmd_add(a):
+    sp, root, doc = _load_series(a.series)
+    eid = _norm_episode_id(a.id)
+    if not eid or not re.match(r"^[a-z0-9][a-z0-9._-]{0,31}$", eid):
+        raise NeedUser("--id 必须匹配 ^[a-z0-9][a-z0-9._-]{0,31}$")
+    if any(str(e["id"]) == eid for e in doc["episodes"]):
+        raise NeedUser("合集里已有 %r，换一个 id" % eid)
+    title = str(a.title or "").strip()
+    if not title:
+        raise NeedUser("add 需要 --title（本集标题）")
+    ep = {"id": eid, "order": len(doc["episodes"]) + 1, "title": title,
+          "script": (a.script if a.script else "episodes/%s/film.json" % eid),
+          "work": (a.work if a.work else "episodes/%s/work" % eid),
+          "out": (a.out if a.out else "episodes/%s/out/%s.mp4" % (eid, eid))}
+    for k in ("script", "work", "out"):
+        msg = _safe_rel(ep[k], "ep." + k)
+        if msg:
+            raise NeedUser(msg)
+    eps = list(doc["episodes"])
+    if a.insert_after:
+        pos = next((i for i, e in enumerate(eps) if e["id"] == a.insert_after), None)
+        if pos is None:
+            raise NeedUser("--insert-after=%r 不存在" % a.insert_after)
+        eps.insert(pos + 1, ep)
+    else:
+        eps.append(ep)
+    # 按**插入后的列表顺序**重新编号；不能按 order 排序（新集旧 order 最大会被排回末尾）
+    for i, e in enumerate(eps):
+        e["order"] = i + 1
+    doc["episodes"] = eps
+    bad = validate_series(doc)
+    if bad:
+        raise NeedUser("加入后 series.json 不合规：\n  - " + "\n  - ".join(bad))
+    pp = _episode_paths(root, ep)
+    os.makedirs(os.path.dirname(pp["script"]), exist_ok=True)
+    os.makedirs(os.path.dirname(pp["out"]), exist_ok=True)
+    wrote = _write_skeleton_film(pp["script"], "%s · %s" % (doc["title"], ep["title"]), ep["title"], ep["order"])
+    _write_json(sp, doc)
+    print("== 已加入 %s（第 %d 集：%s）" % (eid, ep["order"], title))
+    if wrote:
+        print("   已生成剧本骨架：%s" % os.path.relpath(pp["script"], root))
+    print("   下一步：python series.py plan（新增/重排会改变配乐 seed 派生；已有集需要重新派生设计）")
+    return 0
+
+
+def cmd_remove(a):
+    sp, root, doc = _load_series(a.series)
+    eid = str(a.id or "").strip()
+    eps = [e for e in doc["episodes"] if e["id"] != eid]
+    if len(eps) == len(doc["episodes"]):
+        raise NeedUser("合集里没有 %r" % eid)
+    if not eps:
+        raise NeedUser("至少保留 1 集（要彻底删除请手动删合集目录）")
+    doc["episodes"] = _renumber(eps)
+    _write_json(sp, doc)
+    print("== 已从合集移出 %s（文件保留在磁盘，未删除）；其余集已重排。" % eid)
+    print("   下一步：python series.py plan（重排会改变后续集的配乐 seed 派生）")
+    return 0
+
+
+def cmd_reorder(a):
+    sp, root, doc = _load_series(a.series)
+    ids = [x.strip() for x in str(a.ids or "").split(",") if x.strip()]
+    cur = [e["id"] for e in sorted(doc["episodes"], key=lambda e: int(e["order"]))]
+    if sorted(ids) != sorted(cur) or len(set(ids)) != len(ids):
+        raise NeedUser("--ids 必须恰好包含全部现有集（每个一次）：当前 %s" % ",".join(cur))
+    by = {e["id"]: e for e in doc["episodes"]}
+    eps = []
+    for i, eid in enumerate(ids):
+        e = copy.deepcopy(by[eid])
+        e["order"] = i + 1
+        eps.append(e)
+    doc["episodes"] = eps
+    _write_json(sp, doc)
+    print("== 已重排集序：%s" % " → ".join(ids))
+    print("   下一步：python series.py plan（集序变化会改变配乐 seed / 版式轮换，需要重新派生）")
+    return 0
+
+
+# ============================================================================
+# 五、系列提案与确认（一次定锚点，多集样例并排）
+# ============================================================================
+
+def _rel(root, path):
+    try:
+        return os.path.relpath(os.path.abspath(path), os.path.abspath(root)).replace("\\", "/")
+    except ValueError:
+        return os.path.abspath(path)
+
+
+def _pil_available():
+    try:
+        import PIL  # noqa: F401, PLC0415
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _label_font(size=18):
+    """PIL 标签字体：优先系统 CJK 字体（否则中文标签会画成方块）；找不到就回落默认字体。"""
+    from PIL import ImageFont  # noqa: PLC0415
+    cands = [os.environ.get("VSTUDIO_COVER_FONT") or "",
+             "C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
+             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+             "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+             "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+             "/System/Library/Fonts/PingFang.ttc"]
+    for p in cands:
+        if p and os.path.isfile(p):
+            try:
+                return ImageFont.truetype(p, int(size))
+            except Exception:  # noqa: BLE001
+                pass
+    try:
+        return ImageFont.load_default()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _stack_sheets(sheets, out_path, title_texts=None):
+    """把多张联系表纵向拼成一张对比图（PIL 不可用返回 None）。"""
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+    imgs = []
+    for s in sheets:
+        if s and os.path.isfile(s):
+            try:
+                imgs.append((s, Image.open(s).convert("RGB")))
+            except Exception:  # noqa: BLE001
+                pass
+    if not imgs:
+        return None
+    pad = 16
+    head = 34
+    w = max(im.width for _, im in imgs)
+    total_h = sum(im.height + head + pad for _, im in imgs) - pad + pad * 2
+    canvas = Image.new("RGB", (w, max(1, total_h)), (18, 18, 22))
+    dr = ImageDraw.Draw(canvas)
+    font = _label_font(18)
+    y = pad
+    for i, (path, im) in enumerate(imgs):
+        label = (title_texts[i] if title_texts and i < len(title_texts) else os.path.basename(path))
+        dr.text((pad, y + 6), str(label)[:120], fill=(235, 235, 235), font=font)
+        y += head
+        canvas.paste(im, (0, y))
+        y += im.height + pad
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    canvas.save(out_path)
+    return out_path
+
+
+def _candidate_preview(series, root, anchor, ep_ids, outdir, frames):
+    """一个锚点候选对所有预览集的离线预览（不联网、不合成旁白）。"""
+    PK = _import_previewkit(series)
+    eps = _sorted_episodes(series)
+    all_frames, ep_rows = [], []
+    secs = 0.0
+    for eid in ep_ids:
+        ep = next(e for e in eps if e["id"] == eid)
+        raw = _read_film(root, ep)
+        eff = _effective_script(series, ep, eps, raw)
+        d, _paths = derive_episode_design(series, anchor, ep)
+        cdir = os.path.join(outdir, eid)
+        os.makedirs(cdir, exist_ok=True)
+        script = dict(eff)
+        script["_scenes"] = _scenes_path(root, ep)
+        row = PK.preview_candidate(d, script, cdir, n_frames=int(frames))
+        secs += float(row.get("secs") or 0.0)
+        fr = list(row.get("frames") or [])
+        all_frames.extend(fr)
+        ep_rows.append({"id": eid, "sheet": _rel(root, row.get("sheet") or ""),
+                        "frames": [_rel(root, p) for p in fr],
+                        "downgrades": row.get("downgrades") or []})
+    sheet = ""
+    if all_frames:
+        sheet = PK.contact_sheet(all_frames, os.path.join(outdir, "_sheet.png"), cols=max(1, int(frames)))
+    return {"sheet": _rel(root, sheet) if sheet else "", "episodes": ep_rows,
+            "frames": len(all_frames), "secs": round(secs, 2)}
+
+
+def cmd_propose(a):
+    sp, root, series = _load_series(a.series)
+    DK = _import_designkit(series)
+    eps = _sorted_episodes(series)
+    n = int(a.n or 3)
+    if n < 2 or n > 8:
+        raise NeedUser("--n 必须在 2~8 之间（至少 2 个候选才算多方案）")
+    frames = int(a.frames or 3)
+    if frames < 1 or frames > 4:
+        raise NeedUser("--frames 必须在 1~4 之间")
+    max_prev = int(getattr(a, "preview_episodes", 0) or 0) or min(3, len(eps))
+    prev_eps = [e["id"] for e in eps[:max(1, min(max_prev, len(eps)))]]
+    for eid in prev_eps:
+        ep = next(e for e in eps if e["id"] == eid)
+        if not os.path.isfile(_episode_paths(root, ep)["script"]):
+            raise NeedUser("单集 %s 的剧本不存在：%s。先写/生成 film.json 再提案（%s）"
+                           % (eid, _episode_paths(root, ep)["script"], "python make.py new --script ..."))
+    raw_text, brief = _series_brief(series, a.brief if a.brief is not None else None)
+    if a.brief is not None and str(a.brief).strip() != str(series.get("brief") or "").strip():
+        series["brief"] = str(a.brief).strip()
+        _write_json(sp, series)
+    seed = a.seed
+    if seed not in (None, ""):
+        seed = int(seed) if str(seed).lstrip("-").isdigit() else str(seed)
+    else:
+        seed = None
+    try:
+        designs = DK.sample_designs(brief, n=n, seed=seed)
+    except Exception as e:  # noqa: BLE001
+        raise NeedUser("系列锚点采样失败：%s" % e) from e
+    prev_pst = _proposal_state(root)
+    prev_rev = int(prev_pst.get("rev") or 0) if prev_pst.get("status") != "absent" else 0
+    rev = prev_rev + 1
+    revdir = os.path.join(root, SERIES_DIR, PROPOSALS_DIR_NAME, "rev%d" % rev)
+    os.makedirs(revdir, exist_ok=True)
+    no_preview = bool(getattr(a, "no_preview", False))
+    if not no_preview and not _pil_available():
+        raise NeedUser("缺少 Pillow，无法渲染多集预览；安装 Pillow 或加 --no-preview（不推荐：看不到方案）")
+    rows, t0 = [], time.time()
+    for i, sampled in enumerate(designs):
+        cid = "ABCDEFGH"[i]
+        anchor = _normalize_anchor(sampled, series, cid)
+        ahash = _anchor_hash(series, anchor)
+        cdir = os.path.join(revdir, cid)
+        os.makedirs(cdir, exist_ok=True)
+        preview = {"sheet": "", "episodes": [], "frames": 0, "secs": 0.0}
+        if not no_preview:
+            preview = _candidate_preview(series, root, anchor, prev_eps, cdir, frames)
+        derived = []
+        for ep in eps:
+            ed, _ov = derive_episode_design(series, anchor, ep)
+            derived.append({"id": ep["id"], "designHash": DK.design_fingerprint(ed)})
+        rows.append({"id": cid, "label": anchor.get("label") or "", "pitch": anchor.get("pitch") or "",
+                     "design": anchor, "anchorHash": ahash, "preview": preview,
+                     "episodeDesigns": derived})
+    for r in rows:
+        others = [o for o in rows if o["id"] != r["id"]]
+        dists = [DK.design_distance(r["design"], o["design"]) for o in others]
+        ns = [d["n"] for d in dists]
+        r["diversity"] = {"min_n": min(ns) if ns else 0,
+                           "detail": {o["id"]: d for d, o in zip(dists, others)}}
+    compare = ""
+    if not no_preview:
+        try:
+            cp = _stack_sheets([os.path.join(root, r["preview"].get("sheet") or "") for r in rows],
+                               os.path.join(revdir, "_compare.png"),
+                               ["%s · %s" % (r["id"], r["label"]) for r in rows])
+            compare = _rel(root, cp) if cp else ""
+        except Exception:  # noqa: BLE001
+            compare = ""
+    unmatched = []
+    for r in rows:
+        for w in (r["design"].get("_unmatched_constraints") or []):
+            if w not in unmatched:
+                unmatched.append(w)
+    wall = round(time.time() - t0, 2)
+    payload = {
+        "schema": SCHEMA, "rev": rev, "parentRev": prev_rev or None, "at": _now(),
+        "status": "draft", "chosen": None,
+        "series": {"id": series["id"], "title": series["title"], "level": series["level"],
+                   "format": {"layout": series["format"]["layout"], "video": series["format"]["video"],
+                              "platform": series["format"].get("platform") or ""}},
+        "brief": brief, "briefText": raw_text, "seed": seed, "n": n,
+        "episodePreview": prev_eps, "wall_s": wall, "candidates": rows,
+        "compare": compare, "unmatched": unmatched,
+        "preview": {"enabled": not no_preview, "framesPerEpisode": frames},
+    }
+    _write_json(os.path.join(revdir, PROPOSAL_NAME), payload)
+    _write_json(os.path.join(root, SERIES_DIR, PROPOSAL_NAME), payload)
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": True, "rev": rev,
+                          "proposal": _rel(root, os.path.join(root, SERIES_DIR, PROPOSAL_NAME)),
+                          "compare": compare,
+                          "candidates": [{"id": r["id"], "label": r["label"],
+                                           "anchorHash": r["anchorHash"],
+                                           "sheet": r["preview"].get("sheet")} for r in rows]},
+                         ensure_ascii=False))
+        return 0
+    print()
+    print("== 系列提案 rev%d：%d 个风格锚点候选（%d 集样例预览，耗时 %.1fs）" % (rev, len(rows), len(prev_eps), wall))
+    for r in rows:
+        print("   候选 %s  %-24s  预览 %d 帧  %s  设计距离 ≥%d 维"
+              % (r["id"], _clip(r["label"], 24), r["preview"].get("frames", 0),
+                 r["preview"].get("sheet") or "（未预览）", r["diversity"]["min_n"]))
+    if unmatched:
+        print("   ! 这些要求没生效（词表里没有，采样器没有照做）：%s" % "、".join("「%s」" % w for w in unmatched))
+    if not no_preview:
+        print("   并排对比：%s" % (os.path.join(root, compare) if compare else "（没有生成）"))
+    else:
+        print("   注意：使用了 --no-preview，没有多集预览图；建议正式使用前重新提案。")
+    if any(r["diversity"]["min_n"] < 2 for r in rows):
+        print("   ! 有候选之间不足 2 维差异（伪多方案），建议换 --seed 重采或减少 --n")
+    print("   下一步：亲眼看对比图后 python series.py confirm --candidate %s" % rows[0]["id"])
+    print("   都不满意：python series.py propose --brief \"调整要求\"（旧 rev 留档）")
+    return 0
+
+
+PROPOSALS_DIR_NAME = "proposals"
+
+
+def cmd_confirm(a):
+    sp, root, series = _load_series(a.series)
+    DK = _import_designkit(series)
+    pst = _proposal_state(root)
+    if pst["status"] in ("absent", "broken"):
+        raise NeedUser("没有可确认的系列提案（%s）：先跑 python series.py propose --brief \"...\"" % pst.get("reason"))
+    data = pst.get("data") or {}
+    cands = {str(c.get("id")): c for c in (data.get("candidates") or []) if isinstance(c, dict)}
+    cid = str(a.candidate or "").strip().upper()
+    if cid not in cands:
+        raise NeedUser("没有候选 %r；本版有：%s" % (a.candidate, " / ".join(sorted(cands)) or "（空）"))
+    snap = data.get("series") if isinstance(data.get("series"), dict) else {}
+    snap_fmt = snap.get("format") if isinstance(snap.get("format"), dict) else {}
+    cur_fmt = {"layout": series["format"]["layout"], "video": series["format"]["video"],
+               "platform": series["format"].get("platform") or ""}
+    if snap.get("level") and snap.get("level") != series["level"]:
+        raise NeedUser("series.json 的 level 在提案后改过（%s -> %s）；请重新 propose" % (snap.get("level"), series["level"]))
+    if snap_fmt and _canonical(snap_fmt) != _canonical(cur_fmt):
+        raise NeedUser("series.json 的 format 在提案后改过（%s -> %s）；请重新 propose" % (snap_fmt, cur_fmt))
+    cand = cands[cid]
+    design = copy.deepcopy(cand.get("design"))
+    if not isinstance(design, dict):
+        raise NeedUser("候选 %s 缺 design 对象（提案文件损坏），请重新 propose" % cid)
+    # 提案阶段已把候选规整成系列锚点；这里只做校验，不再次改写 id / 画幅（否则 anchorHash 会变）。
+    bad = DK.validate_design(design)
+    if bad:
+        raise NeedUser("候选 %s 的锚点设计没过校验：%s" % (cid, "；".join(bad[:4])))
+    try:
+        DK.design_to_plan(design)
+    except Exception as e:  # noqa: BLE001
+        raise NeedUser("候选 %s 的锚点设计无法解析成主题：%s" % (cid, e)) from e
+    ahash = _anchor_hash(series, design)
+    style_p = os.path.join(root, SERIES_DIR, STYLE_NAME)
+    backup = ""
+    old_hash = ""
+    if os.path.isfile(style_p):
+        try:
+            old = json.load(open(style_p, encoding="utf-8"))
+            old_hash = str(old.get("anchorHash") or "") if isinstance(old, dict) else ""
+        except Exception:  # noqa: BLE001
+            old_hash = ""
+        if old_hash != ahash:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            bdir = os.path.join(root, SERIES_DIR, "backup")
+            os.makedirs(bdir, exist_ok=True)
+            backup = os.path.join(bdir, "style-%s.json" % stamp)
+            n = 2
+            while os.path.exists(backup):
+                backup = os.path.join(bdir, "style-%s-%d.json" % (stamp, n))
+                n += 1
+            shutil.copyfile(style_p, backup)
+    style = {"schema": SCHEMA, "id": series["id"], "anchorHash": ahash,
+             "confirmedAt": _now(), "confirmedBy": str(a.by or "user"),
+             "candidate": cid, "proposalRev": data.get("rev"),
+             "level": series["level"], "format": cur_fmt, "design": design,
+             "briefText": data.get("briefText") or "", "unmatched": data.get("unmatched") or []}
+    os.makedirs(os.path.join(root, SERIES_DIR), exist_ok=True)
+    _write_json(style_p, style)
+    data["status"] = "confirmed"
+    data["chosen"] = cid
+    data["confirmedAt"] = style["confirmedAt"]
+    data["confirmedBy"] = style["confirmedBy"]
+    data["designHash"] = DK.design_fingerprint(design)
+    data["anchorHash"] = ahash
+    _write_json(os.path.join(root, SERIES_DIR, PROPOSAL_NAME), data)
+    affected = len(_sorted_episodes(series)) if old_hash != ahash else 0
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": True, "candidate": cid, "anchorHash": ahash,
+                          "designHash": data["designHash"],
+                          "backup": _rel(root, backup) if backup else None,
+                          "style": _rel(root, style_p), "affectedEpisodes": affected}, ensure_ascii=False))
+        return 0
+    print("== 已确认系列锚点候选 %s（%s）" % (cid, cand.get("label") or ""))
+    print("   锚点指纹：%s" % ahash)
+    print("   已冻结：%s%s" % (style_p, ("（旧锚点已备份到 %s）" % backup) if backup else ""))
+    if affected:
+        print("   注意：锚点变化后 %d 集现有 design/proposal 会过期（S1 会拦）；立即跑 python series.py plan 重新派生" % affected)
+    print("   下一步：python series.py plan")
+    return 0
+
+
+# ============================================================================
+# 六、plan：从锚点派生每集 design 与 proposal 绑定
+# ============================================================================
+
+def _episode_proposal(series, ep, design, ov, paths, anchor_state, design_fp, chosen):
+    """写每集 work/proposal.json（满足 propose.proposal_state == confirmed）。"""
+    return {
+        "schema": SCHEMA, "rev": 1, "parentRev": None, "at": _now(),
+        "status": "confirmed", "chosen": chosen or "A",
+        "confirmedAt": _now(), "confirmedBy": "series",
+        "confirmNote": "由 series.py plan 从系列锚点派生（anchor=%s）" % anchor_state["anchorHash"],
+        "designHash": design_fp,
+        "candidates": [{"id": chosen or "A", "label": design.get("label") or "",
+                        "pitch": design.get("pitch") or "", "design": design,
+                        "design_fp": design_fp}],
+        "series": {"id": series["id"], "anchorHash": anchor_state["anchorHash"],
+                   "episode": ep["id"], "order": int(ep["order"]),
+                   "overrideHash": (ov or {}).get("hash", ""), "overrides": paths},
+    }
+
+
+def _load_json_tolerant(path):
+    try:
+        with open(str(path), "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _plan_all(series, root, anchor_state):
+    """纯计算（不写盘）：返回 (rows, errors)。"""
+    DK = _import_designkit(series)
+    anchor = anchor_state["design"]
+    eps = _sorted_episodes(series)
+    rows, errors = [], []
+    for ep in eps:
+        pp = _episode_paths(root, ep)
+        try:
+            raw = _read_film(root, ep)
+            ov = _load_overrides(root, ep)
+            design, paths = derive_episode_design(series, anchor, ep, ov)
+            eff = _effective_script(series, ep, eps, raw)
+            rows.append({"ep": ep, "paths": pp, "design": design, "override": ov,
+                         "overridePaths": paths, "eff": eff,
+                         "designHash": DK.design_fingerprint(design),
+                         "effectiveHash": _effective_hash(eff),
+                         "effectiveText": _effective_text(eff)})
+        except (NeedUser, Failure) as e:
+            errors.append("单集 %s：%s" % (ep["id"], e))
+    if not errors and series["level"] != "strict":
+        seen = {}
+        for r in rows:
+            seed = ((r["design"].get("audio") or {}).get("music") or {}).get("seed")
+            seen.setdefault(seed, []).append(r["ep"]["id"])
+        dup = {k: v for k, v in seen.items() if len(v) > 1}
+        if dup:
+            errors.append("%s 档要求每集配乐 seed 互异，但出现重复：%s（改 episodes/<id>/series-overrides.json 的 audio.music.seed）"
+                          % (series["level"], "；".join("seed=%s -> %s" % (k, ",".join(v)) for k, v in dup.items())))
+    return rows, errors
+
+
+def cmd_plan(a):
+    sp, root, series = _load_series(a.series)
+    anchor_state = _anchor_state(series, root)
+    if not anchor_state["ok"]:
+        raise NeedUser("系列锚点尚未就绪：%s\n  先 python series.py propose 再 confirm" % anchor_state.get("reason"))
+    DK = _import_designkit(series)
+    rows, errors = _plan_all(series, root, anchor_state)
+    if errors:
+        raise NeedUser("plan 校验失败（%d 条，未写入任何文件）：\n  - %s" % (len(errors), "\n  - ".join(errors)))
+    sc_issue = _scenes_consistency_issue(root, _sorted_episodes(series))
+    if sc_issue:
+        raise NeedUser("plan 校验失败（未写入任何文件）：%s" % sc_issue)
+    pst = _proposal_state(root)
+    chosen = (pst.get("chosen") if pst.get("status") == "confirmed" else None) or anchor_state.get("candidate") or "A"
+    state_p = os.path.join(root, SERIES_DIR, STATE_NAME)
+    state = _load_json_tolerant(state_p) or {}
+    if not isinstance(state, dict):
+        state = {}
+    state.setdefault("schema", SCHEMA)
+    state["episodes"] = state.get("episodes") if isinstance(state.get("episodes"), dict) else {}
+    plan_eps = {}
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    changed = []
+    for r in rows:
+        ep, pp = r["ep"], r["paths"]
+        eid = ep["id"]
+        os.makedirs(pp["work"], exist_ok=True)
+        os.makedirs(os.path.dirname(pp["out"]), exist_ok=True)
+        old_design = _load_json_tolerant(pp["design"])
+        old_hash = ""
+        if isinstance(old_design, dict):
+            try:
+                old_hash = DK.design_fingerprint(old_design)
+            except Exception:  # noqa: BLE001
+                old_hash = ""
+        if os.path.isfile(pp["design"]) and old_hash != r["designHash"]:
+            bdir = os.path.join(pp["work"], "backup")
+            os.makedirs(bdir, exist_ok=True)
+            backup = os.path.join(bdir, "design.before-series-plan-%s.json" % stamp)
+            n = 2
+            while os.path.exists(backup):
+                backup = os.path.join(bdir, "design.before-series-plan-%s-%d.json" % (stamp, n))
+                n += 1
+            shutil.copyfile(pp["design"], backup)
+        _write_json(pp["design"], r["design"])
+        _atomic_write(pp["effective"], r["effectiveText"])
+        prop = _episode_proposal(series, ep, r["design"], r["override"], r["overridePaths"],
+                                 anchor_state, r["designHash"], chosen)
+        _write_json(pp["proposal"], prop)
+        plan_eps[eid] = {"designHash": r["designHash"], "effectiveScriptHash": r["effectiveHash"],
+                         "overrideHash": (r["override"] or {}).get("hash", ""),
+                         "overridePaths": r["overridePaths"], "plannedAt": _now()}
+        old_span = state["episodes"].get(eid) if isinstance(state["episodes"].get(eid), dict) else {}
+        old_render = old_span.get("render") if isinstance(old_span.get("render"), dict) else None
+        keep_render = old_render if old_render and old_span.get("designHash") == r["designHash"] else None
+        state["episodes"][eid] = {"plan": plan_eps[eid]}
+        if keep_render:
+            state["episodes"][eid]["render"] = keep_render
+        if old_hash and old_hash != r["designHash"]:
+            changed.append(eid)
+    state["anchorHash"] = anchor_state["anchorHash"]
+    state["planAt"] = _now()
+    state["planHash"] = _sha(plan_eps, 16)
+    keep_ids = {e["id"] for e in series["episodes"]}
+    for k in list(state["episodes"]):
+        if k not in keep_ids:
+            state["episodes"].pop(k, None)
+    _write_json(state_p, state)
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": True, "anchorHash": anchor_state["anchorHash"],
+                          "episodes": [{"id": r["ep"]["id"], "designHash": r["designHash"],
+                                       "overrides": r["overridePaths"],
+                                       "changed": r["ep"]["id"] in changed} for r in rows]},
+                         ensure_ascii=False))
+        return 0
+    print("== 已按系列锚点 %s 派生 %d 集设计" % (anchor_state["anchorHash"], len(rows)))
+    for r in rows:
+        ep = r["ep"]
+        bits = ["design=%s" % r["designHash"]]
+        if r["overridePaths"]:
+            bits.append("override=%s" % ",".join(r["overridePaths"]))
+        if ep["id"] in changed:
+            bits.append("设计已变，旧成片/QA 将判过期")
+        if _episode_todo(root, ep):
+            bits.append("剧本仍有 TODO 占位")
+        print("   %s  第%d集  %-20s  %s" % (ep["id"], ep["order"], _clip(ep["title"], 20), " | ".join(bits)))
+    print("   下一步：python series.py render（可加 --full 交付档；默认快速档）")
+    return 0
+
+
+# ============================================================================
+# 七、系列门禁 S1–S5（一致性 + 质量 + 观看体验）
+# ============================================================================
+
+_SRT_TIME = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)")
+_LOUD_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*LUFS.*?(-?\d+(?:\.\d+)?)\s*dBTP")
+_G4_RE = re.compile(r"(\d+)x(\d+)@([0-9.]+)")
+_PUNCT_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+
+
+def _visible_len(text):
+    return len(_PUNCT_RE.sub("", str(text or "")))
+
+
+def _norm_text(text):
+    return _PUNCT_RE.sub("", str(text or "")).lower()
+
+
+def _resolved_scenes(root, ep):
+    p = _scenes_path(root, ep)
+    if p:
+        return p
+    return os.path.normpath(os.path.join(HERE, "..", "assets", "scenes.py"))
+
+
+def _parse_srt(path):
+    try:
+        with open(str(path), "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    cues = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        idx = next((i for i, l in enumerate(lines) if "-->" in l), None)
+        if idx is None:
+            continue
+        m = _SRT_TIME.search(lines[idx])
+        if not m:
+            continue
+        g = m.groups()
+        t0 = int(g[0]) * 3600 + int(g[1]) * 60 + int(g[2]) + float("0." + g[3])
+        t1 = int(g[4]) * 3600 + int(g[5]) * 60 + int(g[6]) + float("0." + g[7])
+        body = " ".join(lines[idx + 1:])
+        cues.append({"start": t0, "end": t1, "text": body})
+    return cues
+
+
+def _gates_of(root, ep):
+    pp = _episode_paths(root, ep)
+    if not os.path.isfile(pp["gates"]):
+        return None, "缺 work/gates.json（还没跑 qa/all）"
+    data = _load_json_tolerant(pp["gates"])
+    if not isinstance(data, dict):
+        return None, "work/gates.json 不可读或不是 JSON 对象"
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        return None, "work/gates.json 里 0 条门禁（qa 未执行）"
+    return data, ""
+
+
+def _gates_counts(items):
+    c = {"pass": 0, "fail": 0, "skipped": 0, "other": 0}
+    for it in items or []:
+        st = it.get("status") if isinstance(it, dict) else None
+        if st in c:
+            c[st] += 1
+        else:
+            c["other"] += 1
+    return c
+
+
+def _style_issue_for_episode(series, root, anchor_state, ep):
+    pp = _episode_paths(root, ep)
+    eid = ep["id"]
+    DK = _import_designkit(series)
+    anchor = anchor_state["design"]
+    issues, paths = [], []
+    expected = None
+    try:
+        ov = _load_overrides(root, ep)
+        expected, paths = derive_episode_design(series, anchor, ep, ov)
+    except (NeedUser, Failure) as e:
+        issues.append(str(e))
+    actual = None
+    if not os.path.isfile(pp["design"]):
+        issues.append("缺 work/design.json（先跑 python series.py plan）")
+    else:
+        actual = _load_json_tolerant(pp["design"])
+        if not isinstance(actual, dict):
+            issues.append("work/design.json 不是合法 JSON 对象")
+            actual = None
+    actual_hash = ""
+    if isinstance(actual, dict):
+        actual_hash = DK.design_fingerprint(actual)
+        bad = DK.validate_design(actual)
+        if bad:
+            issues.append("design 校验失败：%s" % "；".join(bad[:3]))
+        if expected is not None:
+            diff = _diff_paths(actual, expected)
+            if diff:
+                issues.append("work/design.json 与锚点派生结果不一致：%s（不要手改 design.json；要偏离请写 series-overrides.json 并重跑 plan）"
+                               % "；".join(diff[:5]))
+            prop = _load_json_tolerant(pp["proposal"]) if os.path.isfile(pp["proposal"]) else None
+            if not isinstance(prop, dict) or prop.get("status") != "confirmed" or not prop.get("chosen"):
+                issues.append("work/proposal.json 缺失或未确认（重跑 python series.py plan）")
+            else:
+                if str(prop.get("designHash") or "") != actual_hash:
+                    issues.append("proposal.designHash 与 design.json 不一致（design 被改过；重跑 plan 或恢复设计）")
+                ps = prop.get("series") if isinstance(prop.get("series"), dict) else {}
+                if str(ps.get("anchorHash") or "") != anchor_state["anchorHash"]:
+                    issues.append("proposal 绑定的锚点 %s 与当前 %s 不一致（重跑 plan）"
+                                   % (ps.get("anchorHash"), anchor_state["anchorHash"]))
+                if str(ps.get("episode") or "") != eid:
+                    issues.append("proposal 绑定集号 %r 与当前 %r 不一致" % (ps.get("episode"), eid))
+    intake = _load_json_tolerant(os.path.join(pp["work"], "intake.json"))
+    if isinstance(intake, dict):
+        mode = intake.get("mode") if isinstance(intake.get("mode"), dict) else {}
+        resolved = mode.get("resolved")
+        if resolved in ("footage", "hybrid"):
+            issues.append("合集当前只支持零素材自绘线；本集 intake 模式=%s（素材线 / hybrid 留待后续扩展）" % resolved)
+    for rel in ("footage.json", "overlay.json"):
+        if os.path.isfile(os.path.join(pp["dir"], rel)):
+            issues.append("检测到 %s：合集当前只支持零素材自绘线（素材 / hybrid 尚未纳入系列锚点）" % rel)
+    # 有效剧本新鲜度：改过 film.json / 模板后必须先 plan 重新生成 work/series-film.json；
+    # 否则 verify 会拿旧有效剧本 + 旧 gates 冒充通过（虚假交付凭据）。
+    try:
+        raw = _read_film(root, ep)
+        fresh_eff = _effective_script(series, ep, _sorted_episodes(series), raw)
+        disk_eff = _load_json_tolerant(pp["effective"]) if os.path.isfile(pp["effective"]) else None
+        if not isinstance(disk_eff, dict):
+            issues.append("缺 work/series-film.json（先跑 python series.py plan）")
+        elif _canonical(disk_eff) != _canonical(fresh_eff):
+            issues.append("work/series-film.json 与当前 film.json / 模板重算结果不一致（改过剧本或模板；先跑 python series.py plan）")
+    except NeedUser as e:
+        issues.append(str(e))
+    return {"issues": issues, "paths": paths,
+            "expectedHash": DK.design_fingerprint(expected) if isinstance(expected, dict) else "",
+            "actualHash": actual_hash, "actual": actual}
+
+
+def _gate_s1(series, root, anchor_state):
+    eps = _sorted_episodes(series)
+    if not anchor_state["ok"]:
+        return {"id": "S1", "title": "风格身份（锚点 / 派生 / override 绑定）", "status": "fail",
+                "detail": anchor_state.get("reason") or "锚点未确认", "checks": [], "episodes": {}}
+    checks, ep_rows = [], {}
+    scenes_map = {}
+    for ep in eps:
+        eid = ep["id"]
+        res = _style_issue_for_episode(series, root, anchor_state, ep)
+        sc = _resolved_scenes(root, ep)
+        scenes_map.setdefault(_rel(root, sc), []).append(eid)
+        if res["issues"]:
+            checks.append({"level": "fail", "episode": eid, "msg": "；".join(res["issues"])})
+            ep_rows[eid] = {"status": "fail", "issues": res["issues"]}
+        else:
+            checks.append({"level": "pass", "episode": eid,
+                           "msg": "与锚点 / 派生一致" + (("（override: %s）" % ",".join(res["paths"])) if res["paths"] else "")})
+            ep_rows[eid] = {"status": "pass", "overrides": res["paths"], "designHash": res["actualHash"],
+                            "scenes": _rel(root, sc)}
+    hashes = {rel: _sha1_file(os.path.join(root, rel)) for rel in scenes_map}
+    if len(set(hashes.values())) > 1:
+        msg = "各集使用的 scenes.py 不一致（%s）：系列画面逻辑必须统一；把共用绘制器放合集根 scenes.py，或全部用内置渲染器" % hashes
+        checks.append({"level": "fail", "episode": "*", "msg": msg})
+        ep_rows["_scenes"] = {"status": "fail", "msg": msg}
+    fails = [c for c in checks if c["level"] == "fail"]
+    detail = "%d/%d 集与锚点 / 派生一致" % (len(eps) - len([k for k, v in ep_rows.items() if k != "_scenes" and v.get("status") == "fail"]), len(eps))
+    if fails:
+        detail += "；问题：" + "；".join("%s: %s" % (c["episode"], _clip(c["msg"], 90)) for c in fails[:3])
+    return {"id": "S1", "title": "风格身份（锚点 / 派生 / override 绑定）",
+            "status": "fail" if fails else "pass", "detail": detail, "checks": checks, "episodes": ep_rows}
+
+
+def _gate_s2(series, root, anchor_state):
+    eps = _sorted_episodes(series)
+    if not anchor_state["ok"]:
+        return {"id": "S2", "title": "声音一致（声线 / 配乐参数与 seed / 响度）", "status": "fail",
+                "detail": anchor_state.get("reason") or "锚点未确认", "checks": [], "episodes": {}}
+    anchor = anchor_state["design"]
+    level = series["level"]
+    qa = _qa(series)
+    checks, ep_rows, fails, missing = [], {}, [], []
+    locked_music = ["mode", "scale", "key", "gain_db", "duck_db"]
+    if level != "loose":
+        locked_music += ["bpm", "mood"]
+
+    def _music(design):
+        mu = (design.get("audio") or {}).get("music") or {}
+        return {k: mu.get(k) for k in locked_music}
+
+    def _voice(design):
+        return _canonical((design.get("audio") or {}).get("voice"))
+
+    def _sfx(design):
+        sfx = (design.get("audio") or {}).get("sfx") or {}
+        return _canonical({k: sfx.get(k) for k in ("enabled", "density", "gain_db")})
+
+    base_voice, base_music, base_sfx = _voice(anchor), _music(anchor), _sfx(anchor)
+    seeds = {}
+    for ep in eps:
+        eid = ep["id"]
+        pp = _episode_paths(root, ep)
+        design = _load_json_tolerant(pp["design"]) if os.path.isfile(pp["design"]) else None
+        issues = []
+        if not isinstance(design, dict):
+            issues.append("缺 work/design.json（先 plan）")
+        else:
+            if _voice(design) != base_voice:
+                issues.append("声线与锚点不一致")
+            if _music(design) != base_music:
+                issues.append("锁定配乐参数与锚点不一致（%s）" % " / ".join(locked_music))
+            if _sfx(design) != base_sfx:
+                issues.append("音效配置与锚点不一致")
+            seed = ((design.get("audio") or {}).get("music") or {}).get("seed")
+            if not _is_int(seed):
+                issues.append("配乐 seed 不是整数")
+            else:
+                seeds[eid] = seed
+        if issues:
+            fails.append("%s: %s" % (eid, "；".join(issues)))
+            checks.append({"level": "fail", "episode": eid, "msg": "；".join(issues)})
+            ep_rows[eid] = {"status": "fail", "issues": issues}
+        else:
+            ep_rows[eid] = {"status": "pass", "seed": seeds.get(eid), "metrics": {}}
+            checks.append({"level": "pass", "episode": eid, "msg": "声线 / 锁定配乐参数 / 音效一致"})
+    # seed 策略：strict 全部等于锚点；其余每集互异
+    if not fails and len(seeds) == len(eps):
+        anchor_seed = ((anchor.get("audio") or {}).get("music") or {}).get("seed")
+        seed_issues = []
+        if level == "strict":
+            bad = {k: v for k, v in seeds.items() if v != anchor_seed}
+            if bad:
+                seed_issues.append("strict 档要求各集 seed == 锚点 seed=%r，实际 %s" % (anchor_seed, bad))
+        else:
+            by_seed = {}
+            for eid, sd in seeds.items():
+                by_seed.setdefault(sd, []).append(eid)
+            dup = {k: v for k, v in by_seed.items() if len(v) > 1}
+            if dup:
+                seed_issues.append("配乐 seed 必须每集互异，重复：%s" % "；".join("seed=%s -> %s" % (k, ",".join(v)) for k, v in dup.items()))
+        if seed_issues:
+            fails.extend(seed_issues)
+            checks.append({"level": "fail", "episode": "*", "msg": "；".join(seed_issues)})
+            ep_rows["_seed"] = {"status": "fail", "msg": "；".join(seed_issues)}
+        else:
+            checks.append({"level": "pass", "episode": "*",
+                           "msg": ("各集 seed 均为锚点 seed" if level == "strict" else "各集 seed 互异：%s" % seeds)})
+    # 响度 / 真峰实测（来自单集 G5 detail）
+    measured, miss = {}, []
+    for ep in eps:
+        eid = ep["id"]
+        data, why = _gates_of(root, ep)
+        if data is None:
+            miss.append("%s（%s）" % (eid, why))
+            continue
+        by = {str(it.get("id")): it for it in data.get("items") or [] if isinstance(it, dict)}
+        it = by.get("G5")
+        if not it:
+            miss.append("%s（缺 G5）" % eid)
+            continue
+        m = _LOUD_RE.search(str(it.get("detail") or ""))
+        if not m:
+            if it.get("status") == "fail":
+                fails.append("%s: G5 响度门禁 fail（%s）" % (eid, it.get("detail")))
+                checks.append({"level": "fail", "episode": eid, "msg": "G5 fail"})
+            else:
+                miss.append("%s（G5 无可解析实测）" % eid)
+            continue
+        lufs, tp = float(m.group(1)), float(m.group(2))
+        measured[eid] = {"lufs": lufs, "tp": tp}
+        if isinstance(ep_rows.get(eid), dict):
+            ep_rows[eid]["metrics"] = measured[eid]
+        if it.get("status") == "fail":
+            fails.append("%s: G5 fail（%.1f LUFS / %.1f dBTP）" % (eid, lufs, tp))
+            checks.append({"level": "fail", "episode": eid, "msg": "G5 fail"})
+        elif not (float(qa["loudness_min"]) <= lufs <= float(qa["loudness_max"])) or tp > float(qa["true_peak_max"]) + 1e-9:
+            fails.append("%s: 响度/真峰超系列范围（%.1f LUFS / %.1f dBTP；要求 %.1f~%.1f LUFS 且 ≤ %.1f dBTP）"
+                          % (eid, lufs, tp, float(qa["loudness_min"]), float(qa["loudness_max"]), float(qa["true_peak_max"])))
+            checks.append({"level": "fail", "episode": eid, "msg": "响度/真峰超范围"})
+        else:
+            checks.append({"level": "pass", "episode": eid, "msg": "%.1f LUFS / %.1f dBTP" % (lufs, tp)})
+    if len(measured) < len(eps):
+        missing = [m for m in miss]
+    if fails:
+        status = "fail"
+    elif missing:
+        status = "skipped"
+    else:
+        status = "pass"
+    detail = "声线/配乐参数/音效一致；seed=%s" % seeds
+    if missing:
+        detail += "；缺响度实测：%s" % "、".join(missing[:4])
+    if fails:
+        detail += "；失败：" + "；".join(fails[:3])
+    return {"id": "S2", "title": "声音一致（声线 / 配乐参数与 seed / 响度）", "status": status,
+            "detail": detail, "checks": checks, "episodes": ep_rows, "missing": missing}
+
+
+def _gate_s3(series, root, anchor_state):
+    eps = _sorted_episodes(series)
+    qa = _qa(series)
+    checks, ep_rows, fails, missing = [], {}, [], []
+    for ep in eps:
+        eid = ep["id"]
+        pp = _episode_paths(root, ep)
+        metrics = {}
+        issues = []
+        # 结构：首行 hook / 末行 outro（用内存有效剧本，不依赖磁盘残留）
+        try:
+            raw = _read_film(root, ep)
+            eff = _effective_script(series, ep, eps, raw)
+            lines = eff.get("lines") or []
+            if not lines:
+                issues.append("有效剧本没有 lines")
+            else:
+                if str(lines[0].get("kind") or "") != "hook":
+                    issues.append("开场行 kind=%r 应为 hook" % lines[0].get("kind"))
+                if str(lines[-1].get("kind") or "") != "outro":
+                    issues.append("收尾行 kind=%r 应为 outro（由模板或原剧本保证）" % lines[-1].get("kind"))
+        except NeedUser as e:
+            if "剧本不存在" in str(e):
+                missing.append("%s（缺剧本）" % eid)
+            else:
+                issues.append(str(e))
+        tl = _load_json_tolerant(pp["timeline"]) if os.path.isfile(pp["timeline"]) else None
+        if not isinstance(tl, dict) or not isinstance(tl.get("scenes"), list) or not tl.get("scenes"):
+            missing.append("%s（缺/坏 work/timeline.json：先出片或跑 layout）" % eid)
+        else:
+            scenes = tl["scenes"]
+            total = float(tl.get("total") or 0.0)
+            avg_scene = total / max(1, len(scenes))
+            speak_chars, speak_dur = 0, 0.0
+            for s in scenes:
+                if not isinstance(s, dict):
+                    continue
+                speak_chars += _visible_len(s.get("text") or s.get("sub"))
+                speak_dur += max(0.05, float(s.get("voice_end") or 0.0) - float(s.get("voice_start") or 0.0))
+            cps = speak_chars / speak_dur if speak_dur > 0 else 0.0
+            metrics.update({"total": round(total, 2), "scenes": len(scenes),
+                            "avgScene": round(avg_scene, 2), "cps": round(cps, 2)})
+            if not (float(qa["duration_min"]) - 1e-6 <= total <= float(qa["duration_max"]) + 1e-6):
+                issues.append("时长 %.1fs 不在系列范围 [%.1f, %.1f]s" % (total, float(qa["duration_min"]), float(qa["duration_max"])))
+            if not (float(qa["avg_scene_min"]) - 1e-6 <= avg_scene <= float(qa["avg_scene_max"]) + 1e-6):
+                issues.append("平均镜头时长 %.2fs 超出 [%.1f, %.1f]s" % (avg_scene, float(qa["avg_scene_min"]), float(qa["avg_scene_max"])))
+            if not (float(qa["cps_min"]) - 1e-6 <= cps <= float(qa["cps_max"]) + 1e-6):
+                issues.append("语速 %.2f cps 超出 [%.1f, %.1f]" % (cps, float(qa["cps_min"]), float(qa["cps_max"])))
+        # 字幕可读性（基于实际落盘的 sub.srt）
+        if not os.path.isfile(pp["sub"]):
+            missing.append("%s（缺 work/sub.srt）" % eid)
+        else:
+            cues = _parse_srt(pp["sub"])
+            if not cues:
+                issues.append("work/sub.srt 解析不出任何字幕条")
+            else:
+                min_dur = min(max(0.0, c["end"] - c["start"]) for c in cues)
+                max_cps = max((_visible_len(c["text"]) / max(0.05, c["end"] - c["start"])) for c in cues)
+                metrics.update({"cues": len(cues), "minSubDur": round(min_dur, 2), "maxSubCps": round(max_cps, 2)})
+                if min_dur < float(qa["sub_min_dur"]) - 1e-6:
+                    issues.append("最短字幕停留 %.2fs < %.2fs" % (min_dur, float(qa["sub_min_dur"])))
+                if max_cps > float(qa["sub_cps_max"]) + 1e-6:
+                    issues.append("字幕峰值阅读速度 %.1f cps > %.1f" % (max_cps, float(qa["sub_cps_max"])))
+        ep_rows[eid] = {"status": "fail" if issues else "pass", "metrics": metrics, "issues": issues}
+        if issues:
+            fails.append("%s: %s" % (eid, "；".join(issues)))
+            checks.append({"level": "fail", "episode": eid, "msg": "；".join(issues)})
+        else:
+            checks.append({"level": "pass", "episode": eid,
+                           "msg": "时长 %.1fs · 均镜 %.1fs · %.1f cps · 字幕 %.2fs/%.1f cps"
+                                  % (metrics.get("total", 0), metrics.get("avgScene", 0), metrics.get("cps", 0),
+                                     metrics.get("minSubDur", 0), metrics.get("maxSubCps", 0))})
+    if fails:
+        status = "fail"
+    elif missing:
+        status = "skipped"
+    else:
+        status = "pass"
+    detail = "时长范围 [%.1f, %.1f]s；语速 [%.1f, %.1f] cps" % (float(qa["duration_min"]), float(qa["duration_max"]), float(qa["cps_min"]), float(qa["cps_max"]))
+    if missing:
+        detail += "；缺证据：%s" % "、".join(missing[:4])
+    if fails:
+        detail += "；失败：" + "；".join(fails[:3])
+    return {"id": "S3", "title": "节奏结构（时长 / 镜头密度 / 语速 / 字幕可读性）", "status": status,
+            "detail": detail, "checks": checks, "episodes": ep_rows, "missing": missing}
+
+
+def _gate_s4(series, root, anchor_state, strict=False, full_qa=False):
+    eps = _sorted_episodes(series)
+    fmt = series["format"]
+    want_w, want_h, want_fps = int(fmt["video"]["width"]), int(fmt["video"]["height"]), float(fmt["video"]["fps"])
+    checks, ep_rows, fails, missing = [], {}, [], []
+    for ep in eps:
+        eid = ep["id"]
+        pp = _episode_paths(root, ep)
+        issues, ep_missing, ep_skips = [], [], []
+        counts = {"pass": 0, "fail": 0, "skipped": 0}
+        if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
+            ep_missing.append("缺成片 %s" % _rel(root, pp["out"]))
+        if not os.path.isfile(pp["qc"]) or os.path.getsize(pp["qc"]) <= 0:
+            ep_missing.append("缺单集 QC-REPORT.md")
+        data, why = _gates_of(root, ep)
+        if data is None:
+            ep_missing.append(why)
+        else:
+            items = [it for it in data.get("items") or [] if isinstance(it, dict)]
+            by = {str(it.get("id")): it for it in items}
+            counts = _gates_counts(data.get("items"))
+            # 输入指纹必须与当前有效剧本 / design / scenes 一致（防旧 QA 冒充）
+            exp = {"script": _sha1_file(pp["effective"]), "design": _sha1_file(pp["design"]),
+                   "scenes": _sha1_file(_resolved_scenes(root, ep))}
+            got = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+            for k in ("script", "design", "scenes"):
+                if exp[k] == "missing":
+                    issues.append("缺当前输入（%s）" % {"script": "work/series-film.json", "design": "work/design.json", "scenes": "scenes.py"}[k])
+                elif str(got.get(k) or "") != exp[k]:
+                    issues.append("gates.inputs.%s 与当前输入不一致（旧 QA/旧成片已过期，需重渲或重跑 all）" % k)
+            # 通知项：G16 是 advisory，不阻断也不计 skipped
+            item_fails, item_skips, bad_items = [], [], []
+            for raw_it in data.get("items") or []:
+                if not isinstance(raw_it, dict):
+                    bad_items.append("非对象条目"); continue
+                gid = str(raw_it.get("id") or "?"); st = raw_it.get("status")
+                if gid in ADVISORY_IDS:
+                    continue
+                if st == "fail":
+                    item_fails.append(gid)
+                elif st == "skipped":
+                    item_skips.append(gid)
+                elif st != "pass":
+                    item_fails.append("%s(状态 %r)" % (gid, st))
+            if bad_items:
+                issues.append("gates 有损坏条目：%s" % "；".join(bad_items[:3]))
+            if item_fails:
+                issues.append("单集门禁 fail：%s" % "、".join(item_fails))
+            g4 = by.get("G4")
+            if not g4:
+                issues.append("gates 缺 G4 容器门禁（qa 未完整执行）")
+            elif g4.get("status") != "pass":
+                issues.append("G4 容器门禁=%s：%s" % (g4.get("status"), _clip(g4.get("detail"), 60)))
+            else:
+                mm = _G4_RE.search(str(g4.get("detail") or ""))
+                if not mm:
+                    issues.append("G4 detail 解析不出分辨率/帧率：%s" % _clip(g4.get("detail"), 60))
+                else:
+                    gw, gh, gf = int(mm.group(1)), int(mm.group(2)), float(mm.group(3))
+                    if (gw, gh) != (want_w, want_h) or abs(gf - want_fps) > 0.05:
+                        issues.append("成片规格 %dx%d@%.2f 与系列 %dx%d@%.2f 不一致" % (gw, gh, gf, want_w, want_h, want_fps))
+            plat = fmt.get("platform") or ""
+            if plat:
+                g17 = by.get("G17")
+                if g17 is None:
+                    ep_skips.append("G17"); ep_missing.append("缺 G17 平台门禁")
+                elif g17.get("status") == "fail":
+                    issues.append("G17 平台门禁 fail：%s" % _clip(g17.get("detail"), 80))
+                elif g17.get("status") == "skipped":
+                    ep_skips.append("G17")
+            if full_qa:
+                for gid in ("G11", "G12"):
+                    it = by.get(gid)
+                    if not it or it.get("status") != "pass":
+                        issues.append("--full-qa 要求 %s=pass，当前=%s" % (gid, (it or {}).get("status") or "缺失"))
+            for sid in item_skips:
+                if full_qa and sid in ("G11", "G12"):
+                    continue
+                ep_skips.append(sid)
+        if issues:
+            status = "fail"
+            fails.append("%s: %s" % (eid, "；".join(issues)))
+            checks.append({"level": "fail", "episode": eid, "msg": "；".join(issues)})
+        elif ep_missing or ep_skips:
+            status = "skipped"
+            why = "；".join((ep_missing + (["未执行：%s" % ",".join(ep_skips)] if ep_skips else []))[:5])
+            missing.append("%s（%s）" % (eid, why))
+            checks.append({"level": "skipped", "episode": eid, "msg": why})
+        else:
+            status = "pass"
+            checks.append({"level": "pass", "episode": eid,
+                           "msg": "单集门禁 pass %d / fail 0 / skipped 0" % counts.get("pass", 0)})
+        ep_rows[eid] = {"status": status, "counts": counts,
+                        "fails": [c for c in checks if c.get("episode") == eid and c["level"] == "fail"],
+                        "skipped": ep_skips,
+                        "out": _rel(root, pp["out"]), "qc": _rel(root, pp["qc"])}
+    if fails:
+        status = "fail"
+    elif missing:
+        status = "skipped"
+    else:
+        status = "pass"
+    detail = "交付规格 %dx%d@%d（%s）" % (want_w, want_h, int(want_fps), fmt["layout"])
+    if fmt.get("platform"):
+        detail += " · 平台 %s" % fmt["platform"]
+    if full_qa:
+        detail += " · 全量档（G11/G12 必须 pass）"
+    if missing:
+        detail += "；未完成：%s" % "、".join(missing[:4])
+    if fails:
+        detail += "；失败：" + "；".join(fails[:3])
+    return {"id": "S4", "title": "交付规格（单集门禁 / 画幅 / 平台 / 全量 QA）", "status": status,
+            "detail": detail, "checks": checks, "episodes": ep_rows, "missing": missing}
+
+
+def _gate_s5(series, root, anchor_state):
+    eps = _sorted_episodes(series)
+    qa = _qa(series)
+    checks, ep_rows, fails, missing = [], {}, [], []
+    orders = [int(e["order"]) for e in eps]
+    if sorted(orders) != list(range(1, len(eps) + 1)):
+        fails.append("集序不是从 1 开始连续：%s" % orders)
+    else:
+        checks.append({"level": "pass", "episode": "*", "msg": "集序连续：%s" % " → ".join(e["id"] for e in eps)})
+    raws, effs = {}, {}
+    for ep in eps:
+        eid = ep["id"]
+        try:
+            raw = _read_film(root, ep)
+            raws[eid] = raw
+            effs[eid] = _effective_script(series, ep, eps, raw)
+        except NeedUser as e:
+            if "剧本不存在" in str(e):
+                missing.append("%s（缺剧本）" % eid)
+            else:
+                fails.append("%s: %s" % (eid, e))
+                checks.append({"level": "fail", "episode": eid, "msg": str(e)})
+    # 1) 重复标题
+    titles = {}
+    for ep in eps:
+        titles.setdefault(_norm_text(ep["title"]), []).append(ep["id"])
+    for t, ids in titles.items():
+        if len(ids) > 1:
+            fails.append("集标题重复：%s -> %s" % (t, ids))
+            checks.append({"level": "fail", "episode": "*", "msg": "集标题重复：%s" % ids})
+    # 2) 跨集重复台词（忽略模板注入行）
+    groups = {}
+    total_lines = 0
+    for eid, raw in raws.items():
+        for ln in raw.get("lines") or []:
+            if not isinstance(ln, dict):
+                continue
+            if str(ln.get("id") or "") in RESERVED_IDS:
+                continue
+            nt = _norm_text(ln.get("text"))
+            if not nt:
+                continue
+            total_lines += 1
+            groups.setdefault(nt, {})
+            groups[nt].setdefault(eid, 0)
+            groups[nt][eid] += 1
+    dup_groups = {k: v for k, v in groups.items() if len(v) > 1}
+    dup_ratio = sum(sum(v.values()) for v in dup_groups.values()) / total_lines if total_lines else 0.0
+    if len(dup_groups) > int(qa["duplicate_line_max"]):
+        sample = [];
+        for k, v in list(dup_groups.items())[:3]:
+            sample.append("%s×%s" % (_clip(k, 16), list(v.keys())))
+        fails.append("跨集重复台词 %d 组（允许 %d）：%s" % (len(dup_groups), int(qa["duplicate_line_max"]), "；".join(sample)))
+        checks.append({"level": "fail", "episode": "*", "msg": "跨集重复台词 %d 组" % len(dup_groups)})
+    else:
+        checks.append({"level": "pass", "episode": "*", "msg": "无跨集重复台词（重复占比 %.1f%%）" % (dup_ratio * 100)})
+    # 3) 开场第一句相似度
+    openings = {}
+    for eid, raw in raws.items():
+        first = next((ln for ln in (raw.get("lines") or []) if isinstance(ln, dict) and _norm_text(ln.get("text"))), None)
+        if first:
+            openings[eid] = _norm_text(first.get("text"))
+    sim_max = 0.0
+    sim_pair = None
+    ids = list(openings)
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            r = difflib.SequenceMatcher(None, openings[ids[i]], openings[ids[j]]).ratio()
+            if r > sim_max:
+                sim_max, sim_pair = r, (ids[i], ids[j])
+    if sim_max > float(qa["opening_similarity_max"]) + 1e-9:
+        fails.append("开场第一句过于相似：%s / %s（相似度 %.2f > %.2f）" % (sim_pair[0], sim_pair[1], sim_max, float(qa["opening_similarity_max"])))
+        checks.append({"level": "fail", "episode": "*", "msg": "开场相似度 %.2f" % sim_max})
+    elif len(openings) >= 2:
+        checks.append({"level": "pass", "episode": "*", "msg": "开场第一句最大相似度 %.2f" % sim_max})
+    # 4) 时长离散度
+    totals = {}
+    for ep in eps:
+        tl = _load_json_tolerant(_episode_paths(root, ep)["timeline"])
+        if isinstance(tl, dict) and float(tl.get("total") or 0) > 0:
+            totals[ep["id"]] = round(float(tl["total"]), 2)
+    spread = None
+    if len(eps) >= 2:
+        if len(totals) < len(eps):
+            missing.append("时长离散度缺 %d 集 timeline" % (len(eps) - len(totals)))
+        else:
+            spread = max(totals.values()) / max(0.01, min(totals.values()))
+            if spread > float(qa["duration_spread_max"]) + 1e-9:
+                fails.append("集间时长差异过大：最长/最短=%.2f > %.2f（%s）" % (spread, float(qa["duration_spread_max"]), totals))
+                checks.append({"level": "fail", "episode": "*", "msg": "时长离散度 %.2f" % spread})
+            else:
+                checks.append({"level": "pass", "episode": "*", "msg": "时长离散度 %.2f（上限 %.2f）" % (spread, float(qa["duration_spread_max"]))})
+    # 5) 模板 / 下集预告 / 开场收尾结构
+    tpl = _templates(series)
+    for idx, ep in enumerate(eps):
+        eid = ep["id"]
+        eff = effs.get(eid)
+        if not isinstance(eff, dict):
+            continue
+        lines = eff.get("lines") or []
+        e_issues = []
+        if not lines:
+            e_issues.append("有效剧本没有 lines")
+        else:
+            first, last = lines[0], lines[-1]
+            if str(first.get("kind") or "") != "hook":
+                e_issues.append("开场 kind=%r 应为 hook" % first.get("kind"))
+            if str(last.get("kind") or "") != "outro":
+                e_issues.append("收尾 kind=%r 应为 outro" % last.get("kind"))
+        intro = tpl.get("intro") if isinstance(tpl.get("intro"), dict) else {}
+        outro = tpl.get("outro") if isinstance(tpl.get("outro"), dict) else {}
+        if intro.get("enabled", True):
+            if not lines or str(lines[0].get("id")) != INTRO_ID:
+                e_issues.append("缺少系列片头行 %s（templates.intro 已开启）" % INTRO_ID)
+        if outro.get("enabled", True):
+            has_next = idx + 1 < len(eps)
+            if has_next and outro.get("next_preview", True):
+                nxt = eps[idx + 1]
+                if not lines or str(lines[-1].get("id")) != NEXT_ID:
+                    e_issues.append("缺少下集预告行 %s" % NEXT_ID)
+                else:
+                    blob = " ".join(str(lines[-1].get(k) or "") for k in ("text", "sub", "big"))
+                    if _norm_text(nxt["title"]) and _norm_text(nxt["title"]) not in _norm_text(blob):
+                        e_issues.append("下集预告没有指向下一集标题《%s》（检查 templates.outro.next_text/next_sub）" % nxt["title"])
+            elif not has_next:
+                if outro.get("end_text"):
+                    if not lines or str(lines[-1].get("id")) != FINALE_ID:
+                        e_issues.append("大结局缺少收束行 %s" % FINALE_ID)
+                    else:
+                        ctx, _n = _template_ctx(series, ep, eps)
+                        want = _render_template(outro.get("end_text"), ctx, "templates.outro.end_text")
+                        if str(lines[-1].get("text") or "") != want:
+                            e_issues.append("大结局收束句与模板不一致（有效剧本过期？重跑 plan/render）")
+        ep_rows[eid] = {"status": "fail" if e_issues else "pass", "issues": e_issues,
+                        "opening": _clip(next((ln.get("text") for ln in (raws.get(eid) or {}).get("lines") or [] if isinstance(ln, dict)), ""), 30)}
+        if e_issues:
+            fails.append("%s: %s" % (eid, "；".join(e_issues)))
+            checks.append({"level": "fail", "episode": eid, "msg": "；".join(e_issues)})
+        else:
+            checks.append({"level": "pass", "episode": eid, "msg": "开场/收尾/下集预告齐全"})
+    if fails:
+        status = "fail"
+    elif missing:
+        status = "skipped"
+    else:
+        status = "pass"
+    detail = "集序连续 / 无重复台词 / 开场不雷同 / 时长离散度%s / 片头·下集预告·收尾模板齐全" % (("=%.2f" % spread) if spread is not None else "（单集不适用）")
+    if missing:
+        detail += "；缺证据：%s" % "、".join(missing[:4])
+    if fails:
+        detail += "；失败：" + "；".join(fails[:3])
+    return {"id": "S5", "title": "观看体验（集序 / 去重 / 时长离散 / 片头·下集预告）", "status": status,
+            "detail": detail, "checks": checks, "episodes": ep_rows, "missing": missing,
+            "metrics": {"durationSpread": spread, "duplicateGroups": len(dup_groups),
+                        "duplicateRatio": round(dup_ratio, 4), "openingSimMax": round(sim_max, 3),
+                        "totals": totals}}
+
+
+def _snapshot(series, root):
+    """系列内容快照：任何会改变成片/证书的输入变化都会改变它（不含 series/gates 自身）。"""
+    eps_out = []
+    for ep in _sorted_episodes(series):
+        pp = _episode_paths(root, ep)
+        eps_out.append({
+            "id": ep["id"], "order": ep["order"], "title": ep["title"],
+            "script": _sha256_file(pp["script"]) if os.path.isfile(pp["script"]) else None,
+            "effective": _sha256_file(pp["effective"]) if os.path.isfile(pp["effective"]) else None,
+            "design": _sha256_file(pp["design"]) if os.path.isfile(pp["design"]) else None,
+            "gates": _sha256_file(pp["gates"]) if os.path.isfile(pp["gates"]) else None,
+            "out": _sha256_file(pp["out"]) if os.path.isfile(pp["out"]) else None,
+        })
+    style = os.path.join(root, SERIES_DIR, STYLE_NAME)
+    return {"schema": SCHEMA, "series": _sha256_file(os.path.join(root, SERIES_FILE)),
+            "anchor": _sha256_file(style) if os.path.isfile(style) else None,
+            "templates": _sha(_templates(series), 16), "episodes": eps_out}
+
+
+def _snapshot_hash(series, root):
+    return _sha(_snapshot(series, root), 16)
+
+
+def evaluate_series(series, root, anchor_state, strict=False, full_qa=False):
+    items = [
+        _gate_s1(series, root, anchor_state),
+        _gate_s2(series, root, anchor_state),
+        _gate_s3(series, root, anchor_state),
+        _gate_s4(series, root, anchor_state, strict=strict, full_qa=full_qa),
+        _gate_s5(series, root, anchor_state),
+    ]
+    counts = {"pass": 0, "fail": 0, "skipped": 0}
+    for it in items:
+        counts[it["status"]] = counts.get(it["status"], 0) + 1
+    snap = _snapshot_hash(series, root)
+    payload = {"schema": SCHEMA, "at": _now(),
+               "series": {"id": series["id"], "title": series["title"],
+                          "level": series["level"], "format": series["format"]},
+               "anchorHash": anchor_state.get("anchorHash") or "",
+               "strict": bool(strict), "fullQa": bool(full_qa),
+               "snapshotHash": snap, "counts": counts, "items": items, "byId": {it["id"]: it for it in items}}
+    return payload
+
+
+def _episode_report_rows(series, payload):
+    eps = _sorted_episodes(series)
+    by = payload.get("byId") or {}
+    s1 = (by.get("S1") or {}).get("episodes") or {}
+    s2 = (by.get("S2") or {}).get("episodes") or {}
+    s3 = (by.get("S3") or {}).get("episodes") or {}
+    s4 = (by.get("S4") or {}).get("episodes") or {}
+    s5 = (by.get("S5") or {}).get("episodes") or {}
+    rows = []
+    for ep in eps:
+        eid = ep["id"]
+        m3 = (s3.get(eid) or {}).get("metrics") or {}
+        m2 = (s2.get(eid) or {}).get("metrics") or {}
+        g4 = s4.get(eid) or {}
+        c = g4.get("counts") or {}
+        rows.append({"id": eid, "order": ep["order"], "title": ep["title"],
+                     "duration": m3.get("total"), "avgScene": m3.get("avgScene"), "cps": m3.get("cps"),
+                     "minSubDur": m3.get("minSubDur"), "maxSubCps": m3.get("maxSubCps"),
+                     "lufs": m2.get("lufs"), "tp": m2.get("tp"), "seed": (s2.get(eid) or {}).get("seed"),
+                     "gates": c, "style": (s1.get(eid) or {}).get("status"),
+                     "delivery": g4.get("status"), "experience": (s5.get(eid) or {}).get("status"),
+                     "issues": (s1.get(eid) or {}).get("issues", []) + (s2.get(eid) or {}).get("issues", [])
+                                + (s3.get(eid) or {}).get("issues", []) + (s5.get(eid) or {}).get("issues", [])})
+    return rows
+
+
+def _conclusion(payload, series):
+    counts = payload.get("counts") or {}
+    strict, full = bool(payload.get("strict")), bool(payload.get("fullQa"))
+    fail_ids = [it["id"] for it in payload["items"] if it["status"] == "fail"]
+    skip_ids = [it["id"] for it in payload["items"] if it["status"] == "skipped"]
+    review = payload.get("review") if isinstance(payload.get("review"), dict) else None
+    rv_bad = review is not None and not review.get("ok")
+    if fail_ids:
+        return "未通过：%s fail（%d 项）" % ("、".join(fail_ids), counts.get("fail", 0))
+    if rv_bad and (strict or full):
+        return "未通过（交付档）：系列评审包生成失败（%s）" % (review.get("error") or "未知原因")
+    if skip_ids and strict:
+        return "未通过（严格档）：skipped 视为失败，未完成 %s" % "、".join(skip_ids)
+    if skip_ids:
+        return "有条件通过：%s skipped（没执行 ≠ 通过；交付前用 --strict --full-qa）" % "、".join(skip_ids)
+    if rv_bad:
+        return "有条件通过：系列评审包生成失败（%s）" % (review.get("error") or "未知原因")
+    if not full:
+        return "通过（迭代档）：S1–S5 全部执行且通过；交付前请再跑 --strict --full-qa"
+    return "通过：S1–S5 本次全部执行且通过（严格档 + 全量 QA）"
+
+
+def _render_report_md(series, payload):
+    counts = payload.get("counts") or {}
+    L = []
+    L.append("# 合集 QC 报告（系列一致性与质量）— 《%s》" % series["title"])
+    L.append("")
+    L.append("> 本报告由 `series.py verify` 自动生成，是**系列交付凭据**。")
+    L.append("> 口径：`pass` = 查过且通过；`fail` = 查了没过；`skipped` = **本次没执行**（不等于通过）。")
+    L.append("")
+    L.append("| 项 | 值 |")
+    L.append("|---|---|")
+    L.append("| 合集 | %s（`%s`） |" % (series["title"], series["id"]))
+    L.append("| 档位 | `%s` |" % series["level"])
+    L.append("| 档数 / 范围 | %d 集 · 单集 %.1f~%.1fs |" % (len(series["episodes"]), float(_qa(series)["duration_min"]), float(_qa(series)["duration_max"])))
+    L.append("| 规格 | %dx%d@%d · %s · 平台 %s |" % (series["format"]["video"]["width"], series["format"]["video"]["height"], series["format"]["video"]["fps"], series["format"]["layout"], series["format"].get("platform") or "未指定"))
+    L.append("| 锚点指纹 | `%s` |" % (payload.get("anchorHash") or "-"))
+    L.append("| 内容快照 | `%s` |" % (payload.get("snapshotHash") or "-"))
+    L.append("| 生成时间 | %s |" % payload.get("at", "-"))
+    L.append("| 严格档 | %s（skipped 视为失败） |" % ("是" if payload.get("strict") else "否"))
+    L.append("| 全量 QA 要求 | %s（G11/G12 必须 pass） |" % ("是" if payload.get("fullQa") else "否"))
+    L.append("| 门禁合计 | pass %d · fail %d · skipped %d |" % (counts.get("pass", 0), counts.get("fail", 0), counts.get("skipped", 0)))
+    L.append("| 结论 | **%s** |" % _conclusion(payload, series))
+    L.append("")
+    L.append("## 一、系列门禁矩阵")
+    L.append("")
+    L.append("| 门禁 | 判据 | 结果 | 实测 / 说明 |")
+    L.append("|---|---|---|---|")
+    for it in payload.get("items") or []:
+        L.append("| `%s` | %s | **%s** | %s |" % (it["id"], it["title"], it["status"], str(it.get("detail") or "-").replace("|", "\\|")))
+    L.append("")
+    L.append("## 二、分集指标")
+    L.append("")
+    L.append("| 集 | 标题 | 时长 s | 镜头/均长 s | 语速 cps | 响度 LUFS / 真峰 dBTP | 单集门禁 pass/fail/skip | 风格 | 体验 |")
+    L.append("|---|---|---|---|---|---|---|---|---|")
+    for r in _episode_report_rows(series, payload):
+        g = r.get("gates") or {}
+        dur = ("%.1f" % r["duration"]) if isinstance(r.get("duration"), (int, float)) else "—"
+        avg = ("%.1f" % r["avgScene"]) if isinstance(r.get("avgScene"), (int, float)) else "—"
+        cps = ("%.2f" % r["cps"]) if isinstance(r.get("cps"), (int, float)) else "—"
+        if isinstance(r.get("lufs"), (int, float)):
+            loud = "%.1f / %.1f" % (r["lufs"], r.get("tp", 0.0))
+        else:
+            loud = "—（未测）"
+        gtxt = ("%d / %d / %d" % (g.get("pass", 0), g.get("fail", 0), g.get("skipped", 0))) if g else "—"
+        L.append("| `%s` | %s | %s | %s | %s | %s | %s | %s | %s |"
+                 % (r["id"], str(r["title"]).replace("|", "\\|"), dur, avg, cps, loud, gtxt,
+                    r.get("style") or "—", r.get("experience") or "—"))
+    L.append("")
+    L.append("## 三、失败 / 未完成明细")
+    L.append("")
+    any_row = False
+    for it in payload.get("items") or []:
+        for c in it.get("checks") or []:
+            if c.get("level") in ("fail", "skipped"):
+                L.append("- `%s` [%s] %s: %s" % (it["id"], c["level"], c.get("episode", "*"), c.get("msg", "")))
+                any_row = True
+    if not any_row:
+        L.append("（无：所有已执行检查均通过）")
+    L.append("")
+    L.append("## 四、结论（照抄，别自己发挥）")
+    L.append("")
+    L.append("- **%s**" % _conclusion(payload, series))
+    L.append("- 机器可读源：`series/gates.json`")
+    review = payload.get("review") if isinstance(payload.get("review"), dict) else None
+    if review:
+        L.append("- 系列评审包：`%s`（生成包 ≠ 评审完成；须由干净上下文评审者逐条给结论）" % (review.get("packet") or "series/review/PACKET.md"))
+    L.append("")
+    return "\n".join(L)
+
+
+# ============================================================================
+# 八、render：全量预检 + 逐集隔离执行 + 增量复用
+# ============================================================================
+
+def _select_episodes(series, spec):
+    eps = _sorted_episodes(series)
+    s = str(spec or "").strip()
+    if not s or s.lower() in ("all", "*"):
+        return eps
+    want = [x.strip() for x in s.split(",") if x.strip()]
+    if not want:
+        return eps
+    by = {e["id"]: e for e in eps}
+    unknown = [x for x in want if x not in by]
+    if unknown:
+        raise NeedUser("--episodes 里有不存在的集：%s（现有：%s）" % (",".join(unknown), ",".join(e["id"] for e in eps)))
+    wset = set(want)
+    return [e for e in eps if e["id"] in wset]
+
+
+def _scenes_consistency_issue(root, eps):
+    seen = {}
+    for ep in eps:
+        seen.setdefault(_resolved_scenes(root, ep), []).append(ep["id"])
+    if len(seen) <= 1:
+        return ""
+    hashes = {" ... ".join(parts): _sha1_file(p) for p, parts in seen.items()}
+    if len(set(hashes.values())) <= 1:
+        return ""
+    return ("各集 scenes.py 不一致：%s。系列画面逻辑必须统一：把共用绘制器放合集根 scenes.py（全系列共用），"
+            "或删除单集 scenes.py 统一用内置渲染器" % hashes)
+
+
+def _render_fingerprint(series, eff_hash, design_sha, scenes_sha, qa_mode, engine):
+    fmt = series["format"]
+    return _sha({"v": 1, "qaMode": qa_mode, "engine": engine or "pil",
+                 "layout": fmt["layout"], "video": fmt["video"], "platform": fmt.get("platform") or "",
+                 "eff": eff_hash, "design": design_sha, "scenes": scenes_sha}, 16)
+
+
+def _infer_qa_mode(by_id):
+    """从单集 gates 推断 QA 档位：G11/G12 均 pass => full；两者都存在且未全 pass => quick；
+    证据缺失（缺条目）=> unknown（缺失不等于 quick，不能据此复用成片）。"""
+    g11, g12 = by_id.get("G11"), by_id.get("G12")
+    if not g11 or not g12:
+        return "unknown"
+    if g11.get("status") == "pass" and g12.get("status") == "pass":
+        return "full"
+    return "quick"
+
+
+def _episode_render_inputs(series, root, ep, eff_hash, design_sha, scenes_sha):
+    """核对一集成片是否对应当前输入（不看耗时；缺失返回原因）。"""
+    pp = _episode_paths(root, ep)
+    if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
+        return False, "缺成片", None, ""
+    if not os.path.isfile(pp["qc"]) or os.path.getsize(pp["qc"]) <= 0:
+        return False, "缺单集 QC-REPORT.md", None, ""
+    data, why = _gates_of(root, ep)
+    if data is None:
+        return False, why, None, ""
+    got = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+    for k, want in (("script", eff_hash), ("design", design_sha), ("scenes", scenes_sha)):
+        if str(got.get(k) or "") != want:
+            return False, "gates.inputs.%s 已变" % k, data, ""
+    by = {str(it.get("id")): it for it in data.get("items") or [] if isinstance(it, dict)}
+    return True, "", data, _infer_qa_mode(by)
+
+
+def _render_cmd(series, root, ep, pp, qa_mode, a):
+    fmt = series["format"]
+    cmd = [sys.executable, os.path.join(HERE, "render.py"),
+           "--script", pp["effective"], "--work", pp["work"], "--out", pp["out"],
+           "--stage", "all", "--layout", fmt["layout"], "--require-proposal"]
+    plat = fmt.get("platform") or ""
+    if plat:
+        cmd += ["--platform", plat]
+    sc = _scenes_path(root, ep)
+    if sc:
+        cmd += ["--scenes", sc]
+    if qa_mode == "quick":
+        cmd += ["--qa-quick", "--vmaf", "off"]
+    jobs = int(getattr(a, "jobs", 0) or 0)
+    if jobs > 0:
+        cmd += ["--jobs", str(jobs)]
+    for flag, attr in (("--resume", "resume"), ("--strict-gates", "strict_gates"),
+                       ("--no-publish", "no_publish"), ("--no-subs", "no_subs"),
+                       ("--reset-segments", "reset_segments")):
+        if getattr(a, attr, False):
+            cmd.append(flag)
+    eng = getattr(a, "engine", "") or ""
+    if eng:
+        cmd += ["--engine", eng]
+    return cmd
+
+
+def _diag_text(e):
+    """把 filmcheck/precheck 的诊断条目转成一行：兼容 {path,message} / {msg} / 纯字符串。"""
+    if isinstance(e, dict):
+        path = str(e.get("path") or "")
+        msg = e.get("message") if e.get("message") is not None else e.get("msg")
+        msg = "" if msg is None else str(msg)
+        return ("%s: %s" % (path, msg)) if path and msg else (msg or path)
+    return "" if e is None else str(e)
+
+
+def _preflight_episode(root, series, ep, pp):
+    """返回 (errors, warnings)；调用前已写入有效剧本。"""
+    errors, warnings = [], []
+    plat = series["format"].get("platform") or ""
+    sc = _scenes_path(root, ep)
+    fc = os.path.join(HERE, "filmcheck.py")
+    p = subprocess.run([sys.executable, fc, pp["effective"], "--json"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        d = json.loads((p.stdout or "").strip() or "{}")
+    except json.JSONDecodeError:
+        d = {}
+    ok = bool(d.get("ok", p.returncode == 0)) and isinstance(d, dict)
+    if not ok:
+        errs = [_diag_text(e) for e in (d.get("errors") or [])][:6]
+        errors.append("filmcheck 未通过：%s%s" % ("；".join([e for e in errs if e]), "" if any(errs) else _clip((p.stdout or p.stderr or "").strip(), 160)))
+    else:
+        nw = len(d.get("warnings") or []) if isinstance(d, dict) else 0
+        if nw:
+            warnings.append("filmcheck 有 %d 条 warning（详见 filmcheck 输出）" % nw)
+    pc = os.path.join(HERE, "precheck.py")
+    cmd = [sys.executable, pc, pp["effective"], "--design", pp["design"], "--work", pp["work"], "--json"]
+    if plat:
+        cmd += ["--platform", plat]
+    if sc:
+        cmd += ["--scenes", sc]
+    p2 = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        d2 = json.loads((p2.stdout or "").strip() or "{}")
+    except json.JSONDecodeError:
+        d2 = {}
+    ok2 = bool(d2.get("ok", p2.returncode == 0)) and isinstance(d2, dict)
+    if not ok2:
+        errs = [_diag_text(e) for e in (d2.get("errors") or [])][:6]
+        if not errs and d2.get("error"):
+            errs = [str(d2["error"])]
+        errors.append("precheck 未通过：%s%s" % ("；".join(errs), "" if errs else _clip((p2.stdout or p2.stderr or "").strip(), 160)))
+    else:
+        nw = len(d2.get("warnings") or []) if isinstance(d2, dict) else 0
+        if nw:
+            warnings.append("precheck 有 %d 条 warning（Tier 0 允许 warning，但交付前请处理）" % nw)
+    return errors, warnings
+
+
+def cmd_render(a):
+    sp, root, series = _load_series(a.series)
+    anchor_state = _anchor_state(series, root)
+    if not anchor_state["ok"]:
+        raise NeedUser("系列锚点尚未就绪：%s。先 propose/confirm 再 plan" % anchor_state.get("reason"))
+    qa_mode = "full" if bool(getattr(a, "full", False) or getattr(a, "full_qa", False)) else "quick"
+    if qa_mode == "full" and getattr(a, "qa_quick", False):
+        raise NeedUser("--full 与 --qa-quick 冲突，只能选一个")
+    all_eps = _sorted_episodes(series)
+    sel = _select_episodes(series, getattr(a, "episodes", ""))
+    if not sel:
+        raise NeedUser("没有选中任何集")
+    sc_issue = _scenes_consistency_issue(root, all_eps)
+    if sc_issue:
+        raise NeedUser(sc_issue)
+    # 1) 设计 / 提案必须已由 plan 同步；否则要求先 plan（不在 render 里偷偷改设计）
+    plan_errs = []
+    eff_by = {}
+    for ep in sel:
+        res = _style_issue_for_episode(series, root, anchor_state, ep)
+        if res["issues"]:
+            plan_errs.append("单集 %s：%s" % (ep["id"], "；".join(res["issues"][:3])))
+    if plan_errs:
+        raise NeedUser("以下集的 design / proposal 未与系列锚点同步（先跑 python series.py plan）：\n  - %s" % "\n  - ".join(plan_errs))
+    for ep in sel:
+        eff = _effective_script(series, ep, all_eps, _read_film(root, ep))
+        eff_by[ep["id"]] = eff
+    # 2) 写有效剧本（plan 已写过同样的内容；这里再写一次保证与当前剧本/模板一致）
+    for ep in sel:
+        pp = _episode_paths(root, ep)
+        os.makedirs(pp["work"], exist_ok=True)
+        _atomic_write(pp["effective"], _effective_text(eff_by[ep["id"]]))
+    # 3) 全量预检（一条不过 -> 一条都不跑）
+    preflight = []
+    bad = 0
+    for ep in sel:
+        pp = _episode_paths(root, ep)
+        errs, warns = _preflight_episode(root, series, ep, pp)
+        if errs:
+            bad += 1
+        preflight.append({"id": ep["id"], "ok": not errs, "errors": errs, "warnings": warns})
+    os.makedirs(os.path.join(root, SERIES_DIR, "logs"), exist_ok=True)
+    rep_p = os.path.join(root, SERIES_DIR, RENDER_REPORT_NAME)
+    if bad:
+        _write_json(rep_p, {"schema": SCHEMA, "phase": "preflight", "at": _now(),
+                            "episodes": preflight, "summary": {"total": len(sel), "bad": bad}})
+        print("== 合集预检未通过：%d/%d 集有错误，**一条都没跑**（先修复再 render）" % (bad, len(sel)))
+        for row in preflight:
+            for e in row["errors"]:
+                print("   FAIL %s: %s" % (row["id"], e))
+        print("   明细：%s" % rep_p)
+        return 1
+    print("== 合集预检通过（%d 集），开始逐集渲染（单集失败不阻断其余）" % len(sel))
+    # 4) 增量复用 + 逐集执行
+    state_p = os.path.join(root, SERIES_DIR, STATE_NAME)
+    state = _load_json_tolerant(state_p) or {}
+    state = state if isinstance(state, dict) else {}
+    state.setdefault("schema", SCHEMA)
+    state["episodes"] = state.get("episodes") if isinstance(state.get("episodes"), dict) else {}
+    results = []
+    okn = reused = 0
+    for ep in sel:
+        eid = ep["id"]
+        pp = _episode_paths(root, ep)
+        eff_sha = _sha1_file(pp["effective"])
+        design_sha = _sha1_file(pp["design"])
+        scenes_sha = _sha1_file(_resolved_scenes(root, ep))
+        engine = (getattr(a, "engine", "") or "pil")
+        fp = _render_fingerprint(series, eff_sha, design_sha, scenes_sha, qa_mode, engine)
+        span = state["episodes"].get(eid) if isinstance(state["episodes"].get(eid), dict) else {}
+        rec = span.get("render") if isinstance(span.get("render"), dict) else None
+        inputs_ok, why, gdata, inferred = _episode_render_inputs(series, root, ep, eff_sha, design_sha, scenes_sha)
+        fresh = False
+        # 已交付档（full）对快速档请求也算最新：full 是 quick 的超集。
+        # 反之 quick 的成片不能冒充 full：请求 full 时必须重渲/补全量 QA。
+        existing_mode = ""
+        if not getattr(a, "force", False) and inputs_ok:
+            if rec and rec.get("qaMode") in ("quick", "full") and rec.get("engine") == engine:
+                want_fp = _render_fingerprint(series, eff_sha, design_sha, scenes_sha, rec["qaMode"], engine)
+                if rec.get("fingerprint") == want_fp:
+                    existing_mode = rec["qaMode"]
+            if not existing_mode and engine == "pil" and inferred in ("quick", "full"):
+                existing_mode = inferred
+            fresh = existing_mode == "full" or existing_mode == qa_mode
+        if fresh:
+            reused += 1
+            results.append({"id": eid, "title": ep["title"], "status": "reused", "out": _rel(root, pp["out"]),
+                            "qaMode": qa_mode, "wall_s": 0.0, "log": ""})
+            print("   -- %s  已是最新（输入/QA 档一致），复用 %s" % (eid, _rel(root, pp["out"])))
+            continue
+        cmd = _render_cmd(series, root, ep, pp, qa_mode, a)
+        log_p = os.path.join(root, SERIES_DIR, "logs", "%s-render.log" % eid)
+        os.makedirs(os.path.dirname(log_p), exist_ok=True)
+        print("\n---- [series] %s 第%d集《%s》（%s QA）----" % (eid, ep["order"], ep["title"], qa_mode))
+        t0 = time.time()
+        try:
+            with open(log_p, "w", encoding="utf-8", errors="replace") as lf:
+                lf.write("$ " + " ".join(cmd) + "\n\n")
+                lf.flush()
+                p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            rc = p.returncode
+        except OSError as e:
+            rc = 1
+            with open(log_p, "a", encoding="utf-8", errors="replace") as lf:
+                lf.write("\n[series] 启动 render.py 失败：%s\n" % e)
+        wall = round(time.time() - t0, 1)
+        tail = []
+        try:
+            with open(log_p, "r", encoding="utf-8", errors="replace") as lf:
+                tail = lf.read().strip().splitlines()[-6:]
+        except OSError:
+            pass
+        ok = rc == 0
+        if ok:
+            okn += 1
+            span = state["episodes"].setdefault(eid, {})
+            span["render"] = {"fingerprint": fp, "qaMode": qa_mode, "engine": engine,
+                             "renderedAt": _now(), "out": _rel(root, pp["out"]), "wall_s": wall}
+            _write_json(state_p, state)
+        results.append({"id": eid, "title": ep["title"], "status": "rendered" if ok else "failed",
+                        "exit": rc, "out": _rel(root, pp["out"]), "qaMode": qa_mode,
+                        "wall_s": wall, "log": _rel(root, log_p), "tail": tail})
+        print("   %s 用时 %.1fs -> %s（日志 %s）" % ("OK" if ok else "FAIL", wall, pp["out"], _rel(root, log_p)))
+        if not ok:
+            for ln in tail:
+                print("     | " + ln)
+    failed = len(sel) - okn - reused
+    report = {"schema": SCHEMA, "phase": "render", "at": _now(), "strict": bool(getattr(a, "strict_gates", False)),
+              "qaMode": qa_mode, "preflight": preflight, "results": results,
+              "summary": {"total": len(sel), "ok": okn, "reused": reused, "failed": failed}}
+    _write_json(rep_p, report)
+    print("\n== 合集渲染汇总：%d/%d 成功，%d 复用，%d 失败" % (okn, len(sel), reused, failed))
+    print("   台账：%s" % rep_p)
+    if failed:
+        for r in results:
+            if r.get("status") == "failed":
+                print("   FAIL %s（日志 %s）" % (r["id"], r.get("log")))
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": failed == 0, "summary": report["summary"], "report": _rel(root, rep_p)}, ensure_ascii=False))
+    return 0 if failed == 0 else 1
+
+
+# ============================================================================
+# 九、系列评审包（干净上下文终检材料；生成包 ≠ 评审完成）
+# ============================================================================
+
+def _ffmpeg_bin():
+    env = os.environ.get("FILMKIT_FFMPEG") or ""
+    if env and os.path.isfile(env):
+        return env
+    try:
+        import exec_locate  # noqa: PLC0415
+        p = exec_locate.resolve("ffmpeg")
+        if p:
+            return p
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return shutil.which("ffmpeg") or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _extract_episode_frames(root, series, ep, total, dest_dir):
+    """取一集的评审帧：优先复用 work/review/frames 或 work/stills，其次用 ffmpeg 从成片抽 3 帧。"""
+    pp = _episode_paths(root, ep)
+    picked = []
+    for sub in (os.path.join(pp["work"], "review", "frames"),
+                os.path.join(pp["work"], "stills")):
+        if os.path.isdir(sub):
+            for name in sorted(os.listdir(sub)):
+                if name.lower().endswith(".png") and not name.startswith("_"):
+                    picked.append(os.path.join(sub, name))
+        if picked:
+            break
+    os.makedirs(dest_dir, exist_ok=True)
+    out_files = []
+    if picked:
+        for i, src in enumerate(picked[:4]):
+            dst = os.path.join(dest_dir, "%s_%02d_%s" % (ep["id"], i + 1, os.path.basename(src)))
+            try:
+                shutil.copyfile(src, dst)
+                out_files.append(dst)
+            except OSError:
+                pass
+    if out_files:
+        return out_files, "reuse"
+    ff = _ffmpeg_bin()
+    if ff and os.path.isfile(pp["out"]) and total and total > 0.2:
+        for i, frac in enumerate((0.12, 0.5, 0.88)):
+            t = max(0.0, min(float(total) - 0.12, float(total) * frac))
+            dst = os.path.join(dest_dir, "%s_%02d_%05.2fs.png" % (ep["id"], i + 1, t))
+            try:
+                p = subprocess.run([ff, "-y", "-ss", "%.3f" % t, "-i", pp["out"],
+                                    "-frames:v", "1", "-q:v", "2", dst],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                if p.returncode == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                    out_files.append(dst)
+            except Exception:  # noqa: BLE001
+                pass
+    return out_files, "ffmpeg" if out_files else "missing"
+
+
+def _tile_images(paths, out_path, cols=3, thumb_w=480):
+    from PIL import Image  # noqa: PLC0415
+    imgs = []
+    for p in paths:
+        try:
+            im = Image.open(p).convert("RGB")
+            h = max(1, int(round(im.height * thumb_w / max(1, im.width))))
+            imgs.append(im.resize((thumb_w, h)))
+        except Exception:  # noqa: BLE001
+            pass
+    if not imgs:
+        return ""
+    c = max(1, int(cols))
+    rows = (len(imgs) + c - 1) // c
+    gap = 10
+    cell_h = max(im.height for im in imgs)
+    canvas = Image.new("RGB", (c * thumb_w + (c + 1) * gap, rows * cell_h + (rows + 1) * gap), (16, 16, 20))
+    for i, im in enumerate(imgs):
+        r, k = divmod(i, c)
+        canvas.paste(im, (gap + k * (thumb_w + gap), gap + r * (cell_h + gap)))
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    canvas.save(out_path)
+    return out_path
+
+
+def _review_checklist():
+    return [
+        "X1 风格身份一致：各集配色 / 字体 / 母题 / 转场 / 字幕样式是否与系列锚点一致，一眼像同一系列（证据：各集 design.json + 抽帧/联系表）",
+        "X2 声音身份一致：声线、语速、配乐风格与参数、音效密度是否统一；响度 / 真峰是否达标（证据：各集 QC-REPORT 的 G5、design.json）",
+        "X3 节奏统一：各集时长、镜头密度、字幕阅读速度是否在系列范围，有无赶读或拖沓（证据：S3 指标、timeline、各集 QC）",
+        "X4 有变化不过界：版式轮换 / 配乐 seed 带来的差异是否让各集有新鲜感，又没有破坏系列辨识度（证据：各集 design 与抽帧）",
+        "X5 开场与收尾识别：统一片头、集尾下集预告（或大结局收束）是否齐全，且预告指向正确的下一集标题（证据：剧集表、work/series-film.json）",
+        "X6 内容不重复：跨集无重复台词 / 雷同开场 / 重复标题；集序与下集预告顺序一致（证据：S5 指标、各集 film.json）",
+        "X7 单集质量完整：每集 QC 无未解释的 fail；skipped 是否逐条说明；交付档下 VMAF / ASR / 帧级 / 版式 / 字幕都已执行（证据：各集 QC-REPORT + gates.json）",
+        "X8 画面亲眼看：每集抽帧 / 联系表是否截断、遮挡、空窗、字幕压字越界、暗底 wipe 闪烁（证据：frames/ 下图片）",
+        "X9 发布物料一致：系列封面 / 标题 / 简介 / 分集顺序 / 时长与成片一致（证据：out/publish/series-publish.json 与成片）",
+        "X10 可复现与指纹：本包 snapshotHash / anchorHash 与成片、报告一致；重跑命令可复现（证据：series/QC-REPORT.md、series/gates.json）",
+    ]
+
+
+def _build_review_packet(root, series, payload):
+    """生成 series/review/{PACKET.md,packet.json,frames/,_sheet.png}；不代评审。"""
+    revdir = os.path.join(root, SERIES_DIR, "review")
+    frames_root = os.path.join(revdir, "frames")
+    os.makedirs(revdir, exist_ok=True)
+    if os.path.isdir(frames_root):
+        shutil.rmtree(frames_root, ignore_errors=True)
+    os.makedirs(frames_root, exist_ok=True)
+    eps = _sorted_episodes(series)
+    ep_info, all_frames, missing = [], [], []
+    for ep in eps:
+        pp = _episode_paths(root, ep)
+        tl = _load_json_tolerant(pp["timeline"])
+        total = float(tl.get("total") or 0.0) if isinstance(tl, dict) else 0.0
+        fdir = os.path.join(frames_root, ep["id"])
+        frames, source = _extract_episode_frames(root, series, ep, total, fdir)
+        if not frames:
+            missing.append(ep["id"])
+        rel_frames = [_rel(root, p) for p in frames]
+        all_frames.extend(frames)
+        ep_info.append({"id": ep["id"], "order": ep["order"], "title": ep["title"],
+                        "out": _rel(root, pp["out"]), "outExists": os.path.isfile(pp["out"]),
+                        "qc": _rel(root, pp["qc"]), "qcExists": os.path.isfile(pp["qc"]),
+                        "duration": round(total, 2) if total else None,
+                        "frames": rel_frames, "frameSource": source})
+    sheet = ""
+    if all_frames:
+        try:
+            sheet = _tile_images(all_frames, os.path.join(revdir, "_sheet.png"), cols=3)
+            sheet = _rel(root, sheet) if sheet else ""
+        except Exception:  # noqa: BLE001
+            sheet = ""
+    conclusion = _conclusion(payload, series)
+    counts = payload.get("counts") or {}
+    gates_rows = []
+    for it in payload.get("items") or []:
+        gates_rows.append({"id": it["id"], "status": it["status"], "detail": it.get("detail") or ""})
+    packet = {
+        "schema": SCHEMA, "kind": "series-review", "generatedAt": _now(),
+        "series": {"id": series["id"], "title": series["title"], "level": series["level"],
+                   "format": series["format"]},
+        "anchorHash": payload.get("anchorHash"), "snapshotHash": payload.get("snapshotHash"),
+        "strict": bool(payload.get("strict")), "fullQa": bool(payload.get("fullQa")),
+        "gates": {"counts": counts, "conclusion": conclusion, "items": gates_rows},
+        "episodes": ep_info, "sheet": sheet, "checklist": _review_checklist(),
+        "reviewRule": "生成包 ≠ 评审完成；须由未参与制作的干净上下文评审者逐条给 ✓/✗/无法验证 并附证据，写入 series/review/REVIEW.md",
+        "framesMissing": missing,
+    }
+    _write_json(os.path.join(revdir, "packet.json"), packet)
+    L = []
+    L.append("# 合集独立终检评审包 — 《%s》" % series["title"])
+    L.append("")
+    L.append("> 本包只准备材料，**不代替评审**。评审者应是未参与本合集制作的干净上下文；"
+             "只读这个目录与其中引用的证据，不看制作过程与辩解。")
+    L.append("> 缺证据的项写「无法验证」，不许猜；禁止只写整体感觉不错。逐条 ✗ / 无法验证 都要给证据（集 id + 帧文件名 / 报告行 / 实测数值）。")
+    L.append("")
+    L.append("## 一、这一版是什么")
+    L.append("")
+    L.append("| 项 | 值 |")
+    L.append("|---|---|")
+    L.append("| 合集 | 《%s》（`%s`） |" % (series["title"], series["id"]))
+    L.append("| 档位 / 规格 | %s · %dx%d@%d · %s · 平台 %s |" % (series["level"], series["format"]["video"]["width"], series["format"]["video"]["height"], series["format"]["video"]["fps"], series["format"]["layout"], series["format"].get("platform") or "未指定"))
+    L.append("| 锚点指纹 | `%s` |" % (payload.get("anchorHash") or "-"))
+    L.append("| 内容快照 | `%s` |" % (payload.get("snapshotHash") or "-"))
+    L.append("| 系列门禁 | pass %d · fail %d · skipped %d（严格档=%s / 全量QA=%s） |"
+             % (counts.get("pass", 0), counts.get("fail", 0), counts.get("skipped", 0),
+                "是" if payload.get("strict") else "否", "是" if payload.get("fullQa") else "否"))
+    L.append("| 机器结论（待你复核，不当作已通过） | %s |" % conclusion)
+    L.append("| 抽帧缺失 | %s |" % ("、".join(missing) if missing else "无"))
+    L.append("")
+    L.append("## 二、逐集证据")
+    L.append("")
+    L.append("| 集 | 标题 | 时长 | 成片 | 单集 QC | 评审帧 |")
+    L.append("|---|---|---|---|---|---|")
+    for e in ep_info:
+        L.append("| `%s` | %s | %s | %s | %s | %d 张（%s） |"
+                 % (e["id"], str(e["title"]).replace("|", "\\|"), ("%.1fs" % e["duration"]) if e.get("duration") else "—",
+                    e["out"] if e["outExists"] else "缺失", e["qc"] if e["qcExists"] else "缺失",
+                    len(e["frames"]), e["frameSource"]))
+    L.append("")
+    if sheet:
+        L.append("总联系表：`%s`（全部抽帧缩略图）" % sheet)
+        L.append("")
+    for e in ep_info:
+        if e["frames"]:
+            L.append("- `%s` 评审帧：%s" % (e["id"], "、".join("`%s`" % f for f in e["frames"])))
+    L.append("")
+    L.append("## 三、系列门禁摘要（机器判定，供交叉核对）")
+    L.append("")
+    L.append("| 门禁 | 状态 | 说明 |")
+    L.append("|---|---|---|")
+    for r in gates_rows:
+        L.append("| `%s` | **%s** | %s |" % (r["id"], r["status"], str(r["detail"]).replace("|", "\\|")))
+    L.append("")
+    L.append("完整指标与逐条明细：`series/QC-REPORT.md`；机器可读：`series/gates.json`。")
+    L.append("")
+    L.append("## 四、审查清单（逐条给结论；缺证据写「无法验证」）")
+    L.append("")
+    L.append("> 规则：每条必须写 ✓ / ✗ / 无法验证；✗ 与「无法验证」都要给帧文件名/报告行/实测值做证据。")
+    L.append("")
+    for item in _review_checklist():
+        L.append("- [ ] %s" % item)
+    L.append("")
+    L.append("### 每集画面亲眼看（逐集）")
+    L.append("")
+    for e in ep_info:
+        L.append("- [ ] `%s`：抽帧 / 联系表有无截断、遮挡、空窗、字幕压字越界、单帧闪烁（证据：%s）"
+                 % (e["id"], ("、".join(e["frames"]) if e["frames"] else "无抽帧→无法验证")))
+    L.append("")
+    L.append("## 五、回执格式（写入 `series/review/REVIEW.md`）")
+    L.append("")
+    L.append("```markdown")
+    L.append("# 系列终检回执 — %s" % series["title"])
+    L.append("- 评审者 / 上下文：<name or clean-context>；日期：YYYY-MM-DD")
+    L.append("- 被审快照：%s；锚点：%s" % (payload.get("snapshotHash"), payload.get("anchorHash")))
+    L.append("## 逐条结论")
+    L.append("- X1 结论：✓/✗/无法验证 — 证据：...")
+    L.append("...（X2–X10 与逐集画面项全部写全）")
+    L.append("## 阻断问题")
+    L.append("- 无 / 列出问题与证据")
+    L.append("## 结论")
+    L.append("- [ ] 通过交付 / [ ] 需修订后再审（原因：...）")
+    L.append("```")
+    L.append("")
+    L.append("> 评审完成前，不得宣称系列已通过独立终检；`verify` 的门禁通过只代表机器检查通过。")
+    L.append("")
+    _atomic_write(os.path.join(revdir, "PACKET.md"), "\n".join(L))
+    return {"ok": True, "packet": _rel(root, os.path.join(revdir, "PACKET.md")),
+            "packetJson": _rel(root, os.path.join(revdir, "packet.json")),
+            "sheet": sheet, "frames": len(all_frames), "framesMissing": missing, "at": _now()}
+
+
+# ============================================================================
+# 十、verify / status / next / report / publish
+# ============================================================================
+
+def cmd_verify(a):
+    sp, root, series = _load_series(a.series)
+    anchor_state = _anchor_state(series, root)
+    if not anchor_state["ok"]:
+        raise NeedUser("系列锚点尚未就绪：%s\n  先 python series.py propose 再 confirm，再 plan / render" % anchor_state.get("reason"))
+    strict = bool(getattr(a, "strict", False) or getattr(a, "strict_gates", False))
+    full_qa = bool(getattr(a, "full_qa", False))
+    payload = evaluate_series(series, root, anchor_state, strict=strict, full_qa=full_qa)
+    do_review = bool(getattr(a, "review", False)) or (full_qa and not getattr(a, "no_review", False))
+    if do_review:
+        try:
+            payload["review"] = _build_review_packet(root, series, payload)
+        except Exception as e:  # noqa: BLE001
+            payload["review"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+    counts = payload["counts"]
+    rv_failed = bool(do_review) and not bool((payload.get("review") or {}).get("ok"))
+    passed = (counts.get("fail", 0) == 0 and not (strict and counts.get("skipped", 0) > 0)
+              and not (rv_failed and (strict or full_qa)))
+    payload["reviewFailed"] = rv_failed
+    payload["passed"] = passed
+    payload["conclusion"] = _conclusion(payload, series)
+    # 落盘：gates.json（去掉内部索引）、QC-REPORT.md、state.verify
+    gout = dict(payload)
+    gout.pop("byId", None)
+    _write_json(os.path.join(root, SERIES_DIR, GATES_NAME), gout)
+    _atomic_write(os.path.join(root, SERIES_DIR, REPORT_NAME), _render_report_md(series, payload))
+    state_p = os.path.join(root, SERIES_DIR, STATE_NAME)
+    state = _load_json_tolerant(state_p) or {}
+    state = state if isinstance(state, dict) else {}
+    state.setdefault("schema", SCHEMA)
+    state["verify"] = {"at": payload["at"], "snapshotHash": payload["snapshotHash"],
+                       "anchorHash": payload["anchorHash"], "strict": strict, "fullQa": full_qa,
+                       "counts": counts, "conclusion": payload["conclusion"],
+                       "passed": passed, "review": payload.get("review") or {}}
+    _write_json(state_p, state)
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": passed, "passed": passed, "conclusion": payload["conclusion"],
+                          "counts": counts, "strict": strict, "fullQa": full_qa,
+                          "gates": [{"id": it["id"], "status": it["status"], "detail": it.get("detail") or ""}
+                                     for it in payload["items"]],
+                          "snapshotHash": payload["snapshotHash"], "anchorHash": payload["anchorHash"],
+                          "report": _rel(root, os.path.join(root, SERIES_DIR, REPORT_NAME)),
+                          "gatesPath": _rel(root, os.path.join(root, SERIES_DIR, GATES_NAME)),
+                          "review": payload.get("review") or None}, ensure_ascii=False))
+        return 0 if passed else 1
+    print("== 合集验收《%s》 锚点 %s  快照 %s" % (series["title"], payload["anchorHash"], payload["snapshotHash"]))
+    for it in payload["items"]:
+        print("   %s  %-8s  %s" % (it["id"], it["status"], _clip(it.get("detail") or "", 100)))
+    print("   门禁合计：pass %d · fail %d · skipped %d%s%s"
+          % (counts.get("pass", 0), counts.get("fail", 0), counts.get("skipped", 0),
+             " · 严格档" if strict else "", " · 全量 QA" if full_qa else ""))
+    print("   结论：" + payload["conclusion"])
+    print("   报告：%s" % os.path.join(root, SERIES_DIR, REPORT_NAME))
+    rv = payload.get("review") if isinstance(payload.get("review"), dict) else None
+    if rv is not None:
+        if rv.get("ok"):
+            print("   系列评审包：%s（抽帧 %d 张%s）"
+                  % (os.path.join(root, rv.get("packet") or ""), int(rv.get("frames") or 0),
+                     "；缺抽帧：%s" % "、".join(rv.get("framesMissing") or []) if rv.get("framesMissing") else ""))
+        else:
+            print("   [WARN] 系列评审包生成失败：%s" % rv.get("error"))
+    return 0 if passed else 1
+
+
+def _episode_state(series, root, anchor_state, ep):
+    all_eps = _sorted_episodes(series)
+    pp = _episode_paths(root, ep)
+    es = {"id": ep["id"], "order": ep["order"], "title": ep["title"],
+          "script": _rel(root, pp["script"]), "out": _rel(root, pp["out"]),
+          "scriptExists": os.path.isfile(pp["script"]),
+          "todo": _episode_todo(root, ep) if os.path.isfile(pp["script"]) else False,
+          "outExists": os.path.isfile(pp["out"]) and os.path.getsize(pp["out"]) > 0,
+          "styleOk": None, "styleIssues": [], "overrides": [],
+          "effectiveOk": False, "effectiveError": "", "renderState": "unknown",
+          "renderWhy": "", "qaMode": "", "gatesCounts": None}
+    if not anchor_state["ok"]:
+        return es
+    res = _style_issue_for_episode(series, root, anchor_state, ep)
+    es["styleOk"] = not res["issues"]
+    es["styleIssues"] = res["issues"]
+    es["overrides"] = res["paths"]
+    eff = None
+    if es["scriptExists"]:
+        try:
+            raw = _read_film(root, ep)
+            eff = _effective_script(series, ep, all_eps, raw)
+        except NeedUser as e:
+            es["effectiveError"] = str(e)
+    else:
+        es["effectiveError"] = "剧本不存在"
+    eff_hash = _effective_hash(eff) if eff is not None else ""
+    es["effectiveHash"] = eff_hash
+    disk_sha = _sha1_file(pp["effective"])
+    es["effectiveOk"] = bool(eff is not None and disk_sha == eff_hash)
+    if eff is None or not es["styleOk"]:
+        es["renderState"] = "blocked"
+        return es
+    eff_sha = _sha1_file(pp["effective"])
+    design_sha = _sha1_file(pp["design"])
+    scenes_sha = _sha1_file(_resolved_scenes(root, ep))
+    ok, why, gdata, qa_mode = _episode_render_inputs(series, root, ep, eff_sha, design_sha, scenes_sha)
+    if ok:
+        es["renderState"] = "fresh"
+        es["qaMode"] = qa_mode
+        es["gatesCounts"] = _gates_counts(gdata.get("items"))
+    else:
+        es["renderState"] = "stale" if (es["outExists"] or gdata is not None) else "missing"
+        es["renderWhy"] = why
+    return es
+
+
+def _publish_dir(root):
+    return os.path.join(root, "out", "publish")
+
+
+def _publish_state(root, series):
+    d = _publish_dir(root)
+    p = os.path.join(d, "series-publish.json")
+    if not os.path.isfile(p):
+        return {"status": "missing", "reason": "系列发布物料还没生成（out/publish/series-publish.json 不存在）"}
+    data = _load_json_tolerant(p)
+    if not isinstance(data, dict):
+        return {"status": "missing", "reason": "out/publish/series-publish.json 读不出来（坏 JSON）"}
+    ver = data.get("verification") if isinstance(data.get("verification"), dict) else {}
+    cur = _snapshot_hash(series, root)
+    if str(ver.get("snapshotHash") or "") != cur:
+        return {"status": "stale", "reason": "发布物料与当前合集内容不一致（快照 %s != %s；重跑 python series.py publish）" % (ver.get("snapshotHash"), cur)}
+    files = data.get("files") if isinstance(data.get("files"), list) else []
+    miss = [f for f in files if not os.path.isfile(os.path.join(root, str(f)))]
+    if miss:
+        return {"status": "stale", "reason": "发布物料缺文件：%s（重跑 publish）" % "、".join(miss[:4])}
+    return {"status": "verified", "dir": _rel(root, d), "data": data}
+
+
+def _next_info(series, root):
+    state_p = os.path.join(root, SERIES_DIR, STATE_NAME)
+    state = _load_json_tolerant(state_p) or {}
+    if not isinstance(state, dict):
+        state = {}
+    pst = _proposal_state(root)
+    ast = _anchor_state(series, root)
+    episodes = [_episode_state(series, root, ast, ep) for ep in _sorted_episodes(series)]
+    if pst["status"] == "draft" and pst.get("candidates"):
+        cid = pst["candidates"][0].get("id") or "A"
+        cmds = " / ".join(str(c.get("id")) for c in pst["candidates"][:6])
+        return {"step": "confirm", "why": "系列提案 rev%s 已出候选（%s），尚未确认风格锚点" % (pst.get("rev"), cmds),
+                "cmd": "python series.py confirm --candidate %s" % cid,
+                "detail": "先看 series/proposals/rev%s/_compare.png（多集并排）；换候选改 --candidate" % pst.get("rev"),
+                "episodes": episodes}
+    if pst["status"] == "broken":
+        return {"step": "propose", "why": "series/proposal.json 损坏（%s）" % pst.get("reason"),
+                "cmd": "python series.py propose --brief \"%s\"" % _clip(series.get("brief") or series["title"], 60),
+                "detail": "重新出一版候选（旧 rev 目录仍保留）", "episodes": episodes}
+    if not ast["ok"]:
+        if ast["status"] == "absent" and pst["status"] != "confirmed":
+            return {"step": "propose", "why": "合集还没有确认风格锚点",
+                    "cmd": "python series.py propose --brief \"%s\"" % _clip(series.get("brief") or series["title"], 60),
+                    "detail": "一次确认锚点后，所有集按同一锚点派生；先看多集并排候选图再 confirm", "episodes": episodes}
+        return {"step": "propose", "why": "系列锚点不可用/已过期：%s" % ast.get("reason"),
+                "cmd": "python series.py propose --brief \"%s\"" % _clip(series.get("brief") or series["title"], 60),
+                "detail": "level/format 或 series/style.json 变更后需重新提案确认，再用 plan 重新派生", "episodes": episodes}
+    missing_scripts = [e["id"] for e in episodes if not e["scriptExists"]]
+    if missing_scripts:
+        return {"step": "script", "why": "单集剧本缺失：%s" % "、".join(missing_scripts),
+                "cmd": "python series.py next", "detail": "先为缺失集创建 film.json（可用 python make.py new --script <路径>），放回后重跑该命令",
+                "episodes": episodes}
+    todo = [e["id"] for e in episodes if e["todo"]]
+    if todo:
+        return {"step": "script", "why": "单集剧本仍是 TODO 占位：%s" % "、".join(todo),
+                "cmd": "python series.py next",
+                "detail": "编辑 episodes/<id>/film.json，把 text/sub/big 换成真实内容（只写台词与画面数据；不要写 voice/music/sfx/design 等锚点字段），保存后重跑该命令",
+                "episodes": episodes}
+    plan_ids = [e["id"] for e in episodes if not e["styleOk"] or not e["effectiveOk"]]
+    if plan_ids:
+        return {"step": "plan", "why": "design / 有效剧本尚未与锚点同步：%s" % "、".join(plan_ids),
+                "cmd": "python series.py plan",
+                "detail": "plan 会校验 override 并派生每集 design.json、work/series-film.json、work/proposal.json",
+                "episodes": episodes}
+    stale = [e["id"] for e in episodes if e["renderState"] != "fresh"]
+    if stale:
+        cmd = "python series.py render" + ((" --episodes " + ",".join(stale)) if len(stale) < len(episodes) else "")
+        whys = []
+        for e in episodes:
+            if e["renderState"] != "fresh":
+                whys.append("%s（%s）" % (e["id"], e.get("renderWhy") or ("尚未出片" if e["renderState"] == "missing" else "需重渲")))
+        return {"step": "render", "why": "这些集还没出片或成片对应旧输入：%s" % "；".join(whys[:4]),
+                "cmd": cmd, "detail": "默认快速档；交付前用 --full 或随后 verify --strict --full-qa。--resume 可断点续渲",
+                "episodes": episodes}
+    snap = _snapshot_hash(series, root)
+    verify = state.get("verify") if isinstance(state.get("verify"), dict) else {}
+    if not verify or str(verify.get("snapshotHash") or "") != snap:
+        why = "还没对当前内容跑合集验收" if not verify else "上次验收对应旧快照（%s != %s）" % (verify.get("snapshotHash"), snap)
+        return {"step": "verify", "why": why, "cmd": "python series.py verify --strict --full-qa --review",
+                "detail": "交付档：严格档（skipped 算失败）+ 全量 QA（G11 VMAF / G12 ASR 必须 pass）+ 系列评审包",
+                "episodes": episodes}
+    counts = verify.get("counts") if isinstance(verify.get("counts"), dict) else {}
+    if counts.get("fail", 0) > 0:
+        fails = [it["id"] for it in ((_load_json_tolerant(os.path.join(root, SERIES_DIR, GATES_NAME)) or {}).get("items") or []) if isinstance(it, dict) and it.get("status") == "fail"]
+        return {"step": "fix", "why": "上次合集验收未通过：%s fail（%s）" % (counts.get("fail"), "、".join(fails)),
+                "cmd": "python series.py report",
+                "detail": "按 series/QC-REPORT.md 第三、四节修复后重跑 python series.py verify --strict --full-qa --review",
+                "episodes": episodes}
+    rv = verify.get("review") if isinstance(verify.get("review"), dict) else {}
+    rv_ok = bool(rv.get("ok")) and bool(rv.get("packet")) and os.path.isfile(os.path.join(root, rv.get("packet") or ""))
+    if not verify.get("strict") or not verify.get("fullQa") or not verify.get("passed") or not rv_ok:
+        return {"step": "verify", "why": "当前验收不是交付档（严格档 + 全量 QA + 评审包）或尚未通过",
+                "cmd": "python series.py verify --strict --full-qa --review",
+                "detail": "迭代期快速档可以过；交付前必须补这一条。评审包生成后还需干净上下文评审者按 PACKET.md 逐条给结论",
+                "episodes": episodes}
+    pub = _publish_state(root, series)
+    if pub["status"] != "verified":
+        return {"step": "publish", "why": "系列发布物料未就绪/已过期：%s" % pub.get("reason"),
+                "cmd": "python series.py publish",
+                "detail": "生成系列封面、简介、分集索引、播放顺序与发布 JSON（带快照校验）", "episodes": episodes}
+    return {"step": "done", "why": "合集已出片、通过严格全量验收并生成发布物料（独立终检评审仍须真实完成才算交付）",
+            "cmd": "python series.py report", "detail": "交付摘要见 series/QC-REPORT.md；评审回执按需写 series/review/REVIEW.md",
+            "episodes": episodes}
+
+
+def cmd_next(a):
+    sp, root, series = _load_series(a.series)
+    info = _next_info(series, root)
+    if getattr(a, "json", False):
+        print(json.dumps(info, ensure_ascii=False))
+        return 0
+    print("next: %s —— %s" % (info["step"], info["why"]))
+    print("  " + info["cmd"])
+    if info.get("detail"):
+        print("  " + info["detail"])
+    return 0
+
+
+def cmd_status(a):
+    sp, root, series = _load_series(a.series)
+    ast = _anchor_state(series, root)
+    pst = _proposal_state(root)
+    info = _next_info(series, root)
+    pub = _publish_state(root, series)
+    state = _load_json_tolerant(os.path.join(root, SERIES_DIR, STATE_NAME)) or {}
+    payload = {
+        "schema": SCHEMA, "series": {"id": series["id"], "title": series["title"], "level": series["level"],
+                                       "format": series["format"], "episodeCount": len(series["episodes"])},
+        "anchor": {"ok": ast["ok"], "status": ast["status"], "anchorHash": ast.get("anchorHash"),
+                   "candidate": ast.get("candidate"), "reason": ast.get("reason", "")},
+        "proposal": {"status": pst["status"], "rev": pst.get("rev"),
+                     "candidates": [c.get("id") for c in (pst.get("candidates") or []) if isinstance(c, dict)],
+                     "chosen": pst.get("chosen"), "reason": pst.get("reason", "")},
+        "episodes": info.get("episodes") or [],
+        "verify": state.get("verify") if isinstance(state.get("verify"), dict) else None,
+        "publish": {"status": pub["status"], "reason": pub.get("reason", "")},
+        "next": {k: info.get(k) for k in ("step", "why", "cmd", "detail")},
+    }
+    if getattr(a, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+    print("== 合集《%s》（%s） 档位=%s  画幅=%dx%d@%d @ %s" % (
+        series["title"], series["id"], series["level"], series["format"]["video"]["width"],
+        series["format"]["video"]["height"], series["format"]["video"]["fps"],
+        _rel(root, sp)))
+    if ast["ok"]:
+        print("   锚点：%s（候选 %s，%s 确认）" % (ast["anchorHash"], ast.get("candidate") or "-", ast.get("confirmedBy") or "-"))
+    else:
+        print("   锚点：%s —— %s" % (ast["status"], ast.get("reason") or ""))
+    print("   提案：%s（rev %s，候选 %s）" % (pst["status"], pst.get("rev") or "-", "/".join(c.get("id") for c in (pst.get("candidates") or []) if isinstance(c, dict)) or "-"))
+    for e in payload["episodes"]:
+        bits = []
+        if not e["scriptExists"]:
+            bits.append("缺剧本")
+        elif e["todo"]:
+            bits.append("TODO 占位")
+        if ast["ok"]:
+            bits.append("设计=" + ("OK" if e["styleOk"] else "需 plan"))
+            bits.append("有效剧本=" + ("OK" if e["effectiveOk"] else "需 plan"))
+            if e["renderState"] == "fresh":
+                gc = e.get("gatesCounts") or {}
+                bits.append("成片=最新(%s QA；pass %d/fail %d/skip %d)" % (e.get("qaMode") or "?", gc.get("pass", 0), gc.get("fail", 0), gc.get("skipped", 0)))
+            elif e["renderState"] == "missing":
+                bits.append("成片=未出")
+            elif e["renderState"] == "stale":
+                bits.append("成片=过期(%s)" % (e.get("renderWhy") or "输入已变"))
+            else:
+                bits.append("成片=阻塞(先 plan)")
+        if e.get("overrides"):
+            bits.append("override=" + ",".join(e["overrides"]))
+        print("   %s 第%d集《%s》  %s" % (e["id"], e["order"], e["title"], " · ".join(bits)))
+    v = payload.get("verify")
+    if v:
+        print("   验收：%s · 严格=%s 全量=%s · pass %d/fail %d/skip %d · %s" % (
+            v.get("at") or "-", "是" if v.get("strict") else "否", "是" if v.get("fullQa") else "否",
+            (v.get("counts") or {}).get("pass", 0), (v.get("counts") or {}).get("fail", 0),
+            (v.get("counts") or {}).get("skipped", 0), v.get("conclusion") or ""))
+    else:
+        print("   验收：还没跑 series.py verify")
+    print("   发布物料：%s%s" % (pub["status"], (" —— " + pub["reason"]) if pub.get("reason") else ""))
+    print("next: %s —— %s" % (info["step"], info["why"]))
+    print("  " + info["cmd"])
+    if info.get("detail"):
+        print("  " + info["detail"])
+    return 0
+
+
+def cmd_report(a):
+    sp, root, series = _load_series(a.series)
+    gpath = os.path.join(root, SERIES_DIR, GATES_NAME)
+    gates = _load_json_tolerant(gpath)
+    pub = _publish_state(root, series)
+    if not isinstance(gates, dict) or not gates.get("items"):
+        payload = {"ok": False, "need": "verify", "why": "还没有 series/gates.json：先跑 python series.py verify --strict --full-qa --review"}
+        if getattr(a, "json", False):
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            print("[series] " + payload["why"])
+        return 0
+    counts = gates.get("counts") or {}
+    rows = _episode_report_rows(series, dict(gates, byId={it["id"]: it for it in gates.get("items") or []}))
+    payload = {"ok": True, "series": {"id": series["id"], "title": series["title"]},
+               "snapshotHash": gates.get("snapshotHash"), "anchorHash": gates.get("anchorHash"),
+               "strict": gates.get("strict"), "fullQa": gates.get("fullQa"), "counts": counts,
+               "conclusion": gates.get("conclusion"), "episodes": rows,
+               "gates": [{"id": it["id"], "status": it["status"], "detail": it.get("detail")} for it in gates.get("items") or []],
+               "review": gates.get("review") if isinstance(gates.get("review"), dict) else None,
+               "publish": {"status": pub["status"], "reason": pub.get("reason", "")}}
+    if getattr(a, "json", False):
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+    print("== 合集交付摘要《%s》" % series["title"])
+    print("   快照 %s · 锚点 %s · 严格=%s 全量=%s" % (gates.get("snapshotHash"), gates.get("anchorHash"), "是" if gates.get("strict") else "否", "是" if gates.get("fullQa") else "否"))
+    print("   门禁：pass %d · fail %d · skipped %d" % (counts.get("pass", 0), counts.get("fail", 0), counts.get("skipped", 0)))
+    print("   结论：%s" % gates.get("conclusion"))
+    for r in rows:
+        print("   %s 第%d集《%s》 时长=%s 均镜=%s cps=%s LUFS/TP=%s 门禁=%s" % (
+            r["id"], r["order"], r["title"], r.get("duration") if r.get("duration") is not None else "—",
+            r.get("avgScene") if r.get("avgScene") is not None else "—",
+            r.get("cps") if r.get("cps") is not None else "—",
+            ("%.1f/%.1f" % (r["lufs"], r.get("tp", 0.0))) if isinstance(r.get("lufs"), (int, float)) else "—",
+            (r.get("gates") or {})))
+    print("   发布物料：%s%s" % (pub["status"], (" —— " + pub["reason"]) if pub.get("reason") else ""))
+    if gates.get("review"):
+        rv = gates["review"]
+        print("   评审包：%s" % (rv.get("packet") or rv.get("error") or "-"))
+    print("   完整报告：%s" % os.path.join(root, SERIES_DIR, REPORT_NAME))
+    return 0
+
+
+def _fmt_mmss(sec):
+    try:
+        t = max(0.0, float(sec or 0.0))
+    except (TypeError, ValueError):
+        return "00:00"
+    mm, ss = divmod(int(round(t)), 60)
+    return "%02d:%02d" % (mm, ss)
+
+
+def _series_description(series, rows):
+    pub = _publish_cfg(series)
+    if str(pub.get("description") or "").strip():
+        return str(pub["description"]).strip()
+    lines = ["《%s》是一个 %d 集系列视频合集。" % (series["title"], len(rows))]
+    if series.get("brief"):
+        lines.append(str(series["brief"]).strip())
+    lines += ["", "【分集】"]
+    for r in rows:
+        lines.append("%d. 第%02d集《%s》— %s" % (r["order"], r["order"], r["title"], _fmt_mmss(r.get("duration"))))
+    lines += ["", "【制作说明】",
+              "本合集使用 video-studio 系列管线制作：一次确认系列风格锚点（%s 档），各集从锚点派生并独立成片；统一画幅、字幕、声线、配乐参数与响度目标，配乐 seed 按集区分，统一片头与下集预告。" % series["level"]]
+    return "\n".join(lines).strip()
+
+
+def cmd_publish(a):
+    sp, root, series = _load_series(a.series)
+    ast = _anchor_state(series, root)
+    if not ast["ok"]:
+        raise NeedUser("系列锚点尚未就绪：%s" % ast.get("reason"))
+    eps = _sorted_episodes(series)
+    rows = []
+    missing = []
+    for ep in eps:
+        pp = _episode_paths(root, ep)
+        if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
+            missing.append(ep["id"]); rows.append({"ep": ep, "paths": pp, "duration": 0.0})
+            continue
+        tl = _load_json_tolerant(pp["timeline"])
+        dur = float(tl.get("total") or 0.0) if isinstance(tl, dict) else 0.0
+        rows.append({"ep": ep, "paths": pp, "duration": dur})
+    if missing:
+        raise NeedUser("这些集还没有成片，不能生成系列发布物料：%s（先 python series.py render）" % "、".join(missing))
+    pub = _publish_dir(root)
+    os.makedirs(pub, exist_ok=True)
+    pubcfg = _publish_cfg(series)
+    total_dur = sum(r["duration"] for r in rows)
+    description = _series_description(series, [{"order": r["ep"]["order"], "title": r["ep"]["title"], "duration": r["duration"]} for r in rows])
+    files = []
+    # 系列索引 / 播放顺序
+    playlist = {"schema": SCHEMA, "title": series["title"], "seriesId": series["id"],
+                "platform": series["format"].get("platform") or "", "totalDuration": round(total_dur, 2),
+                "episodes": [{"order": r["ep"]["order"], "id": r["ep"]["id"], "title": r["ep"]["title"],
+                              "duration": round(r["duration"], 2), "path": _rel(root, r["paths"]["out"]),
+                              "qc": _rel(root, r["paths"]["qc"])} for r in rows]}
+    _write_json(os.path.join(pub, "playlist.json"), playlist)
+    files.append(_rel(root, os.path.join(pub, "playlist.json")))
+    idx = ["# 系列分集索引 — 《%s》" % series["title"], "",
+           "- 合集：`%s`（%s）" % (series["id"], series["level"]),
+           "- 风格锚点：`%s`" % ast["anchorHash"],
+           "- 总时长：%s（%d 集）" % (_fmt_mmss(total_dur), len(rows)), "",
+           "| 顺序 | 集 | 标题 | 时长 | 成片 | 单集 QC |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        ep, pp = r["ep"], r["paths"]
+        out_rel = os.path.relpath(pp["out"], pub).replace("\\", "/")
+        qc_rel = os.path.relpath(pp["qc"], pub).replace("\\", "/")
+        idx.append("| %d | `%s` | %s | %s | [成片](%s) | [QC](%s) |"
+                   % (ep["order"], ep["id"], str(ep["title"]).replace("|", "\\|"), _fmt_mmss(r["duration"]), out_rel, qc_rel))
+    idx.append("")
+    _atomic_write(os.path.join(pub, "series-index.md"), "\n".join(idx))
+    files.append(_rel(root, os.path.join(pub, "series-index.md")))
+    # 系列封面（复用 publishkit.render_cover；沿用锚点调色板/字体，不另造风格）
+    covers = []
+    if pubcfg.get("cover", True) and not getattr(a, "no_cover", False):
+        _layout_env(series["format"]["layout"])
+        try:
+            import publishkit as PK  # noqa: PLC0415
+            from PIL import Image  # noqa: PLC0415
+            film_like = {"title": series["title"],
+                         "lines": [{"kicker": "系列合集 · 共 %d 集" % len(rows),
+                                    "sub": _clip(series.get("brief") or "", 60)}]}
+            fonts = PK._cover_font_paths(root, ast["design"])
+            for name, size in (("series-cover-bilibili-1920x1080", (1920, 1080)),
+                               ("series-cover-bilibili-1146x717", (1146, 717))):
+                png = os.path.join(pub, name + ".png")
+                jpg = os.path.join(pub, name + ".jpg")
+                PK.render_cover(film_like, ast["design"], {"total": total_dur}, size,
+                                title_override=series["title"], out_path=png, fonts=fonts, work=root)
+                Image.open(png).convert("RGB").save(jpg, quality=92)
+                covers += [png, jpg]
+                files += [_rel(root, png), _rel(root, jpg)]
+        except Exception as e:  # noqa: BLE001
+            raise Failure("系列封面渲染失败：%s: %s（可设置 series.publish.cover=false 或加 --no-cover 跳过）"
+                          % (type(e).__name__, e)) from e
+    # 发布 JSON / Markdown
+    snap_hash = _snapshot_hash(series, root)
+    payload = {
+        "schema": SCHEMA, "kind": "series", "title": series["title"], "seriesId": series["id"],
+        "platform": series["format"].get("platform") or "", "generatedAt": _now(),
+        "durationSeconds": round(total_dur, 2), "description": description,
+        "episodes": [{"order": r["ep"]["order"], "id": r["ep"]["id"], "title": r["ep"]["title"],
+                      "duration": round(r["duration"], 2), "out": _rel(root, r["paths"]["out"]),
+                      "qc": _rel(root, r["paths"]["qc"])} for r in rows],
+        "covers": [_rel(root, p) for p in covers],
+        "files": sorted(set(files + [_rel(root, os.path.join(pub, "series-publish.md")), "out/publish/series-publish.json"])),
+        "verification": {"snapshotHash": snap_hash, "anchorHash": ast["anchorHash"],
+                         "episodes": [{"id": r["ep"]["id"], "out": _rel(root, r["paths"]["out"]),
+                                       "sha256": _sha256_file(r["paths"]["out"])} for r in rows]},
+        "note": "本地生成发布物料，不自动上传、不调用平台 API。",
+    }
+    _write_json(os.path.join(pub, "series-publish.json"), payload)
+    _atomic_write(os.path.join(pub, "series-publish.md"), "# 《%s》系列发布文案\n\n%s\n" % (series["title"], description))
+    state_p = os.path.join(root, SERIES_DIR, STATE_NAME)
+    state = _load_json_tolerant(state_p) or {}
+    state = state if isinstance(state, dict) else {}
+    state.setdefault("schema", SCHEMA)
+    state["publish"] = {"at": _now(), "snapshotHash": snap_hash, "dir": _rel(root, pub)}
+    _write_json(state_p, state)
+    verify = state.get("verify") if isinstance(state.get("verify"), dict) else {}
+    gate_warn = ""
+    if not verify or verify.get("snapshotHash") != snap_hash or not verify.get("passed") or not verify.get("strict") or not verify.get("fullQa"):
+        gate_warn = "注意：当前快照尚未通过交付档验收（verify --strict --full-qa --review）；发布前请先补验收。"
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": True, "dir": _rel(root, pub), "files": payload["files"],
+                          "snapshotHash": snap_hash, "warning": gate_warn}, ensure_ascii=False))
+        return 0
+    print("== 已生成系列发布物料：%s" % pub)
+    for f in payload["files"]:
+        print("   - " + f)
+    if gate_warn:
+        print("   " + gate_warn)
+    print("   下一步：python series.py verify --strict --full-qa --review；交付摘要用 python series.py report")
+    return 0
+
+
+# ============================================================================
+# 十一、CLI
+# ============================================================================
+
+def _common(p):
+    p.add_argument("--series", default=argparse.SUPPRESS, help="合集配置路径（默认 series.json）")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="机读输出")
+    return p
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(
+        prog="series.py",
+        description="视频合集（系列）生产：一次确认风格锚点，每集派生/出片/验收（S1–S5 一致性门禁）",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=("常用流程：\n"
+                "  python series.py new --title \"合集标题\" --episodes 3 --brief \"系列风格要求\"\n"
+                "  python series.py propose --brief \"系列风格要求\"    # 看多集并排候选图\n"
+                "  python series.py confirm --candidate A\n"
+                "  python series.py plan\n"
+                "  python series.py render --full\n"
+                "  python series.py verify --strict --full-qa --review\n"
+                "  python series.py publish\n"))
+    ap.add_argument("--series", default=SERIES_FILE, help="合集配置路径（默认 series.json）")
+    ap.add_argument("--json", action="store_true", help="机读输出")
+    sub = ap.add_subparsers(dest="cmd")
+    # new
+    p = _common(sub.add_parser("new", help="创建合集目录、series.json 与分集 film.json 骨架"))
+    p.add_argument("--title", default="", help="合集标题（必填）")
+    p.add_argument("--id", default="", help="合集 id（默认由标题派生）")
+    p.add_argument("--brief", default="", help="系列风格 / 题材要求（提案件用）")
+    p.add_argument("--episodes", type=int, default=3, help="初始集数（默认 3）")
+    p.add_argument("--episode-ids", default="", help="逗号分隔集 id（覆盖 --episodes），如 ep01,ep02")
+    p.add_argument("--episode-titles", default="", help="逗号分隔分集标题（缺省占位）")
+    p.add_argument("--episode-seconds", type=float, default=45.0, help="名义单集秒数（默认 45；只用于推导 QA 范围与采样，不设 G15 硬下限）")
+    p.add_argument("--duration-min", type=float, default=None, help="成片允许最短秒数（含片头/预告；缺省 ep*0.6）")
+    p.add_argument("--duration-max", type=float, default=None, help="成片允许最长秒数（含片头/预告；缺省 ep*1.5）")
+    p.add_argument("--level", default="balanced", choices=LEVELS, help="一致性档位（默认 balanced）")
+    p.add_argument("--layout", default="landscape", choices=("landscape", "portrait"), help="画幅（默认 landscape）")
+    p.add_argument("--width", type=int, default=0, help="输出宽（默认 1920 / 竖屏 1080）")
+    p.add_argument("--height", type=int, default=0, help="输出高（默认 1080 / 竖屏 1920）")
+    p.add_argument("--fps", type=int, default=0, help="帧率（默认 30；允许 24/25/30/50/60）")
+    p.add_argument("--platform", default="bilibili", help="投放平台 id（默认 bilibili；传空串表示不指定）")
+    p.add_argument("--dir", default=".", help="合集根目录（默认当前目录）")
+    p.add_argument("--force", action="store_true", help="覆盖已有 series.json（先备份）")
+    p.set_defaults(func=cmd_new)
+    # add / remove / reorder
+    p = _common(sub.add_parser("add", help="向合集追加一集（可插入到指定集之后）"))
+    p.add_argument("--id", required=True, help="集 id（小写，如 ep04）")
+    p.add_argument("--title", required=True, help="本集标题")
+    p.add_argument("--script", default="", help="剧本相对路径（默认 episodes/<id>/film.json）")
+    p.add_argument("--work", default="", help="work 相对路径（默认 episodes/<id>/work）")
+    p.add_argument("--out", default="", help="成片相对路径（默认 episodes/<id>/out/<id>.mp4）")
+    p.add_argument("--insert-after", default="", help="插入到该集 id 之后（缺省追加到末尾）")
+    p.set_defaults(func=cmd_add)
+    p = _common(sub.add_parser("remove", help="从合集移出一集（文件保留，不删盘）"))
+    p.add_argument("--id", required=True, help="要移出的集 id")
+    p.set_defaults(func=cmd_remove)
+    p = _common(sub.add_parser("reorder", help="重排集序（集序会改变配乐 seed / 版式轮换）"))
+    p.add_argument("ids", help="逗号分隔全部集 id，按新顺序，如 ep02,ep01,ep03")
+    p.set_defaults(func=cmd_reorder)
+    # propose / confirm / plan
+    p = _common(sub.add_parser("propose", help="生成系列风格锚点候选（多集样例预览 + 并排对比）"))
+    p.add_argument("--brief", default=None, help="系列风格/题材要求（不写用 series.json 的 brief）")
+    p.add_argument("--n", type=int, default=3, help="候选数（默认 3）")
+    p.add_argument("--seed", default="", help="采样种子（复现同一组候选）")
+    p.add_argument("--frames", type=int, default=3, help="每个预览集每个候选的静帧数（默认 3：首/中/尾）")
+    p.add_argument("--preview-episodes", type=int, default=0, help="参与预览的集数（默认 min(3, 总集数)）")
+    p.add_argument("--no-preview", action="store_true", help="跳过离线预览（无 Pillow 时的逃生口；不推荐）")
+    p.set_defaults(func=cmd_propose)
+    p = _common(sub.add_parser("confirm", help="确认候选并冻结 series/style.json 锚点"))
+    p.add_argument("--candidate", required=True, help="候选 id（A/B/C…）")
+    p.add_argument("--by", default="user", help="确认人（默认 user）")
+    p.set_defaults(func=cmd_confirm)
+    p = _common(sub.add_parser("plan", help="从锚点派生每集 design.json / proposal.json / 有效剧本"))
+    p.set_defaults(func=cmd_plan)
+    # render
+    p = _common(sub.add_parser("render", help="预检全部选中集后逐集出片（单集失败不阻断其余；默认快速 QA）"))
+    p.add_argument("--episodes", default="", help="只渲染指定集（逗号分隔，缺省全部）")
+    p.add_argument("--jobs", type=int, default=0, help="渲染并行度（传给 render.py；0=自动）")
+    p.add_argument("--full", action="store_true", help="全量 QA（VMAF/ASR）；缺省快速档（跳过 G11/G12）")
+    p.add_argument("--full-qa", action="store_true", dest="full_qa", help="--full 的别名")
+    p.add_argument("--qa-quick", action="store_true", help="快速档（默认；与 --full 冲突）")
+    p.add_argument("--resume", action="store_true", help="透传 --resume（断点续渲）")
+    p.add_argument("--force", action="store_true", help="忽略增量复用，强制重渲选中集")
+    p.add_argument("--strict-gates", action="store_true", help="透传 --strict-gates 给 render.py")
+    p.add_argument("--no-publish", action="store_true", help="透传 --no-publish（不生成单集 B 站物料）")
+    p.add_argument("--no-subs", action="store_true", help="透传 --no-subs（烧录字幕关闭）")
+    p.add_argument("--reset-segments", action="store_true", help="透传 --reset-segments")
+    p.add_argument("--engine", default="", help="渲染引擎（默认用 film.json / pil；web 需自备页面）")
+    p.set_defaults(func=cmd_render)
+    # verify / next / status / report / publish
+    p = _common(sub.add_parser("verify", help="跑 S1–S5 系列门禁，写 series/gates.json 与 QC-REPORT.md；--full-qa 默认生成评审包"))
+    p.add_argument("--strict", action="store_true", help="严格档：skipped 也算失败（交付用）")
+    p.add_argument("--strict-gates", action="store_true", dest="strict_gates", help="--strict 的别名")
+    p.add_argument("--full-qa", action="store_true", dest="full_qa", help="要求每集 G11 VMAF 与 G12 ASR 为 pass")
+    p.add_argument("--review", action="store_true", help="生成系列独立终检评审包 series/review/")
+    p.add_argument("--no-review", action="store_true", dest="no_review", help="即使 --full-qa 也不自动生成评审包")
+    p.set_defaults(func=cmd_verify)
+    p = _common(sub.add_parser("next", help="只读：合集现在到哪一步 + 唯一该跑的命令"))
+    p.set_defaults(func=cmd_next)
+    p = _common(sub.add_parser("status", help="只读：合集/锚点/分集/验收/发布物料状态"))
+    p.set_defaults(func=cmd_status)
+    p = _common(sub.add_parser("report", help="只读：合集交付摘要（照抄 QC 报告数字）"))
+    p.set_defaults(func=cmd_report)
+    p = _common(sub.add_parser("publish", help="生成系列封面/简介/分集索引/播放顺序（本地，不上传）"))
+    p.add_argument("--no-cover", action="store_true", help="跳过系列封面渲染")
+    p.set_defaults(func=cmd_publish)
+    return ap
+
+
+def main(argv=None):
+    try:
+        from stdio_setup import setup_stdio  # noqa: PLC0415
+        setup_stdio()
+    except Exception:  # noqa: BLE001
+        pass
+    ap = build_parser()
+    a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
+    if not getattr(a, "cmd", None):
+        ap.print_help()
+        return 2
+    try:
+        return int(a.func(a) or 0)
+    except NeedUser as e:
+        sys.stderr.write("[series] %s\n" % e)
+        return 2
+    except Failure as e:
+        sys.stderr.write("[series] %s\n" % e)
+        return 1
+    except KeyboardInterrupt:
+        sys.stderr.write("[series] 已中断\n")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

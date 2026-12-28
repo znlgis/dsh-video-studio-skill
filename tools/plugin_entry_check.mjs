@@ -352,7 +352,7 @@ async function main() {
     }
     console.log("routing JS/Python 对称矩阵：" + Object.keys(expectVerdicts).length + " 个用例两侧结论一致（stages.spec=[]/null/[]、costGate=null/[]、tier=null、tiers=[] 等）");
   }
-  // native 是可选项：有合法配置仍注册技能；没有 tools/commands 的桩上不阻塞、不拖垮技能。
+  // native 是可选项：有合法配置仍注册技能；没有 tools 服务的桩上不阻塞、不拖垮技能（斜杠命令已移除）。
   const nativeCtx = makeContext();
   await mod.apply(nativeCtx.ctx, { native: { enabled: false, previewMaxFrames: 2 } });
   check(nativeCtx.registered.length === 1, "native.enabled=false 时技能 provider 仍应注册");

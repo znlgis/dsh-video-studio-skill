@@ -768,6 +768,48 @@ def cmd_film_diff(a):
 
 
 
+def _series_root(a):
+    """当前目录（或 --project 目录）若有 series.json，返回其绝对路径；否则空串。"""
+    proj = getattr(a, "project", "") or ""
+    base = os.path.abspath(os.path.expanduser(proj)) if proj else os.getcwd()
+    sp = os.path.join(base, "series.json")
+    return sp if os.path.isfile(sp) else ""
+
+
+def _series_next_forward(a):
+    """系列目录的 next 交给 series.py（只读，不写 work/logs）。返回退出码或 None（不是系列目录）。"""
+    sp = _series_root(a)
+    if not sp:
+        return None
+    script = os.path.join(HERE, "series.py")
+    cmd = [sys.executable, script, "next", "--series", sp]
+    if getattr(a, "json", False):
+        cmd.append("--json")
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as e:
+        if getattr(a, "json", False):
+            print(json.dumps({"ok": False, "need": "series", "why": "series.py 启动失败：%s" % e}, ensure_ascii=False))
+        else:
+            print("[make] series.py 启动失败：%s" % e)
+        return 2
+    out = (p.stdout or "").strip()
+    if getattr(a, "json", False):
+        try:
+            json.loads(out)
+            print(out)
+        except Exception:                                   # noqa: BLE001
+            print(json.dumps({"ok": False, "need": "series", "why": (p.stderr or out)[:300]}, ensure_ascii=False))
+            return p.returncode or 1
+    else:
+        if out:
+            print(out)
+        err = (p.stderr or "").strip()
+        if err:
+            print(err)
+    return p.returncode
+
+
 def _publish_dir(a):
     return os.path.dirname(os.path.abspath(a.out)) if a.out else os.path.join(os.getcwd(), "out", "publish")
 
@@ -803,6 +845,9 @@ def cmd_publish_kit(a):
 
 
 def cmd_next(a):
+    rc_s = _series_next_forward(a)
+    if rc_s is not None:
+        return rc_s
     info = _state(a.script, a.work, a.out)
     plat = _platform_next_info(a.script, a.work)
     if plat is not None:
@@ -1256,6 +1301,13 @@ def _forward_side_line(a, work, film, out):
 
 
 def cmd_auto(a):
+    sp = _series_root(a)
+    if sp:
+        _emit_obj(a, dict(ok=False, need="series", series=sp,
+                          cmd="python series.py next"),
+                  "[make] 这是合集工程（%s）：合集流程用 python series.py next / propose / plan / render / verify；"
+                  "单集工程请 cd 到 episodes/<id> 后再运行 make。" % sp)
+        return 2
     if getattr(a, "unattended", False):
         a.full = True
         if not getattr(a, "platform", ""):

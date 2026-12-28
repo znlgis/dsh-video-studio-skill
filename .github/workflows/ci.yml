@@ -73,6 +73,11 @@ jobs:
       # 一路跟着发布：tools/estimate.py 的 fallback 分支少一个 `import os`，
       # 只有 layoutkit 导入失败时才会踩到，属于"平时永远不跑"的路径。
       # 配置存在却不执行，比没有配置更糟：它让人以为已经查过了。
+      # repo job 里 series_selftest 的预览/封面子项要真画中文（缺字体显式 SKIP）；
+      # 这里装上 Noto CJK 让 Linux 侧也真跑，与 skill job 同口径。
+      - name: install CJK fonts (for series preview selftest)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: install ruff
         run: python -m pip install --upgrade pip && pip install "ruff==0.17.4"
       # ci_check 第 13 项（footage.json 契约）会 exec footagekit -> filmkit -> numpy + Pillow，
@@ -85,6 +90,8 @@ jobs:
       # 真的装上才验证得到；写同一个区间，等于 CI 跑的就是用户按 requirements 装出来的那套环境。
       - name: install ci_check deps (numpy/Pillow/jsonschema)
         run: pip install "numpy>=1.24,<3" "Pillow>=10.0,<14" "jsonschema>=4.0,<5"
+      # series_selftest 在下面的 selftest 步骤里真跑（离线、约 20s、无需 ffmpeg）；
+      # 预览/封面子项依赖 Pillow + 中文字体（前面已装 fonts-noto-cjk；缺字体时显式 SKIP）。
       - name: lint (ruff)
         run: python -m ruff check . --output-format=github
       - name: 'selftest: review loop + native/review integration（无 ffmpeg/不联网）'
@@ -99,6 +106,7 @@ jobs:
           python tools/asset_license_selftest.py
           python tools/design_contract_selftest.py
           python tools/render_core_selftest.py
+          python tools/series_selftest.py
           node tools/native_entry_selftest.mjs
       - name: repo check
         env:

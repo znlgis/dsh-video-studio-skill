@@ -4,8 +4,9 @@
  * 设计约束（2026-12-19 针对 DSH 0.3.0-rc.4 实测核对）：
  *   - 不静态 import 任何 @deepseek-ai/* 包：插件目录解析不到宿主包，缺包时
  *     整个入口直接 ERR_MODULE_NOT_FOUND，技能 provider 也会一起挂掉；
- *   - Host 服务通过 ctx.inject(['tools'], ...) / ctx.inject(['commands'], ...) 可选接入，
- *     两个服务彼此独立；服务不在时只是等待/跳过并告警，不抛错、不影响技能注册；
+ *   - Host 服务通过 ctx.inject(['tools'], ...) 可选接入；服务不在时只是等待/跳过并告警，
+ *     不抛错、不影响技能注册；
+ *   - 不提供斜杠命令（/video-status、/video-next 已移除）；需要时由模型调用 video_status / video_next 工具；
  *   - 注册返回的 disposer 显式收集，ctx.inject 的 fiber 交给 Cordis 生命周期并
  *     在 handle.dispose() 里一并释放；
  *   - 所有工具只读优先，不直调任何模型/HTTP API、不读取任何密钥或 profile 配置；
@@ -14,9 +15,8 @@
  *
  * 入口：
  *   applyNative(ctx, config)              推荐接入；同步返回 handle（含 dispose/getState）
- *   registerVideoStudioHost(ctx, config)  只注册到「当前已经可用」的 tools/commands 服务
+ *   registerVideoStudioHost(ctx, config)  只注册到「当前已经可用」的 tools 服务
  *   createVideoStudioTools(config, deps)  纯工厂，供自检/宿主验证复用
- *   createVideoStudioCommands(config, deps)
  *   runManagedProcess(spec)               受控子进程（超时/取消/输出上限），自检直接覆盖
  *
  * 依赖说明：仅 Node 内置模块；Node >= 20。
@@ -33,12 +33,10 @@ const PACKAGE_ROOT = fileURLToPath(new URL("../", import.meta.url));
 export const SKILL_SCRIPTS_DIR = join(PACKAGE_ROOT, "skills", "video-studio", "scripts");
 /** 工具与命令的稳定名字（顺序也是注册顺序）。 */
 export const NATIVE_TOOL_NAMES = Object.freeze(["video_status", "video_next", "video_evidence", "video_preview", "video_experiment"]);
-export const NATIVE_COMMAND_NAMES = Object.freeze(["video-status", "video-next"]);
 
 const MAX_STDOUT_BYTES = 512 * 1024;
 const MAX_STDERR_BYTES = 16 * 1024;
 const MAX_JSON_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_TEXT_CHARS = 2400;
 const DEFAULT_TIMEOUT_MS = 20000;
 const DEFAULT_PREVIEW_TIMEOUT_MS = 180000;
 const DEFAULT_PREVIEW_MAX_FRAMES = 4;
@@ -1119,105 +1117,6 @@ export function createVideoStudioTools(rawOptions, deps = {}) {
   ];
 }
 
-/* ============================== 命令实现 ============================== */
-
-/** 命令文本安全截断。 */
-function commandText(text, max = MAX_TEXT_CHARS) {
-  return text.length > max ? text.slice(0, max) + "\n…（已截断）" : text;
-}
-
-/** 把命令的 rawInput 解析成可选的项目路径（去首尾空白/成对引号）。 */
-function parseProjectInput(rawInput) {
-  let text = typeof rawInput === "string" ? rawInput.trim() : "";
-  if (text.length >= 2 && ((text.startsWith("\"") && text.endsWith("\"")) || (text.startsWith("'") && text.endsWith("'")))) {
-    text = text.slice(1, -1).trim();
-  }
-  if (text === "") return undefined;
-  if (text.length > 1024) throw new TypeError("项目目录过长（上限 1024 字符）");
-  if (/[\r\n\u0000]/.test(text)) throw new TypeError("项目目录不能包含换行或 NUL");
-  return text;
-}
-
-/** 状态结果 → 面向用户的中文摘要（有界）；成功/失败由调用方决定 kind。 */
-export function formatStatusText(result) {
-  const lines = ["video-studio 状态（只读）"];
-  if (result.project?.root) lines.push("项目：" + result.project.root);
-  if (result.ok) {
-    const st = result.state || {};
-    lines.push("管道步骤：" + String(st.step ?? "?") + " — " + String(st.why ?? ""));
-    lines.push("唯一下一步：" + String(st.command ?? ""));
-    if (st.detail) lines.push("说明：" + st.detail);
-    const a = result.artifacts || {};
-    const mark = (v) => (v ? "✓" : "✗");
-    lines.push("产物：film.json " + mark(result.film?.present) + " · design " + mark(a.design) + " · proposal " + mark(a.proposal)
-      + " · timeline " + mark(a.timeline) + " · 成片 " + mark(a.outputVideo) + " · QC 报告 " + mark(a.qcReport)
-      + " · 证据 " + mark(a.evidence) + " · 评审回执 " + mark(a.reviewReceipt));
-    if (result.film?.title) lines.push("标题：" + result.film.title + (typeof result.film.lines === "number" ? "（" + result.film.lines + " 段）" : ""));
-  } else {
-    lines.push("无法取得权威状态：" + String(result.code ?? "unknown") + " — " + String(result.message ?? ""));
-    if (result.hint) lines.push("提示：" + result.hint);
-    if (result.artifacts) {
-      const a = result.artifacts;
-      lines.push("静态事实（只读）：film.json " + (result.film?.present ? "存在" : "不存在") + " · design " + (a.design ? "存在" : "不存在") + " · 成片 " + (a.outputVideo ? "存在" : "不存在"));
-    }
-  }
-  return commandText(lines.join("\n"));
-}
-
-/** 下一步结果 → 面向用户的中文摘要（有界）。 */
-export function formatNextText(result) {
-  const lines = ["video-studio 下一步（只读）"];
-  if (result.project?.root) lines.push("项目：" + result.project.root);
-  if (result.ok) {
-    const st = result.next || result;
-    lines.push("步骤：" + String(st.step ?? "?"));
-    lines.push("原因：" + String(st.why ?? ""));
-    lines.push("命令：" + String(st.command ?? ""));
-    if (st.detail) lines.push("说明：" + st.detail);
-    lines.push("提示：<SKILL_DIR> 为 video-studio 技能的 resourceBase；命令未被执行。");
-  } else {
-    lines.push("无法取得下一步：" + String(result.code ?? "unknown") + " — " + String(result.message ?? ""));
-    if (result.hint) lines.push("提示：" + result.hint);
-  }
-  return commandText(lines.join("\n"));
-}
-
-/** 纯工厂：创建 /video-status 与 /video-next 两个直接面向用户的命令定义。 */
-export function createVideoStudioCommands(rawOptions, deps = {}) {
-  const { options: cfg } = resolveNativeOptions(rawOptions);
-  const make = (name, description, runner, formatter) => ({
-    name, description,
-    input: { hint: "[项目目录]（省略=当前会话工作目录）" },
-    async handler(invocation) {
-      try {
-        const invocationSafe = invocation || {};
-        if (!invocationSafe.agent) {
-          return { kind: "error", text: "video-studio 命令缺少 agent 上下文，无法定位会话项目目录" };
-        }
-        const explicit = parseProjectInput(invocationSafe.rawInput);
-        const exec = { agent: invocationSafe.agent, signal: invocationSafe.signal };
-        const args = explicit === undefined ? {} : { project: explicit };
-        const result = await runner(args, exec, cfg, deps);
-        return { kind: result.ok === true ? "success" : "error", text: formatter(result) };
-      } catch (error) {
-        return { kind: "error", text: commandText("video-studio 命令失败：" + errorText(error)) };
-      }
-    },
-  });
-  return [
-    make("video-status", "只读查看 video-studio 项目进度与下一步（结果不进模型上下文）",
-      async (args, exec, options, d) => {
-        // 命令侧没有 tools 注入上下文：用主动捕获的 ctx 在下面 make() 调用处替换。
-        return toolStatus(args, exec, commandCtx(d), options, d);
-      }, formatStatusText),
-    make("video-next", "只读查看 video-studio 唯一下一步命令（结果不进模型上下文）",
-      async (args, exec, options, d) => toolNext(args, exec, commandCtx(d), options, d), formatNextText),
-  ];
-}
-
-/** 占位：createVideoStudioCommands 的纯工厂版本默认不绑定 ctx；setCommandContext 由注册器注入。 */
-function commandCtx(deps) { return deps && deps.ctx ? deps.ctx : undefined; }
-
 /* ============================== 注册与生命周期 ============================== */
 
 function pushWarning(state, message) {
@@ -1225,28 +1124,26 @@ function pushWarning(state, message) {
   if (!state.warnings.includes(text)) state.warnings.push(text);
 }
 
-/** 把一组工具/命令注册到当前 ctx 已提供的服务上；返回幂等的清理函数。 */
-function installOn(ctx, kind, options, deps, state) {
-  const serviceName = kind;
-  const service = getService(ctx, serviceName);
+/** 把工具注册到当前 ctx 已提供的 tools 服务上；返回幂等的清理函数。 */
+function installToolsOn(ctx, options, deps, state) {
+  const service = getService(ctx, "tools");
   if (!service || typeof service.register !== "function") {
-    pushWarning(state, "宿主没有可用的 ctx." + serviceName + " 服务，跳过其原生注册");
+    pushWarning(state, "宿主没有可用的 ctx.tools 服务，跳过原生注册");
     return () => {};
   }
   const childDeps = { ...deps, ctx };
-  const defs = kind === "tools" ? createVideoStudioTools(options, childDeps) : createVideoStudioCommands(options, childDeps);
+  const defs = createVideoStudioTools(options, childDeps);
   const offs = [];
   const names = [];
-  const bucket = kind === "tools" ? state.tools : state.commands;
   for (const def of defs) {
     try {
       const off = service.register(def);
       names.push(def.name);
-      bucket.add(def.name);
+      state.tools.add(def.name);
       if (typeof off === "function") offs.push(off);
       else if (off && typeof off.dispose === "function") offs.push(() => off.dispose());
     } catch (error) {
-      pushWarning(state, "注册 " + kind + "." + def.name + " 失败：" + errorText(error));
+      pushWarning(state, "注册 tools." + def.name + " 失败：" + errorText(error));
     }
   }
   let cleaned = false;
@@ -1258,10 +1155,10 @@ function installOn(ctx, kind, options, deps, state) {
         const ret = off();
         if (ret && typeof ret.then === "function") ret.catch(() => {});
       } catch (error) {
-        pushWarning(state, "清理 " + kind + " 注册失败：" + errorText(error));
+        pushWarning(state, "清理 tools 注册失败：" + errorText(error));
       }
     }
-    for (const name of names) bucket.delete(name);
+    for (const name of names) state.tools.delete(name);
   };
 }
 
@@ -1270,7 +1167,7 @@ function buildHandle(options, state, disposeImpl) {
   const status = () => {
     if (!options.enabled) return "disabled";
     if (disposed) return "disposed";
-    if (state.tools.size > 0 || state.commands.size > 0) return "registered";
+    if (state.tools.size > 0) return "registered";
     if (state.waiting) return "waiting";
     return "unavailable";
   };
@@ -1278,29 +1175,27 @@ function buildHandle(options, state, disposeImpl) {
     name: "video-studio-native",
     get status() { return status(); },
     get tools() { return [...state.tools]; },
-    get commands() { return [...state.commands]; },
     get warnings() { return state.warnings; },
     getState() {
-      return { status: status(), tools: [...state.tools], commands: [...state.commands], warnings: [...state.warnings] };
+      return { status: status(), tools: [...state.tools], warnings: [...state.warnings] };
     },
     async dispose() {
       if (disposed) return;
       disposed = true;
       await disposeImpl();
       state.tools.clear();
-      state.commands.clear();
     },
   };
 }
 
 /**
- * 推荐入口：可选接入 Host 的 tools/commands 服务。同步返回 handle，永不抛错。
+ * 推荐入口：可选接入 Host 的 tools 服务。同步返回 handle，永不抛错。
  * 有 ctx.inject 时按服务分别延迟等待（服务缺失/晚到不会阻塞技能 provider）；
  * 没有 ctx.inject 的桩/旧宿主退化为「仅注册当前已存在的服务」。
  */
 export function applyNative(ctx, rawConfig, deps = {}) {
   const { options, warnings } = resolveNativeOptions(rawConfig);
-  const state = { tools: new Set(), commands: new Set(), warnings: [...warnings], waiting: false };
+  const state = { tools: new Set(), warnings: [...warnings], waiting: false };
   const fibers = [];
   const fallbackOffs = [];
   let effectDisposer = null;
@@ -1319,7 +1214,6 @@ export function applyNative(ctx, rawConfig, deps = {}) {
     }
     fibers.length = 0;
     state.tools.clear();
-    state.commands.clear();
   };
   const handle = buildHandle(options, state, disposeImpl);
   if (!options.enabled) return handle;
@@ -1330,16 +1224,16 @@ export function applyNative(ctx, rawConfig, deps = {}) {
   const canInject = typeof ctx.inject === "function" && typeof ctx.effect === "function";
   if (canInject) {
     state.waiting = true;
-    for (const kind of ["tools", "commands"]) {
+    for (const kind of ["tools"]) {
       try {
         const fiber = ctx.inject([kind], (childCtx) => {
           if (childCtx && typeof childCtx.effect === "function") {
             childCtx.effect(() => {
-              const off = installOn(childCtx, kind, options, deps, state);
+              const off = installToolsOn(childCtx, options, deps, state);
               return () => off();
             }, "video-studio native " + kind);
           } else {
-            const off = installOn(childCtx, kind, options, deps, state);
+            const off = installToolsOn(childCtx, options, deps, state);
             fallbackOffs.push(off);
           }
         });
@@ -1353,10 +1247,8 @@ export function applyNative(ctx, rawConfig, deps = {}) {
       }
     }
   } else {
-    const off = installOn(ctx, "tools", options, deps, state);
+    const off = installToolsOn(ctx, options, deps, state);
     fallbackOffs.push(off);
-    const off2 = installOn(ctx, "commands", options, deps, state);
-    fallbackOffs.push(off2);
   }
   if (typeof ctx.effect === "function") {
     try {
@@ -1370,11 +1262,11 @@ export function applyNative(ctx, rawConfig, deps = {}) {
 
 /**
  * 立即注册入口：只使用调用当下已经可用的服务（不做等待/注入）。
- * 适用于已注入 tools/commands 的上下文，或自测的桩上下文。返回带 dispose 的 handle。
+ * 适用于已注入 tools 的上下文，或自测的桩上下文。返回带 dispose 的 handle。
  */
 export function registerVideoStudioHost(ctx, rawConfig, deps = {}) {
   const { options, warnings } = resolveNativeOptions(rawConfig);
-  const state = { tools: new Set(), commands: new Set(), warnings: [...warnings], waiting: false };
+  const state = { tools: new Set(), warnings: [...warnings], waiting: false };
   const offs = [];
   let disposed = false;
   const disposeImpl = async () => {
@@ -1385,7 +1277,6 @@ export function registerVideoStudioHost(ctx, rawConfig, deps = {}) {
     }
     offs.length = 0;
     state.tools.clear();
-    state.commands.clear();
   };
   const handle = buildHandle(options, state, disposeImpl);
   if (!options.enabled) return handle;
@@ -1393,7 +1284,6 @@ export function registerVideoStudioHost(ctx, rawConfig, deps = {}) {
     pushWarning(state, "没有可用的 ctx，跳过原生入口");
     return handle;
   }
-  offs.push(installOn(ctx, "tools", options, deps, state));
-  offs.push(installOn(ctx, "commands", options, deps, state));
+  offs.push(installToolsOn(ctx, options, deps, state));
   return handle;
 }
