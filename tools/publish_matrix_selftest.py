@@ -272,7 +272,13 @@ class PublishMatrixTests(unittest.TestCase):
         vid = os.path.join(outdir, "film.mp4")
         cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i",
                "color=c=0x1f6feb:s=320x568:d=2:r=30", "-c:v", "libx264", "-pix_fmt", "yuv420p", vid]
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        except FileNotFoundError:
+            # repo 离线 job 不装 ffmpeg：K.FFMPEG 兜底字符串只是 "ffmpeg"，子进程会抛
+            # FileNotFoundError。封面帧抽帧子项在此环境不可观测，按 skip 处理（前面的
+            # "无成片 -> skipped" 断言已真实执行，不算整条跳过）。
+            self.skipTest("ffmpeg 不可用：封面帧抽帧子项跳过")
         if p.returncode != 0 or not os.path.isfile(vid) or os.path.getsize(vid) <= 0:
             self.skipTest("ffmpeg 合成测试视频失败：%s" % (p.stderr or "")[:120])
         m2 = PK.make_matrix(os.path.join(self.proj, "film.json"), os.path.join(self.proj, "work"), self.out,
