@@ -2128,10 +2128,73 @@ def words_summary(words, dur=None):
                 start=round(float(ws[0]["start"]), 4) if n else None)
 
 
+def _tts_call_ledger():
+    """懒加载同目录 callledger（外部调用纪律账本）；缺失返回 None（不拖垮 TTS 主干）。"""
+    try:
+        import callledger as _CL                            # noqa: PLC0415
+        return _CL
+    except Exception:                                       # noqa: BLE001
+        return None
+
+
+def _tts_local_cfg_fp(out_mp3):
+    """本地 TTS 后端配置指纹：命令模板/引擎/模型变了，请求键与回执要跟着变。"""
+    try:
+        import tts_local as _TL                             # noqa: PLC0415
+        return _TL.config_fingerprint(out_mp3)
+    except Exception:                                       # noqa: BLE001
+        return ""
+
+
+def _tts_call_request(text, voice, rate, pitch, vol, trim, trim_db, backend,
+                      target, backend_module="", local_cfg=""):
+    """TTS 规范化请求（P0-7）：只收"会改变合成结果"的参数，时间/重试/线程数不进键。
+
+    target=输出文件名：两句相同台词落在不同行时各自 claim，不会互相阻塞；
+    同一行重复调用才是"同一请求"。
+    """
+    CL = _tts_call_ledger()
+    if CL is None:
+        return None
+    params = {"text": str(text), "voice": str(voice), "rate": str(rate),
+              "pitch": str(pitch), "volume": str(vol), "trim": bool(trim),
+              "trim_db": round(float(trim_db), 3), "backend": str(backend or "edge")}
+    if backend_module:
+        params["backend_module"] = os.path.basename(str(backend_module))
+    if local_cfg:
+        params["local_config"] = str(local_cfg)
+    return CL.normalize_request("tts", params, target=target)
+
+
+def _tts_call_begin(CL, out_mp3, request, ledger_dir=""):
+    """派发前写 claim；账本缺失/不可写时退化为不记账（向后兼容）。返回 (root, claim_doc)。
+
+    注意：CallBlocked（unknown/已有 claim）必须原样抛出，绝不能当成"账本坏了"吞掉——
+    否则 unknown 阻塞纪律就被绕过了。只有账本自身 IO 异常才降级为不记账。
+    """
+    if CL is None or request is None:
+        return None, None
+    root = CL.resolve_root(ledger_dir or CL.default_root_for_output(out_mp3))
+    try:
+        return root, CL.claim(root, request, output=out_mp3)
+    except CL.CallBlocked:
+        raise
+    except Exception as _exc:                           # noqa: BLE001
+        print("   [WARN] 调用账本不可用（%s: %s）：本次不记 claim/回执，继续合成"
+              % (type(_exc).__name__, _exc), flush=True)
+        return None, None
+
+
+def _tts_resolve_hint(CL, root, key):
+    return ("\n  该请求已发出但结果未知，已写入 unknown 阻塞自动重放（不会自动重试，避免重复扣费）；"
+            "确认可重试后运行：python <SKILL_DIR>/scripts/callledger.py --root %s --resolve %s "
+            "--note '人工确认可重试'" % (CL.resolve_root(root), key))
+
+
 def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         cache=True, retries=4, trim=True, trim_db=-42.0, volume="+0%",
         persona=None, tone=None, words=False, backend="edge",
-        display_text=None, pronunciation="", backend_module=""):
+        display_text=None, pronunciation="", backend_module="", ledger_dir=""):
     """逐句合成旁白（带输入校验的缓存 + 网络重试 + 可选尾静音裁剪）。
 
     缓存必须校验输入：只判断文件是否存在，改一句台词就会静默复用旧音频；
@@ -2189,16 +2252,52 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
                     return _cache_hit(old, text)
             except Exception:
                 pass
+        # 可选本地后端（P1-5）：到用时才 import 并注册，edge 保持默认；
+        # 本机没有 tts_local.py / 没配命令时不影响任何既有路径。
+        if backend == "local" or backend.startswith("local:"):
+            try:
+                import tts_local as _TL                     # noqa: PLC0415
+                _TL.ensure_registered(sys.modules[__name__])
+            except Exception:                               # noqa: BLE001
+                pass
         impl = (TTS_BACKENDS.get(backend) or {}).get("fn")
         if impl is None:
             raise RuntimeError("未知的 TTS 后端 %r（已注册：%s）"
                                % (backend, ", ".join(tts_backend_names())))
-        row = impl(text, out_mp3, voice=voice, rate=rate, pitch=pitch,
-                   volume=str(volume or "+0%"), trim=trim, trim_db=trim_db, words=words)
+        # P0-7：派发前先 claim（防止并发重复调用）；结果未知阻塞自动重放；
+        # 成功落回执（请求哈希/时间/参数/输出 sha256）随产出。账本不在时退化为旧行为。
+        CL = _tts_call_ledger()
+        is_local = (backend == "local" or backend.startswith("local:"))
+        call_req = _tts_call_request(text, voice, rate, pitch, str(volume or "+0%"), trim,
+                                     trim_db, backend, os.path.basename(out_mp3),
+                                     backend_module=backend_module,
+                                     local_cfg=(_tts_local_cfg_fp(out_mp3) if is_local else ""))
+        call_root, call_claim = _tts_call_begin(CL, out_mp3, call_req, ledger_dir)
+        try:
+            row = impl(text, out_mp3, voice=voice, rate=rate, pitch=pitch,
+                       volume=str(volume or "+0%"), trim=trim, trim_db=trim_db, words=words)
+        except Exception as _exc:                           # noqa: BLE001
+            if call_claim is not None:
+                known = bool(getattr(CL, "KnownCallError", None)
+                             and isinstance(_exc, CL.KnownCallError))
+                if known:
+                    # 确定性失败（缺可执行文件/缺配置/命令未发出）：只释放 claim，可安全重试
+                    CL.fail_known(call_root, call_claim, "%s: %s" % (type(_exc).__name__, _exc))
+                    raise RuntimeError("TTS 后端 %r 失败（确定性失败，未发起外部副作用，可直接重试）：%s"
+                                       % (backend, _exc)) from _exc
+                CL.mark_unknown(call_root, call_claim, "%s: %s" % (type(_exc).__name__, _exc))
+                raise RuntimeError("TTS 后端 %r 失败（结果未知，已阻塞自动重放）：%s%s"
+                                   % (backend, _exc,
+                                      _tts_resolve_hint(CL, call_root, call_claim["key"]))) from _exc
+            raise
         row = dict(row or {})
         if "dur" not in row or not row.get("path"):
-            raise RuntimeError("TTS 后端 %r 的返回值缺 path/dur（协议见 filmkit.TTS_BACKENDS）"
-                               % backend)
+            msg = ("TTS 后端 %r 的返回值缺 path/dur（协议见 filmkit.TTS_BACKENDS）" % backend)
+            if call_claim is not None:
+                # 后端已返回但结果不可用：是否产生了外部副作用说不清 -> 按未知处理
+                CL.mark_unknown(call_root, call_claim, "bad_backend_result: %r" % (row,))
+                msg += _tts_resolve_hint(CL, call_root, call_claim["key"])
+            raise RuntimeError(msg)
         row.setdefault("path", out_mp3)
         row.setdefault("voice", voice)
         row.setdefault("backend", backend)
@@ -2211,6 +2310,19 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
                 json.dump(row, fh, ensure_ascii=False)
         except OSError:
             pass
+        if call_claim is not None:
+            try:
+                outs = []
+                for _p_out in (out_mp3, row.get("path")):
+                    if _p_out and _p_out not in outs:
+                        outs.append(_p_out)
+                rec = CL.finish(call_root, call_claim, outputs=outs,
+                                extra={"backend": backend, "voice": voice, "dur": row.get("dur")})
+                row["requestHash"] = call_claim.get("key") or ""
+                row["callReceipt"] = rec.get("path") or ""
+            except Exception as _exc:                   # noqa: BLE001 —— 回执失败不推翻已成功的产物
+                print("   [WARN] TTS 调用回执写入失败（%s）：%s"
+                      % (type(_exc).__name__, _exc), flush=True)
         return row
     meta_path = out_mp3 + ".json"
     vol = str(volume or "+0%")
@@ -2258,6 +2370,13 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
     import asyncio
     import time as _time
 
+    # P0-7：只有缓存未命中的调用才会走到这里——派发前先 claim（unknown 会当场拦下）。
+    CL = _tts_call_ledger()
+    call_req = _tts_call_request(text, voice, rate, pitch, vol, trim, trim_db, "edge",
+                                 os.path.basename(out_mp3), backend_module=backend_module)
+    call_root, call_claim = _tts_call_begin(CL, out_mp3, call_req, ledger_dir)
+    dispatched = [False]                # 真正调用 asyncio.run(go()) 之前不算已派发
+
     raw_events = []
     for attempt in range(max(1, int(retries))):
         try:
@@ -2294,12 +2413,30 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
                         except OSError:
                             pass
 
+            dispatched[0] = True
             asyncio.run(go())
             if not os.path.exists(out_mp3) or os.path.getsize(out_mp3) <= 2000:
                 raise RuntimeError("合成产物异常")
             break
         except Exception as e:              # noqa: BLE001
             if attempt == max(1, int(retries)) - 1:
+                if call_claim is not None:
+                    err_txt = "%s: %s" % (type(e).__name__, e)
+                    if audio_cached is not None and words:
+                        # 没拿到词级但旧音频可用：本次不产出新音频，属于确定性降级；
+                        # 释放 claim（不写 unknown），下次补词级时再正常派发。
+                        CL.fail_known(call_root, call_claim, "words_fallback: " + err_txt)
+                    elif dispatched[0]:
+                        # 请求已经发出（可能已被对方处理/计费）却没拿到结果：
+                        # 标 unknown，后续同请求一律阻塞，直到人工 --resolve。
+                        CL.mark_unknown(call_root, call_claim, err_txt)
+                        raise RuntimeError(
+                            "edge-tts 合成失败（重试 %d 次，结果未知，已阻塞自动重放）：%s%s"
+                            % (retries, e, _tts_resolve_hint(CL, call_root, call_claim["key"]))
+                        ) from e
+                    else:
+                        # 连 import / 派发都没成（缺 edge_tts 等）：确定性失败，可直接重试。
+                        CL.fail_known(call_root, call_claim, "not_dispatched: " + err_txt)
                 if audio_cached is not None and words:
                     # 断网 / 服务端拒绝时的降级：**音频还在**，只是这次没词级。
                     # 不静默：打 WARN，并在 meta 里记 words_ok=False，让 gates 判 skipped。
@@ -2313,22 +2450,29 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
                 raise RuntimeError("edge-tts 合成失败（重试 %d 次）：%s" % (retries, e)) from e
             _time.sleep(1.2 * (attempt + 1))
 
-    # trim=True 时同一句 mp3 只需要解码一次：audio_dur() 内部就是 decode_pcm，
-    # 不能先 audio_dur 再 decode_pcm：那是每句多起一个 ffmpeg 进程、多做一次全量解码
-    # （55 句片就是 55 次多余的解码 + 进程启动，而 TTS 阶段本身是网络瓶颈）。
-    pcm_raw = decode_pcm(out_mp3) if trim else None
-    dur_raw = len(pcm_raw) / float(SR) if pcm_raw is not None else audio_dur(out_mp3)
-    used = out_mp3
-    dur = dur_raw
-    shift = 0.0                         # 句首被裁掉的静音秒数（词时间戳要减掉它）
-    if trim:
-        a, b = trim_silence_bounds(pcm_raw, thresh_db=trim_db)
-        pcm = pcm_raw[a:b] if b > a else pcm_raw
-        wav_path = os.path.splitext(out_mp3)[0] + ".trim.wav"
-        wav_write(wav_path, pcm)
-        used = wav_path
-        dur = len(pcm) / float(SR)
-        shift = a / float(SR) if pcm_raw.size else 0.0
+    try:
+        # trim=True 时同一句 mp3 只需要解码一次：audio_dur() 内部就是 decode_pcm，
+        # 不能先 audio_dur 再 decode_pcm：那是每句多起一个 ffmpeg 进程、多做一次全量解码
+        # （55 句片就是 55 次多余的解码 + 进程启动，而 TTS 阶段本身是网络瓶颈）。
+        pcm_raw = decode_pcm(out_mp3) if trim else None
+        dur_raw = len(pcm_raw) / float(SR) if pcm_raw is not None else audio_dur(out_mp3)
+        used = out_mp3
+        dur = dur_raw
+        shift = 0.0                     # 句首被裁掉的静音秒数（词时间戳要减掉它）
+        if trim:
+            a, b = trim_silence_bounds(pcm_raw, thresh_db=trim_db)
+            pcm = pcm_raw[a:b] if b > a else pcm_raw
+            wav_path = os.path.splitext(out_mp3)[0] + ".trim.wav"
+            wav_write(wav_path, pcm)
+            used = wav_path
+            dur = len(pcm) / float(SR)
+            shift = a / float(SR) if pcm_raw.size else 0.0
+    except Exception as _exc:                           # noqa: BLE001 —— 外部请求已成功，属后处理失败
+        if call_claim is not None:
+            CL.fail_known(call_root, call_claim,
+                          "postprocess: %s: %s" % (type(_exc).__name__, _exc))
+        raise RuntimeError("TTS 后处理失败（音频已合成，未记结果未知；修好后可直接重跑）：%s: %s"
+                           % (type(_exc).__name__, _exc)) from _exc
 
     m = dict(path=used, mp3=out_mp3, text=display_text if display_text is not None else text,
              spoken_text=text, voice=voice, rate=rate, pitch=pitch,
@@ -2349,6 +2493,19 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
         m["persona"] = str(persona)
     if tone:
         m["tone"] = str(tone)
+    if call_claim is not None:
+        try:
+            outs = [out_mp3]
+            if used != out_mp3:
+                outs.append(used)
+            rec = CL.finish(call_root, call_claim, outputs=outs,
+                            extra={"backend": "edge", "voice": voice, "dur": dur,
+                                   "words": len(m.get("words") or [])})
+            m["requestHash"] = call_claim.get("key") or ""
+            m["callReceipt"] = rec.get("path") or ""
+        except Exception as _exc:                       # noqa: BLE001 —— 回执失败不推翻已成功的产物
+            print("   [WARN] TTS 调用回执写入失败（%s）：%s"
+                  % (type(_exc).__name__, _exc), flush=True)
     # 用 with：json.dump 走的是文件对象，CPython 引用计数虽会及时关，但 PyPy / 异常路径下
     # 可能留下半截文件；句柄早关也能让随后的读回（缓存校验）拿到完整内容。
     with open(meta_path, "w", encoding="utf-8") as fh:
@@ -2358,7 +2515,7 @@ def tts(text, out_mp3, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
 
 def tts_batch(lines, workdir, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0Hz",
               workers=4, trim=True, plan=None, trim_db=-42.0, words=True,
-              backend="edge", pronunciation=None, backend_module=""):
+              backend="edge", pronunciation=None, backend_module="", ledger_dir=""):
     """并发逐句合成（并发只影响墙钟，不影响产物：每句独立缓存）。
 
     plan=[{voice,rate,pitch,volume,persona,tone}, ...]（与 lines 等长）时
@@ -2386,7 +2543,7 @@ def tts_batch(lines, workdir, voice="zh-CN-YunyangNeural", rate="+0%", pitch="+0
                 trim=trim, trim_db=trim_db, words=words, backend=backend,
                 persona=spec.get("persona"), tone=spec.get("tone"),
                 display_text=orig_text, pronunciation=json.dumps(pronunciation or {}, ensure_ascii=False),
-                backend_module=backend_module)
+                backend_module=backend_module, ledger_dir=ledger_dir)
         row = dict(ln)
         row.update(m)
         row["text"] = orig_text

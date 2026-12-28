@@ -630,6 +630,63 @@ def _append_record(work, rec):
     return p
 
 
+def _call_ledger():
+    """懒加载同目录 callledger（P0-7 请求回执）；缺失时旧行为照常工作。"""
+    try:
+        import callledger as _CL                            # noqa: PLC0415
+        return _CL
+    except Exception:                                       # noqa: BLE001
+        return None
+
+
+def ledger_root(work):
+    """LLM 回执账本根目录：<work>/callclaims（与 TTS 共用同一套 claim/receipt 账本）。"""
+    CL = _call_ledger()
+    return CL.resolve_root(os.path.join(str(work or "work"), "callclaims")) if CL else ""
+
+
+def llm_request(work, stage, tier="", impl="", provider="", prefix_id="",
+                content_hash="", input_tokens=0, output_tokens=0, files=None, note=""):
+    """LLM 调用的规范化请求（P0-7 回执用）：与 TTS 同一套 normalize_request/sha256。
+
+    只收"能描述这次模型调用"的字段（阶段/档位/实现/供应商/内容指纹/输入输出量与
+    喂入文件的 sha1）；不含时间戳/路径，避免同一请求两次记账键不同。
+    """
+    CL = _call_ledger()
+    if CL is None:
+        return None, ""
+    params = {"stage": str(stage), "tier": str(tier), "impl": str(impl),
+              "provider": str(provider), "prefixId": str(prefix_id),
+              "contentHash": str(content_hash), "inputTokens": int(input_tokens or 0),
+              "outputTokens": int(output_tokens or 0), "note": str(note or ""),
+              "files": [{"role": f.get("role"), "sha1": f.get("sha1")}
+                        for f in (files or []) if isinstance(f, dict)]}
+    req = CL.normalize_request("llm", params, target=str(stage))
+    return req, CL.request_key(req)
+
+
+def _write_llm_receipt(work, req, key, rec, output_file="", cost_file=""):
+    """落 LLM 调用回执（请求哈希/时间/参数/输出 sha256）；返回回执路径，失败返回 ''。
+
+    为什么不写前 claim：llmroute 记的是"调用已经发生之后的成本账"，调用本身由会话层
+    发起、不经过本模块；这里能保证的是"回执随账本落盘、输出文件哈希可复核"。
+    需要派发前 claim/unknown 阻塞的调用方请直接使用 callledger.claim/mark_unknown。
+    """
+    CL = _call_ledger()
+    if CL is None or req is None:
+        return ""
+    try:
+        root = ledger_root(work)
+        outs = []
+        if output_file and os.path.isfile(output_file):
+            outs.append(output_file)
+        extra = {"recordSha256": CL.request_key(rec), "costLog": str(cost_file or "")}
+        row = CL.finish(root, key, outputs=outs, extra=extra, request=req)
+        return row.get("path") or ""
+    except Exception:                                       # noqa: BLE001 —— 回执不推翻成本记账
+        return ""
+
+
 _FILE_ROLES = ("stage", "fresh", "prefix")
 
 
@@ -727,6 +784,19 @@ def record(work, stage, routing=None, content_hash="", files=None, output_tokens
     )
     if extra:
         rec.update({k: v for k, v in extra.items() if k not in rec})
+    # P0-7 请求回执：账本里带上 requestHash，成功后落 receipts/<key>.json（含输出 sha256）。
+    # 与 G16 完全兼容：只是新增字段/旁路文件，不改变任何判据；dry-run 不写任何东西。
+    req, req_key = (None, "")
+    if not dry_run:
+        try:
+            req, req_key = llm_request(work, st["id"], resolved["tier"], resolved["impl"],
+                                       resolved["provider"], pid, content_hash,
+                                       input_tokens, output_tokens or 0, used, note)
+        except Exception:                               # noqa: BLE001
+            req, req_key = None, ""
+        if req_key:
+            rec["requestHash"] = req_key
+            rec["callReceipt"] = os.path.join("callclaims", "receipts", req_key + ".json")
     # --dry-run 必须真的不写盘：以前这里先生成再"只打印"，等于 dry-run 也在改账本，
     # 试跑一次就把 G16 的输入污染了（而 dry-run 的本意正是"先看看会记成什么"）。
     if dry_run:
@@ -735,6 +805,11 @@ def record(work, stage, routing=None, content_hash="", files=None, output_tokens
         return rec
     p = _append_record(work, rec)
     rec["path"] = p
+    if req is not None and req_key:
+        _rp = _write_llm_receipt(work, req, req_key, rec,
+                                 output_file=str(output_file or ""), cost_file=p)
+        if not _rp:
+            rec.pop("callReceipt", None)
     # 声明的上下文文件读不到时明确告警：静默按 0 记账 = 账本撒谎。
     missing = [f["rel"] for f in used if f.get("missing")]
     if missing:
