@@ -37,10 +37,15 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import uuid
+
+# 捕获引入时的 subprocess.run 引用：ffprobe 探测走它，不受测试/调用方 patch RL.subprocess.run 影响
+# （否则 refresh_r1 的 mock 断言会把一次时长探测误算成一次内部子进程调用）。
+_RAW_RUN = subprocess.run
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -48,6 +53,8 @@ if _HERE not in sys.path:
 
 import evidencepack as EP                                  # noqa: E402
 import issueledger as IL                                 # noqa: E402
+import reviewkit as RK                                   # noqa: E402
+import reviewpacket as RP                                # noqa: E402
 import reviewscore as RS                                 # noqa: E402
 
 SCHEMA = 1
@@ -56,6 +63,15 @@ SCORE_KIND = "video-studio.reviewloop.score"
 FRAME_EXTS = EP._FRAME_EXTS
 HISTORY_MAX = 200
 ISSUED_MAX = 200
+
+# P0-6：规则/评估器版本随回执、评分、历史一起冻结（审片结论可追溯到当时口径）。
+RULE_VERSION = "review-rules/2026-12"
+EVALUATOR_VERSION = "reviewloop@1.3.0"
+DURATION_TOLERANCE_S = 3.0     # 评审声称的时长与 ffprobe/默认时长偏差上限（秒）
+QUOTE_MIN_HITS = 2             # 证据里引号引用的上屏文字必须在渲染材料/源文件里至少命中 2 次
+CLAIM_STRICT_POLICY = "strict"   # 回执 loop.claimPolicy=strict 或 --strict-claims 才把锚点/引用/时长缺失升级为阻断
+PAIRWISE_LIMIT = 2             # 换位双跑（A/B 交换各评一次）最多消耗的次数
+SCHEMA_MAX_ATTEMPTS = 2        # 回执 schema 校验不通过最多给 2 次机会（首轮 + 重试 1 次），再不合格记 invalid
 
 # 评审 issues 的 dimension -> 默认 owner_stage（回执行可显式写 owner_stage 覆盖；新问题才自动取默认）。
 # 这是"默认角色标签"，与 --revisions 的键对应；上游台账已有的 owner_stage 不会被改写（改会被 issueledger 判违规）。
@@ -125,6 +141,70 @@ def _review_files(review_abs):
     }
 
 
+def _mutation_state(paths):
+    """"改了什么"指纹（P0-6 verifiedAfterMutation）：剧本/时间轴/设计/人工覆盖层/成片登记。
+
+    不纳入 gates/QC/证据索引：只关心"评审所看的材料/输入是否在评审后被改过"。
+    不一致 -> 旧回执判 INPUTS_CHANGED_AFTER_REVIEW（不能拿改前结论结项）。
+    """
+    root = paths["root"]
+    items = []
+    for label, p in (("film", paths.get("film") or os.path.join(root, "film.json")),
+                     ("timeline", os.path.join(paths["work"], "timeline.json")),
+                     ("design", os.path.join(paths["work"], "design.json")),
+                     ("overrides", os.path.join(paths["work"], "overrides.json")),
+                     ("source", os.path.join(paths["review"], "_source.json"))):
+        try:
+            data = _read_bytes(p)
+            items.append([label, _rel(p, root), len(data), _sha256_bytes(data)])
+        except OSError:
+            items.append([label, _rel(p, root), None, None])
+    raw = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+    return {"sha256": _sha256_bytes(raw.encode("utf-8")), "files": items}
+
+
+def _evidence_binding(review_abs, root, materials, paths):
+    """证据代次/帧哈希（P0-6 旧图不得审新内容）：从 EVIDENCE.json 与当前帧材料汇总。
+
+    返回 {fingerprint, generation, snapshotSha256, frameHashes:{rel:{sha256,generation}}, ok, reason}。
+    旧工程没有 EVIDENCE.json 时 ok=False 但 generation 仍可由 _source.json 派生（兼容旧流程）。
+    """
+    ev_path = os.path.join(review_abs, "EVIDENCE.json")
+    ev, status, _err = EP._read_json_file(ev_path) if os.path.isfile(ev_path) else (None, "missing", "")
+    gen = None
+    fp = None
+    snap = None
+    reason = ""
+    if status == "ok" and isinstance(ev, dict) and ev.get("kind") == EP.KIND:
+        gen = ev.get("generation")
+        fp = ev.get("fingerprint")
+        snap = ev.get("snapshotSha256")
+    elif status != "missing":
+        reason = "EVIDENCE.json 不可用（%s）" % status
+    if not gen:
+        try:
+            meta, mst, _merr = EP._read_json_file(os.path.join(review_abs, "_source.json"))
+            if mst == "ok" and isinstance(meta, dict):
+                if meta.get("generation") not in (None, ""):
+                    gen = str(meta.get("generation"))
+                else:
+                    core = [meta.get("mp4"), meta.get("size"), meta.get("mtime"), meta.get("frames")]
+                    if any(x is not None for x in core):
+                        raw = json.dumps(core, ensure_ascii=False, separators=(",", ":"))
+                        gen = "gen-" + _sha256_bytes(raw.encode("utf-8"))[:12]
+        except Exception:                               # noqa: BLE001
+            pass
+    hashes = {}
+    for m in materials:
+        role = str(m.get("role") or "")
+        if not role.startswith("frame:"):
+            continue
+        hashes[m.get("path")] = {"sha256": m.get("sha256"), "bytes": m.get("bytes"),
+                                  "generation": gen}
+    return {"fingerprint": fp, "generation": gen, "snapshotSha256": snap,
+            "frameHashes": hashes, "ok": status == "ok", "reason": reason}
+
+
 # ---------------------------------------------------------------- 材料绑定
 def collect_bundle(work="work", film=None, review_dir=None, out=None, ledger_path=None):
     """对当前评审包材料打包 -> binding dict。没有可用的 packet.json 抛 ValueError。"""
@@ -180,6 +260,8 @@ def collect_bundle(work="work", film=None, review_dir=None, out=None, ledger_pat
         except (TypeError, ValueError):
             expected = 0
     sheet_exists = os.path.isfile(os.path.join(review_abs, "_sheet.png"))
+    mut = _mutation_state(paths)
+    evb = _evidence_binding(review_abs, root, materials, paths)
     present_roles = set(m["role"] for m in materials)
     missing = []
     if "PACKET.md" not in present_roles:
@@ -202,6 +284,10 @@ def collect_bundle(work="work", film=None, review_dir=None, out=None, ledger_pat
         "missingMaterials": missing,
         "gatesStateSha256": _gates_state_sha256(paths["work"]),
         "qcReportSha256": _qc_report_sha256(paths),
+        "mutationSha256": mut["sha256"],
+        "evidenceFingerprint": evb["fingerprint"],
+        "evidenceGeneration": evb["generation"],
+        "frameHashes": evb["frameHashes"],
         "frameSource": str(packet.get("frameSource") or ""),
         "title": str(packet.get("title") or ""),
         "shotCount": packet.get("shotCount"),
@@ -384,8 +470,41 @@ def _public_binding(bundle):
     """写进回执/输出的绑定摘要（不含 root 等运行期路径）。"""
     keys = ("schema", "bundleSha256", "contentHash", "packetSha256", "materials",
             "expectedFrames", "foundFrames", "sheet", "visualAvailable", "packetComplete",
-            "missingMaterials", "frameSource", "gatesStateSha256", "qcReportSha256")
+            "missingMaterials", "frameSource", "gatesStateSha256", "qcReportSha256",
+            # P0-6：输入变更指纹 / 证据代次（旧发放记录缺这些键时按兼容口径跳过比对）
+            "mutationSha256", "evidenceGeneration")
     return dict((k, bundle.get(k)) for k in keys)
+
+
+def _mutation_codes(issued, meta_binding, bundle):
+    """P0-6 verifiedAfterMutation：评审发放/评分后输入（时间轴/剧本/设计/覆盖层/成片登记）是否被改。
+
+    只在发放记录带 mutationSha256 时比对（旧模板兼容）；mismatch -> INPUTS_CHANGED_AFTER_REVIEW。
+    证据代次（evidenceGeneration）变化且发放记录带该字段 -> EVIDENCE_GENERATION_CHANGED。
+    """
+    codes = []
+    if not isinstance(issued, dict):
+        return codes
+    for key, code in (("mutationSha256", "INPUTS_CHANGED_AFTER_REVIEW"),
+                      ("evidenceGeneration", "EVIDENCE_GENERATION_CHANGED")):
+        if key not in issued:
+            continue
+        want = issued.get(key)
+        if key == "evidenceGeneration" and not want:
+            continue
+        mb = meta_binding.get(key) if isinstance(meta_binding, dict) else None
+        if bundle.get(key) != want:
+            codes.append(code)
+        if mb is not None and mb != want:
+            codes.append("RECEIPT_BINDING_MISMATCH")
+    return codes
+
+
+def _verified_after_mutation(issued, bundle):
+    """当前材料相对发放时是否未被改动（True=评审看的就是现在这份；False=改过，旧结论不能结项）。"""
+    if not isinstance(issued, dict) or "mutationSha256" not in issued:
+        return True
+    return issued.get("mutationSha256") == bundle.get("mutationSha256")
 
 
 def _qa_binding_codes(issued, meta_binding, bundle):
@@ -457,6 +576,10 @@ def review_issues_to_current(issues, prev_ledger=None):
         for key in ("severity", "status", "evidence", "closed_by"):
             if key in issue and issue[key] is not None:
                 row[key] = issue[key]
+        # P1-1/P1-10：定位器 / 根因 id / 重确认标记原样带进台账适配层
+        for key in ("locator", "root_cause_id", "reconfirm"):
+            if issue.get(key) is not None:
+                row[key] = issue[key]
         owner = str(issue.get("owner_stage") or "").strip()
         if owner:
             row["owner_stage"] = owner
@@ -470,15 +593,16 @@ def review_issues_to_current(issues, prev_ledger=None):
     return out
 
 
-def apply_review_to_ledger(prev_ledger, issues, round_no, stage_revisions):
+def apply_review_to_ledger(prev_ledger, issues, round_no, stage_revisions, content_hash=None):
     """reviewscore issues -> issueledger.carry_forward 结果（**不写盘**）。
 
-    返回 issueledger.carry_forward 的原样 dict：{ok, ledger, violations, violation_details}。
+    返回 issueledger.carry_forward 的原样 dict：{ok, ledger, violations, violation_details, stale}。
     违规时调用方绝不能 save（本函数也不写）；issues 结构不合法抛 ValueError。
+    content_hash（P1-1）：当前内容指纹，用于绑定问题并在内容变化时自动标 stale。
     """
     prev = prev_ledger if isinstance(prev_ledger, dict) else _empty_ledger()
     current = review_issues_to_current(issues, prev)
-    return IL.carry_forward(prev, current, round_no, stage_revisions or {})
+    return IL.carry_forward(prev, current, round_no, stage_revisions or {}, content_hash=content_hash)
 
 
 def carry_forward_ids(ledger):
@@ -639,13 +763,365 @@ def _stamp():
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
 
 
+# ---------------------------------------------------------------- 评审真实性检查（P0-6）
+def _schema_path():
+    return os.path.normpath(os.path.join(_HERE, "..", "..", "..", "schemas", "review.schema.json"))
+
+
+def _present(v):
+    if v is None:
+        return False
+    if isinstance(v, str):
+        return bool(v.strip())
+    if isinstance(v, (list, tuple, dict)):
+        return len(v) > 0
+    return True
+
+
+def validate_receipt_schema(body):
+    """回执 JSON schema 校验：优先 schemas/review.schema.json + jsonschema（惰性导入）；
+    缺 jsonschema 或 schema 文件时回退内置结构校验（与 reviewscore 的 error 口径对齐）。
+    返回 {valid, errors:[...], validator, available}。
+    """
+    errs = []
+    p = _schema_path()
+    schema = None
+    if os.path.isfile(p):
+        data, st, _e = EP._read_json_file(p)
+        if st == "ok" and isinstance(data, dict):
+            schema = data
+    try:
+        import jsonschema  # type: ignore
+    except Exception:                                   # noqa: BLE001
+        jsonschema = None
+    if schema is not None and jsonschema is not None:
+        try:
+            cls = getattr(jsonschema, "Draft7Validator", None) or jsonschema.validators.validator_for(schema)
+            v = cls(schema)
+            for err in sorted(v.iter_errors(body), key=lambda e: list(e.absolute_path)):
+                loc = "/".join(str(x) for x in err.absolute_path) or "$"
+                errs.append("%s: %s" % (loc, err.message))
+            return {"valid": not errs, "errors": errs[:20], "validator": "jsonschema", "available": True}
+        except Exception as exc:                        # noqa: BLE001
+            errs.append("jsonschema 校验异常：%s" % exc)
+    if not isinstance(body, dict):
+        return {"valid": False, "errors": ["顶层不是对象"], "validator": "builtin", "available": True}
+    if not isinstance(body.get("dimensions"), dict):
+        errs.append("$: 缺 dimensions 对象")
+    else:
+        for dim in RS.DIMENSION_IDS:
+            ent = body["dimensions"].get(dim)
+            if ent is None:
+                continue
+            if not isinstance(ent, dict):
+                errs.append("dimensions/%s: 必须是对象" % dim)
+                continue
+            sc = ent.get("score")
+            if sc is not None and (isinstance(sc, bool) or not isinstance(sc, (int, float)) or sc < 0 or sc > 100):
+                errs.append("dimensions/%s/score: 必须是 0-100 数字或 null" % dim)
+    issues = body.get("issues")
+    if issues is not None and not isinstance(issues, list):
+        errs.append("issues: 必须是数组")
+    for i, it in enumerate(issues or []):
+        if not isinstance(it, dict):
+            errs.append("issues/%d: 必须是对象" % i)
+            continue
+        if not isinstance(it.get("id"), str) or not it.get("id").strip():
+            errs.append("issues/%d/id: 必须是非空字符串" % i)
+        if it.get("severity") not in RS.SEVERITIES:
+            errs.append("issues/%d/severity: 不在 %s 里" % (i, "/".join(RS.SEVERITIES)))
+        if it.get("status") not in RS.ISSUE_STATUSES:
+            errs.append("issues/%d/status: 不在 %s 里" % (i, "/".join(RS.ISSUE_STATUSES)))
+        if it.get("status") == "RESOLVED" and not _present(it.get("fix_revision")):
+            errs.append("issues/%d: RESOLVED 必须带 fix_revision" % i)
+    claimed = body.get("claimed")
+    if claimed is not None:
+        if not isinstance(claimed, dict):
+            errs.append("claimed: 必须是对象或 null")
+        else:
+            cw = claimed.get("weighted_score")
+            if cw is not None and (isinstance(cw, bool) or not isinstance(cw, (int, float))):
+                errs.append("claimed/weighted_score: 必须是数字或 null")
+            if isinstance(claimed.get("blocking_issue_count"), bool) or not isinstance(claimed.get("blocking_issue_count"), int):
+                errs.append("claimed/blocking_issue_count: 必须是整数")
+            for f in ("passed", "delivery_allowed"):
+                if not isinstance(claimed.get(f), bool):
+                    errs.append("claimed/%s: 必须是布尔" % f)
+    return {"valid": not errs, "errors": errs[:20], "validator": "builtin",
+            "available": schema is None or jsonschema is None}
+
+
+# ---- 锚点 / 引文 / 时长 / 预算 / pairwise ----
+_ANCHOR_RE = r"(?:\d+(?:\.\d+)?\s*(?:s\b|秒)|\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b|frame\s*#?\d+|帧\s*#?\d+|第\s*\d+\s*帧|[0-9]{2}_[^\s/]*\.(?:png|jpg|jpeg|webp))"
+_QUOTE_RES = (r"\u201c([^\u201d]{2,40})\u201d", r"\u300c([^\u300d]{2,40})\u300d",
+              r"\u300e([^\u300f]{2,40})\u300f", r'"([^"\n]{2,40})"')
+
+
+def _has_anchor(text):
+    return bool(re.search(_ANCHOR_RE, str(text or ""), re.I))
+
+
+def _quotes_in(text):
+    out = []
+    raw = str(text or "")
+    for pat in _QUOTE_RES:
+        for m in re.finditer(pat, raw):
+            q = m.group(1).strip()
+            if q and q not in out:
+                out.append(q)
+    return out
+
+
+def _text_corpus(work_abs, film=None, review_abs=None):
+    """渲染材料/源文件里的文本集合（核对引号引用的上屏文字是否真存在）。"""
+    chunks = []
+    root = os.path.dirname(os.path.abspath(work_abs))
+    paths = [film or os.path.join(root, "film.json"), os.path.join(work_abs, "timeline.json"),
+             os.path.join(work_abs, "design.json"), os.path.join(work_abs, "overrides.json"),
+             os.path.join(work_abs, "tts.json"), os.path.join(work_abs, "sub.srt"),
+             os.path.join(work_abs, "storyboard.json")]
+    if review_abs:
+        paths.append(os.path.join(review_abs, "PACKET.md"))
+    for p in paths:
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            if p.lower().endswith(".md") or p.lower().endswith(".srt"):
+                chunks.append(_read_text(p))
+            else:
+                doc = json.loads(_read_text(p))
+                chunks.append(json.dumps(doc, ensure_ascii=False))
+        except (OSError, ValueError):
+            continue
+    return "\n".join(chunks)
+
+
+def _probe_duration(mp4, timeout=20):
+    """ffprobe 读成片时长（秒）；找不到 ffprobe/失败返回 None（不猜）。"""
+    if not mp4 or not os.path.isfile(str(mp4)):
+        return None
+    try:
+        import exec_locate as EL
+        got = EL.locate("ffprobe")
+        fp = got[0] if got and got[0] else None
+    except Exception:                                   # noqa: BLE001
+        fp = None
+    if not fp:
+        return None
+    try:
+        cp = _RAW_RUN([fp, "-v", "error", "-show_entries", "format=duration",
+                             "-of", "default=nokey=1:noprint_wrappers=1", str(mp4)],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        val = float((cp.stdout or "").strip().splitlines()[0])
+        return round(val, 3) if val >= 0 else None
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def _budget_limits(receipt_budget=None, state=None):
+    """预算上限合并：默认 RP.DEFAULT_BUDGET < LOOP.json.budgetLimits < 回执 budget.limits。"""
+    limits = dict(RP.DEFAULT_BUDGET)
+    cands = []
+    if isinstance(state, dict):
+        cands.append(state.get("budgetLimits"))
+    if isinstance(receipt_budget, dict):
+        cands.append(receipt_budget.get("limits"))
+    for src in cands:
+        if isinstance(src, dict):
+            for k in RP.BUDGET_KEYS:
+                v = src.get(k)
+                if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                    limits[k] = v
+    return limits
+
+
+def _budget_used(state, receipt_budget=None):
+    """预算已用量：LOOP.json 记录与回执自报 used 取较大者（不让人把自己报小）。"""
+    base = dict((k, 0) for k in RP.BUDGET_KEYS)
+    sb = state.get("budgetUsed") if isinstance(state, dict) and isinstance(state.get("budgetUsed"), dict) else {}
+    for k in RP.BUDGET_KEYS:
+        v = sb.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            base[k] = max(base[k], v)
+    hist = state.get("history") if isinstance(state, dict) else None
+    if isinstance(hist, list) and hist:
+        base["visualRounds"] = max(base["visualRounds"], len(hist))
+    if isinstance(receipt_budget, dict) and isinstance(receipt_budget.get("used"), dict):
+        for k in RP.BUDGET_KEYS:
+            v = receipt_budget["used"].get(k)
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                base[k] = max(base[k], v)
+    return base
+
+
+def _pairwise_check(receipt, state=None, limits=None):
+    """换位双跑 pairwise（P0-6，可选）：A/B 交换各评一次，两次都选同一个非 tie 候选才采纳。
+
+    receipt['pairwise'] 形如 {candidate:'B', baseline:'A', raters:[{order:'AB', preference:'A'},
+    {order:'BA', preference:'A'}]}。返回 {requested, agree, adopted, orders, preferences, reason, budgetOk, used}。
+    """
+    out = {"requested": False, "agree": False, "adopted": None, "ok": False,
+           "reason": "未启用 pairwise（默认关闭）", "used": 0, "limit": PAIRWISE_LIMIT}
+    pw = receipt.get("pairwise") if isinstance(receipt, dict) else None
+    if pw is None:
+        return out
+    out["requested"] = True
+    if not isinstance(pw, dict):
+        out["reason"] = "pairwise 必须是对象"
+        return out
+    raters = pw.get("raters") if isinstance(pw.get("raters"), list) else (pw.get("runs") or [])
+    used = len(raters) if isinstance(raters, list) else 0
+    st_used = 0
+    try:
+        st_used = int((state or {}).get("budgetUsed", {}).get("pairwise") or 0)
+    except Exception:                                   # noqa: BLE001
+        st_used = 0
+    out["used"] = max(used, st_used)
+    out["budgetOk"] = out["used"] <= PAIRWISE_LIMIT
+    if not isinstance(raters, list) or len(raters) < 2:
+        out["reason"] = "pairwise 需要两次换位评审（order=AB 与 order=BA）"
+        return out
+    orders, prefs = [], []
+    for i, r in enumerate(raters[:2]):
+        if not isinstance(r, dict):
+            out["reason"] = "pairwise.raters[%d] 不是对象" % i
+            return out
+        order = str(r.get("order") or "").upper()
+        pref = str(r.get("preference") if r.get("preference") is not None else (r.get("winner") or "")).upper()
+        if order not in ("AB", "BA"):
+            out["reason"] = "pairwise.raters[%d].order 必须是 AB 或 BA" % i
+            return out
+        if pref not in ("A", "B", "TIE"):
+            out["reason"] = "pairwise.raters[%d].preference 必须是 A/B/TIE" % i
+            return out
+        orders.append(order)
+        prefs.append(pref)
+    out["orders"], out["preferences"] = orders, prefs
+    if sorted(orders) != ["AB", "BA"]:
+        out["reason"] = "pairwise 两次评审必须一次 AB 一次 BA（换位双跑）"
+        return out
+    if not out["budgetOk"]:
+        out["reason"] = "pairwise 超出预算（已用 %d / 上限 %d）" % (out["used"], PAIRWISE_LIMIT)
+        return out
+    if prefs[0] == "TIE" or prefs[1] == "TIE" or prefs[0] != prefs[1]:
+        out["reason"] = "两次换位评审结论不一致（%s vs %s）：不采纳" % (prefs[0], prefs[1])
+        return out
+    base = str(pw.get("baseline") or "A").upper()
+    cand = str(pw.get("candidate") or "B").upper()
+    adopted = base if prefs[0] == "A" else cand
+    out.update({"agree": True, "adopted": adopted, "ok": True,
+                "reason": "两次换位评审一致选择 %s：可采纳" % adopted})
+    return out
+
+
+def _model_claim_checks(body, paths, bundle, strict=False):
+    """P0-6 评审声称核验：锚点 / 引文原文命中（>=2 次）/ 时长偏差（<=3s）。
+
+    默认只记 warnings（advisory）；strict=True（回执 loop.claimPolicy=strict 或 --strict-claims）才升级为 codes。
+    返回 {checks, warnings, codes}。
+    """
+    warnings, codes = [], []
+    dims = body.get("dimensions") if isinstance(body.get("dimensions"), dict) else {}
+    anchors_missing = []
+    quotes = []
+    for dim_id in RS.DIMENSION_IDS:
+        ent = dims.get(dim_id)
+        if not isinstance(ent, dict) or ent.get("score") is None:
+            continue
+        ev = ent.get("evidence")
+        txt = ev if isinstance(ev, str) else json.dumps(ev, ensure_ascii=False)
+        if not _has_anchor(txt):
+            anchors_missing.append(dim_id)
+        for q in _quotes_in(txt):
+            if q not in quotes:
+                quotes.append(q)
+    for it in body.get("issues") or []:
+        if isinstance(it, dict) and _present(it.get("evidence")):
+            txt = it["evidence"] if isinstance(it["evidence"], str) else json.dumps(it["evidence"], ensure_ascii=False)
+            for q in _quotes_in(txt):
+                if q not in quotes:
+                    quotes.append(q)
+    corpus = _text_corpus(paths["work"], film=paths.get("film"), review_abs=paths["review"])
+    quote_results = []
+    for q in quotes[:20]:
+        hits = corpus.count(q)
+        quote_results.append({"quote": q, "hits": hits, "verified": hits >= QUOTE_MIN_HITS})
+        if hits < QUOTE_MIN_HITS:
+            warnings.append("REVIEW_CLAIM_QUOTE_UNVERIFIED")
+            codes.append("REVIEW_CLAIM_QUOTE_UNVERIFIED")
+    if anchors_missing:
+        warnings.append("CLAIM_ANCHOR_MISSING:" + ",".join(anchors_missing))
+        codes.append("CLAIM_ANCHOR_MISSING")
+    # ---- 时长核验：ffprobe 成片 > packet.duration > timeline.total ----
+    def _num(v):
+        try:
+            f = float(v)
+            return f if f == f and f >= 0 else None
+        except (TypeError, ValueError):
+            return None
+    mp4 = None
+    meta, mst, _e = EP._read_json_file(os.path.join(paths["review"], "_source.json"))
+    if mst == "ok" and isinstance(meta, dict) and isinstance(meta.get("mp4"), str):
+        mp4 = meta["mp4"] if os.path.isabs(meta["mp4"]) else os.path.join(paths["review"], meta["mp4"])
+    exp, src = None, "unavailable"
+    if mp4:
+        got = _probe_duration(mp4)
+        if got is not None:
+            exp, src = got, "ffprobe"
+    pkt, pst, _pe = EP._read_json_file(os.path.join(paths["review"], "packet.json"))
+    tl, tst, _te = EP._read_json_file(os.path.join(paths["work"], "timeline.json"))
+    if exp is None and pst == "ok" and isinstance(pkt, dict) and _num(pkt.get("duration")) is not None:
+        exp, src = _num(pkt.get("duration")), "packet"
+    if exp is None and tst == "ok" and isinstance(tl, dict) and _num(tl.get("total")) is not None:
+        exp, src = _num(tl.get("total")), "timeline"
+    claimed_dur = None
+    for key in ("observedDuration", "duration", "claimedDuration"):
+        if body.get(key) is not None:
+            claimed_dur = _num(body.get(key))
+            break
+    dur_check = {"expected": exp, "source": src, "claimed": claimed_dur, "tolerance": DURATION_TOLERANCE_S,
+                 "status": "skipped", "ok": None}
+    if exp is not None:
+        if claimed_dur is None:
+            dur_check.update({"status": "missing", "ok": None})
+            warnings.append("CLAIM_DURATION_MISSING")
+            codes.append("CLAIM_DURATION_MISSING")
+        elif abs(claimed_dur - exp) <= DURATION_TOLERANCE_S:
+            dur_check.update({"status": "pass", "ok": True, "delta": round(claimed_dur - exp, 3)})
+        else:
+            dur_check.update({"status": "fail", "ok": False, "delta": round(claimed_dur - exp, 3)})
+            warnings.append("CLAIM_DURATION_MISMATCH")
+            codes.append("CLAIM_DURATION_MISMATCH")
+    if not strict:
+        codes = []
+    return {"checks": {"anchorsMissing": anchors_missing, "quotes": quote_results,
+                       "duration": dur_check, "strict": bool(strict),
+                       "policy": "enforce" if strict else "advisory"},
+            "warnings": warnings, "codes": codes}
+
 # ---------------------------------------------------------------- prepare
-def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None, reset_loop=False):
-    """刷新证据包并（必要时）发放绑定当前材料的新回执模板 -> dict（含 created/kept/round/binding...）。"""
+def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None, reset_loop=False,
+            budget_limits=None):
+    """刷新证据包并（必要时）发放绑定当前材料的新回执模板 -> dict（含 created/kept/round/binding...）。
+
+    P0-6：先刷新 EVIDENCE 再 collect_bundle（证据代次/帧哈希进入 binding）；模板追加预算块、
+    unverified[]、三问分开判、规则/评估器版本与 claimPolicy（默认 advisory）。
+    """
     paths = _paths(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
     root = paths["root"]
     review_abs = paths["review"]
     files = _review_files(review_abs)
+    # 1) 先刷新只读证据包（只写 EVIDENCE.json/.md；失败不阻断模板发放，但如实报出）
+    ev_summary = {}
+    try:
+        ev = EP.build(work=work, film=film, review_dir=review_dir, out=out)
+        ev_summary = {"state": ev.get("state"), "ok": ev.get("ok"), "fingerprint": ev.get("fingerprint"),
+                      "generation": ev.get("generation"), "error": ev.get("error")}
+    except Exception as exc:                             # noqa: BLE001
+        ev_summary = {"state": "error", "ok": False, "fingerprint": None, "generation": None,
+                      "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
+    os.makedirs(review_abs, exist_ok=True)
+    # 证据包刷新之后再打包材料：binding 里的证据代次/帧哈希才是当前这一版的
     bundle = collect_bundle(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
     # LOOP.json 损坏时不能“就地重置”成默认状态：先归档原件，再由下面的流程重新发放
     # （旧 REVIEW/SCORE 会按普通过期回执归档，不丢原件）。仅在显式 --reset-loop 时走这条路。
@@ -655,17 +1131,8 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None,
         archived_loop = _rel(_archived, root) if _archived else None
     state, _had = _load_state(files["loop"])
     prev_ledger, _present = _load_ledger_file(paths["ledger"])
-
-    # 1) 先刷新只读证据包（只写 EVIDENCE.json/.md；失败不阻断模板发放，但如实报出）
-    ev_summary = {}
-    try:
-        ev = EP.build(work=work, film=film, review_dir=review_dir, out=out)
-        ev_summary = {"state": ev.get("state"), "ok": ev.get("ok"), "fingerprint": ev.get("fingerprint"),
-                      "error": ev.get("error")}
-    except Exception as exc:                             # noqa: BLE001
-        ev_summary = {"state": "error", "ok": False, "fingerprint": None,
-                      "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
-    os.makedirs(review_abs, exist_ok=True)
+    if isinstance(budget_limits, dict):
+        state["budgetLimits"] = _budget_limits({"limits": budget_limits}, state)
 
     # 2) 已有回执：未评分且绑定仍一致 -> 保留评审者正在写的内容；否则归档后发新一轮
     superseded = None
@@ -684,7 +1151,9 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None,
                        and meta["binding"].get("bundleSha256") == bundle["bundleSha256"]
                        and meta.get("bundleSha256", meta["binding"].get("bundleSha256")) == bundle["bundleSha256"]
                        and meta["binding"].get("gatesStateSha256") == bundle["gatesStateSha256"]
-                       and meta["binding"].get("qcReportSha256") == bundle["qcReportSha256"])
+                       and meta["binding"].get("qcReportSha256") == bundle["qcReportSha256"]
+                       and meta["binding"].get("mutationSha256") == bundle["mutationSha256"]
+                       and meta["binding"].get("evidenceGeneration") == bundle["evidenceGeneration"])
         unscored = rec is None
         issued = _find_issued(state, rid) if rid else None
         fresh = bool(meta and rid and issued and same_bundle and issued.get("bundleSha256") == bundle["bundleSha256"]
@@ -726,24 +1195,42 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None,
         "不要改动 loop 块（receiptId / round / binding）；它把回执绑定到本次材料。评分后要再改内容，必须重新运行 reviewloop.py prepare 发新一轮。",
         "状态迁移提示（模板每条 carried 带 legal_next）：上轮 OPEN 的问题即使本轮已修好，也只能先标 RESOLVED 并写 fix_revision，不能直接标 VERIFIED；上轮 RESOLVED 且同一 fix_revision 未变的，本轮核对后才可标 VERIFIED。填完先跑 python reviewloop.py check --work work --json 只读预检，再跑 score；预检不过时修正回执，避免评分后无法复评而作废一轮。",
         "只引用实际存在的证据文件；skipped / 无法验证不等于通过。不直调模型 API，本工具不做任何评审或放行决定。",
+        "P0-6 真实性纪律：每条打分的 evidence 必须带帧文件名/时间码/帧号锚点（如 04.20s、00:00:04.200、00_s2_settle_04.20s.png）；引用上屏文字用引号标出，工具会核对原文命中（>=2 次）与时长偏差（<=3s，可用 observedDuration 填你读到的时长）。",
+        "看不到/缺证据的维度：dimensions 写 score=null + evidence 写缺什么，并在 unverified[] 登记 {dimension, reason}；未验证维度不得打分（UNVERIFIED_DIMENSION_SCORED）。",
+        "三问分开答（threeQuestions）：runs（工程能跑通）/ quality（视觉质量）/ after_edits（改完后仍正确）分别给结论与证据，不能互相顶替。",
+        "预算块（budget）记录视觉轮次/听觉段数/重渲/导出上限；默认只警告，回执把 budget.enforce 设 true 或 score --enforce-budget 才阻断。",
         "review 闸（--stage accept --gate review）的语义是“独立终检结论已回收（无论通过还是不通过）”，不是“评审通过”；评审通过由 reviewscore + 本工具台账复算决定。不要在回执里把“review 闸未签”当成自己不能给出结论的理由。",
     ]
+    budget_lim = _budget_limits(None, state)
+    budget_used = _budget_used(state)
+    budget_doc = RP.budget_block(budget_lim, budget_used, enforce=False)
     template = {
         "schema": 1,
+        "ruleVersion": RULE_VERSION,
+        "evaluatorVersion": EVALUATOR_VERSION,
         "loop": {"schema": 1, "receiptId": rid, "round": round_no, "issuedAt": issued_at,
                  "bundleSha256": binding["bundleSha256"], "contentHash": binding["contentHash"],
                  "binding": binding,
-                 "evidence": {"fingerprint": ev_summary.get("fingerprint"), "state": ev_summary.get("state")}},
+                 "claimPolicy": "advisory",
+                 "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION,
+                 "evidence": {"fingerprint": ev_summary.get("fingerprint"), "state": ev_summary.get("state"),
+                              "generation": ev_summary.get("generation")}},
         "_instructions": instructions,
         "dimensions": dims,
         "issues": seeded,
         "claimed": None,
+        "unverified": [],
+        "threeQuestions": dict((k, {"verdict": None, "evidence": ""}) for k, _t, _q in RP.THREE_QUESTIONS),
+        "budget": budget_doc,
     }
     _write_json(files["receipt"], template)
     state["issued"].append({"receiptId": rid, "round": round_no, "issuedAt": issued_at,
                             "bundleSha256": binding["bundleSha256"], "contentHash": binding["contentHash"],
                             "gatesStateSha256": binding["gatesStateSha256"],
-                            "qcReportSha256": binding["qcReportSha256"]})
+                            "qcReportSha256": binding["qcReportSha256"],
+                            "mutationSha256": binding.get("mutationSha256"),
+                            "evidenceGeneration": binding.get("evidenceGeneration"),
+                            "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION})
     _save_state(files["loop"], state)
     return {
         "ok": True, "created": True, "kept": False, "round": round_no,
@@ -754,6 +1241,9 @@ def prepare(work="work", film=None, review_dir=None, out=None, ledger_path=None,
                    "foundFrames": bundle["foundFrames"], "sheet": bundle["sheet"],
                    "missingMaterials": bundle["missingMaterials"]},
         "evidence": ev_summary,
+        "budget": budget_doc,
+        "unverified": [],
+        "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION,
         "carriedForward": [i.get("id") for i in seeded],
         "superseded": superseded,
         "supersededFiles": moved,
@@ -793,8 +1283,14 @@ def _invalid_result(codes, message, receipt_sha="", round_no=None, receipt_id=No
 
 
 def score(work="work", film=None, review_dir=None, out=None, revisions=None, ledger_path=None,
-          refresh_r1=False, amend=False):
-    """复算一份已发放的回执 -> 评分结果 dict（写盘；输入/台账损坏抛 ValueError，写盘失败抛 OSError）。"""
+          refresh_r1=False, amend=False, strict_claims=False, enforce_budget=False, pairwise=False):
+    """复算一份已发放的回执 -> 评分结果 dict（写盘；输入/台账损坏抛 ValueError，写盘失败抛 OSError）。
+
+    P0-6 可选参数（默认关闭，保持旧行为）：
+      strict_claims   锚点/引文命中/时长核验缺失从警告升级为阻断码（也可由回执 loop.claimPolicy=strict 开启）
+      enforce_budget  预算超限从警告升级为阻断码 REVIEW_BUDGET_EXCEEDED（也可由回执 budget.enforce=true 开启）
+      pairwise        要求回执带 pairwise 换位双跑且两次一致才采纳（默认 off；开启后缺/不一致 -> PAIRWISE_* 码）
+    """
     paths = _paths(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
     root = paths["root"]
     review_abs = paths["review"]
@@ -862,6 +1358,7 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                                "回执的 receiptId 不是本工具发放的（伪造或来自别的项目/已被清理）：不放行、不写台账",
                                receipt_sha=receipt_sha, round_no=raw_round, receipt_id=rid, stale=True)
     prior = _find_history(state, receiptId=rid)
+    issued_pre, prior_pre = issued, prior    # 供下面的 schema 重试计数 / 归档判定使用
     amending = None
     if prior is not None:
         if prior.get("receiptSha256") == receipt_sha:
@@ -919,6 +1416,71 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                                    receipt_sha=receipt_sha, round_no=expected_round, receipt_id=rid, stale=True)
         round_no = expected_round
 
+    # ---- P0-6：JSON schema 校验（一次重试后记 invalid，不消耗轮次的重试由 schemaAttempts 计数）----
+    schema_doc = validate_receipt_schema(body)
+    if not schema_doc.get("valid"):
+        attempts = 0
+        if isinstance(issued_pre, dict):
+            try:
+                attempts = int(issued_pre.get("schemaAttempts") or 0)
+            except (TypeError, ValueError):
+                attempts = 0
+        attempts += 1
+        retryable = attempts < SCHEMA_MAX_ATTEMPTS
+        if isinstance(issued_pre, dict):
+            issued_pre["schemaAttempts"] = attempts
+            issued_pre["schemaErrors"] = list(schema_doc.get("errors") or [])[:10]
+        if retryable:
+            # 第 1 次不合格：只记录重试次数，不归档、不消耗轮次（评审员可直接修正回执再 score）
+            _save_state(files["loop"], state)
+            res = _invalid_result(["REVIEW_SCHEMA_INVALID"],
+                                  "回执未通过 JSON schema 校验（第 %d/%d 次；可修正后重试 1 次）：%s"
+                                  % (attempts, SCHEMA_MAX_ATTEMPTS, "；".join((schema_doc.get("errors") or [])[:4])),
+                                  receipt_sha=receipt_sha, round_no=raw_round, receipt_id=rid, stale=False)
+            res["schemaValidation"] = dict(schema_doc, attempts=attempts, status="retryable", retryable=True)
+            res["ruleVersion"] = RULE_VERSION
+            res["evaluatorVersion"] = EVALUATOR_VERSION
+            return res
+        # 第 2 次仍不合格：记 invalid 并归档（若本回执还没归档过），不写台账、不放行
+        round_inv = int(raw_round) if isinstance(raw_round, int) and not isinstance(raw_round, bool) else 0
+        if prior_pre is None and round_inv >= 1:
+            inv_dir = os.path.join(review_abs, "history", "round-%04d" % round_inv)
+            if os.path.exists(inv_dir):
+                inv_dir = inv_dir + "-" + uuid.uuid4().hex[:4]
+            try:
+                os.makedirs(inv_dir, exist_ok=True)
+                _atomic_write_text(os.path.join(inv_dir, "REVIEW.json"), raw_bytes.decode("utf-8"))
+                rec_inv = {"round": round_inv, "at": _now(), "receiptId": rid, "receiptSha256": receipt_sha,
+                           "bundleSha256": bundle["bundleSha256"], "passed": False, "ok": False,
+                           "weightedScore": None, "ledgerWritten": False, "codes": ["REVIEW_SCHEMA_INVALID"],
+                           "archive": _rel(inv_dir, root), "issueDimensions": {}, "invalid": "schema",
+                           "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION}
+                _write_json(os.path.join(inv_dir, "META.json"), rec_inv)
+                _write_json(os.path.join(inv_dir, "SCORE.json"), res_inv := {
+                    "schema": 1, "kind": SCORE_KIND, "generatedAt": _now(), "round": round_inv,
+                    "receiptId": rid, "receiptSha256": receipt_sha, "stale": False, "ok": False,
+                    "passed": False, "delivery_allowed": False, "weighted_score": None, "blocking": [],
+                    "codes": ["REVIEW_SCHEMA_INVALID"], "warnings": [], "score": None,
+                    "schemaValidation": dict(schema_doc, attempts=attempts, status="invalid", retryable=False),
+                    "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION,
+                    "replay": False, "message": "回执 schema 校验重试 %d 次后仍不合格，记 invalid" % SCHEMA_MAX_ATTEMPTS})
+                _write_json(os.path.join(review_abs, "SCORE.json"), res_inv)
+                state["lastRound"] = max(int(state.get("lastRound", 0) or 0), round_inv)
+                state["history"].append(rec_inv)
+                _save_state(files["loop"], state)
+            except OSError:
+                pass
+        res = _invalid_result(["REVIEW_SCHEMA_INVALID"],
+                              "回执 schema 校验连续 %d 次不合格：记 invalid，不写台账、不放行（请修正后 prepare 新一轮）"
+                              % SCHEMA_MAX_ATTEMPTS, receipt_sha=receipt_sha, round_no=round_inv or raw_round,
+                              receipt_id=rid, stale=True)
+        res["schemaValidation"] = dict(schema_doc, attempts=attempts, status="invalid", retryable=False)
+        res["ruleVersion"] = RULE_VERSION
+        res["evaluatorVersion"] = EVALUATOR_VERSION
+        return res
+
+
+
     # ---- 绑定 / 内容指纹 / 视觉证据 ----
     codes = []
     stale = False
@@ -942,6 +1504,10 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
     if qa_codes:
         codes.extend(qa_codes)
         stale = True
+    mut_codes = _mutation_codes(issued, meta_binding, bundle)
+    if mut_codes:
+        codes.extend(mut_codes)
+        stale = True
     codes.extend(_visual_codes(body, bundle))
     warnings = []
     if not bundle.get("sheet"):
@@ -951,6 +1517,57 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
 
     # ---- reviewscore 复算（规则不改）----
     raw_score = RS.evaluate(body)
+
+    # ---- P0-6：未验证维度不得计为通过（显式 unverified[] 即使维度为 null 也要标出）----
+    unv_rows = raw_score.get("unverified") or []
+    explicit_unverified = bool(unv_rows)
+    if explicit_unverified:
+        dims_marked = [r.get("dimension") for r in unv_rows if isinstance(r, dict)]
+        codes.append("REVIEW_UNVERIFIED_DIMENSIONS")
+        warnings.append("未验证维度未计入通过：" + "、".join(str(d) for d in dims_marked))
+    # ---- 三问分开判：显式把 run/quality/after_edits 任一判 FAIL -> 不放行 ----
+    tq = body.get("threeQuestions") if isinstance(body.get("threeQuestions"), dict) else None
+    tq_fail = []
+    if tq:
+        for k, _t, _q in RP.THREE_QUESTIONS:
+            ent = tq.get(k)
+            v = ent.get("verdict") if isinstance(ent, dict) else ent
+            if isinstance(v, str) and v.strip().lower() in ("fail", "no", "false"):
+                tq_fail.append(k)
+    if tq_fail:
+        codes.append("REVIEW_THREE_QUESTIONS_FAIL")
+    # ---- P0-6 真实性核验：锚点 / 引文 / 时长（默认 advisory；strict 才升级为阻断码）----
+    loop_policy = str((meta if isinstance(meta, dict) else {}).get("claimPolicy") or "").lower()
+    body_policy = str((body.get("claimPolicy") if isinstance(body, dict) else "") or "").lower()
+    strict = bool(strict_claims) or loop_policy == CLAIM_STRICT_POLICY or body_policy == CLAIM_STRICT_POLICY
+    claim_res = _model_claim_checks(body, paths, bundle, strict=strict)
+    for w in claim_res["warnings"]:
+        if w not in warnings:
+            warnings.append(w)
+    for c in claim_res["codes"]:
+        if c not in codes:
+            codes.append(c)
+    # ---- P0-6 预算跟踪：默认 advisory，显式 --enforce-budget 或回执 budget.enforce=true 才阻断 ----
+    receipt_budget = body.get("budget") if isinstance(body.get("budget"), dict) else {}
+    budget_enforce = bool(enforce_budget) or receipt_budget.get("enforce") is True
+    budget_lim = _budget_limits(receipt_budget, state)
+    budget_used = _budget_used(state, receipt_budget)
+    budget_used["visualRounds"] = max(budget_used.get("visualRounds", 0), len(state.get("history") or []) + 1)
+    budget_doc = RP.budget_block(budget_lim, budget_used, enforce=budget_enforce)
+    if budget_doc["over"]:
+        if budget_enforce:
+            codes.append("REVIEW_BUDGET_EXCEEDED")
+        else:
+            warnings.append("REVIEW_BUDGET_OVER:" + ",".join(budget_doc["over"]))
+    # ---- pairwise 换位双跑（默认关闭；--pairwise 开启时缺/不一致/超预算 -> 阻断码）----
+    pw_res = _pairwise_check(body, state)
+    if pairwise:
+        if not pw_res["requested"]:
+            codes.append("PAIRWISE_MISSING")
+        elif not pw_res["agree"]:
+            codes.append("PAIRWISE_NOT_AGREED")
+        if pw_res["requested"] and not pw_res["budgetOk"]:
+            codes.append("PAIRWISE_BUDGET_EXCEEDED")
 
     # ---- 台账适配（只算，不写盘；违规不写回）----
     ledger_info = {"written": False, "violations": [], "violationDetails": [],
@@ -967,7 +1584,8 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
         ledger_info["reason"] = "invalid_issues"
     else:
         try:
-            transition = apply_review_to_ledger(prev_ledger, issues, round_no, branches)
+            transition = apply_review_to_ledger(prev_ledger, issues, round_no, branches,
+                                                content_hash=bundle.get("contentHash"))
         except ValueError as exc:
             ledger_info["violations"] = ["LEDGER_INPUT_INVALID"]
             ledger_info["violationDetails"] = [{"code": "LEDGER_INPUT_INVALID", "issue_id": None,
@@ -1019,8 +1637,33 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
     passed = bool(raw_score.get("passed") and trusted and ledger_compliant and not ledger_info["openBlocking"])
     delivery = bool(raw_score.get("delivery_allowed") and trusted and ledger_compliant and not ledger_info["openBlocking"])
     final_ok = bool(raw_score.get("ok") and trusted and ledger_compliant)
+    # ---- P0-6：FAIL 自动抽帧到 _failframes/（强制看帧；假片/缺 ffmpeg 如实记 skipped/failed，不影响评分）----
+    fail_frames = {"dir": None, "attempted": 0, "extracted": [], "failed": [], "skipped": "本次未失败，无需抽 FAIL 帧"}
+    if not passed and isinstance(issues, list):
+        try:
+            tl_doc, tl_st, _tl_e = EP._read_json_file(os.path.join(paths["work"], "timeline.json"))
+            plan = RK.fail_frame_plan(issues, tl_doc if tl_st == "ok" else {})
+            if plan:
+                mp4 = None
+                meta_s, ms, _me = EP._read_json_file(os.path.join(paths["review"], "_source.json"))
+                if ms == "ok" and isinstance(meta_s, dict) and isinstance(meta_s.get("mp4"), str):
+                    mp4 = meta_s["mp4"] if os.path.isabs(meta_s["mp4"]) else os.path.join(paths["review"], meta_s["mp4"])
+                if not mp4 or not os.path.isfile(mp4):
+                    fail_frames = {"dir": None, "attempted": len(plan), "extracted": [], "failed": [], "skipped": "成片不存在，无法自动抽 FAIL 帧"}
+                elif os.path.getsize(mp4) < 2048:
+                    # 占位/损坏的小文件不启 ffmpeg（夹具假片实测会拖慢评分）：如实标 skipped，不伪造帧
+                    fail_frames = {"dir": None, "attempted": len(plan), "extracted": [], "failed": [],
+                                   "skipped": "成片文件过小（%d 字节），疑似占位/损坏，未自动抽帧" % os.path.getsize(mp4)}
+                else:
+                    fail_frames = RK.extract_fail_frames(mp4, plan, os.path.join(paths["review"], "_failframes"))
+                    if fail_frames.get("extracted"):
+                        fail_frames["plan"] = plan
+        except Exception as exc:                        # noqa: BLE001
+            fail_frames = {"dir": None, "attempted": 0, "extracted": [], "failed": [],
+                           "skipped": "FAIL 帧抽取异常：%s: %s" % (type(exc).__name__, str(exc)[:120])}
     result = {
         "schema": 1, "kind": SCORE_KIND, "generatedAt": _now(),
+        "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION,
         "round": round_no, "receiptId": rid, "receiptSha256": receipt_sha,
         "bundleSha256": bundle["bundleSha256"], "contentHash": bundle["contentHash"],
         "ok": final_ok, "passed": passed, "delivery_allowed": delivery,
@@ -1033,6 +1676,22 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                    "foundFrames": bundle["foundFrames"], "sheet": bundle["sheet"],
                    "missingMaterials": bundle["missingMaterials"]},
         "ledger": ledger_info,
+        # ---- P0-6 / P1-10 只增字段 ----
+        "verifiedAfterMutation": bool(not stale and _verified_after_mutation(issued, bundle)),
+        "mutation": {"sha256": bundle.get("mutationSha256"),
+                     "issuedSha256": issued.get("mutationSha256"),
+                     "files": [f[0] for f in ((bundle.get("mutationFiles") or []))]},
+        "evidence": {"generation": bundle.get("evidenceGeneration"),
+                     "frameHashes": bundle.get("frameHashes") or {},
+                     "fingerprint": bundle.get("evidenceFingerprint")},
+        "budget": budget_doc,
+        "unverified": unv_rows,
+        "threeQuestions": {"answers": tq or {}, "fail": tq_fail},
+        "claimChecks": claim_res["checks"],
+        "pairwise": pw_res,
+        "schemaValidation": dict(schema_doc, attempts=int(issued.get("schemaAttempts") or 1) + 1,
+                                 status="valid", retryable=False),
+        "failFrames": fail_frames,
         "replay": False,
     }
     if amending is not None:
@@ -1059,7 +1718,11 @@ def score(work="work", film=None, review_dir=None, out=None, revisions=None, led
                    "receiptSha256": receipt_sha, "bundleSha256": bundle["bundleSha256"],
                    "passed": passed, "ok": final_ok, "weightedScore": raw_score.get("weighted_score"),
                    "ledgerWritten": ledger_info["written"], "codes": final_codes,
-                   "archive": _rel(round_dir, root), "issueDimensions": issue_dims}
+                   "archive": _rel(round_dir, root), "issueDimensions": issue_dims,
+                   "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION,
+                   "verifiedAfterMutation": result["verifiedAfterMutation"],
+                   "budgetOver": budget_doc["over"],
+                   "evidenceGeneration": bundle.get("evidenceGeneration")}
     if amending is not None:
         history_rec["amended"] = True
     _write_json(meta_path, history_rec)
@@ -1169,6 +1832,9 @@ def _base_status(paths):
                    "weightedScore": None, "problems": 0},
         "ledger": _ledger_info_readonly(paths["ledger"]),
         "codes": [], "warnings": [],
+        "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION,
+        "verifiedAfterMutation": None, "budget": None, "unverified": [], "claimChecks": None,
+        "pairwise": None, "mutation": None,
         "next": {"step": "render-review", "reason": "", "command": ""},
         "message": "",
     }
@@ -1268,7 +1934,14 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
         if qa_codes:
             codes.extend(qa_codes)
             stale = True
+        mut_codes = _mutation_codes(issued, meta_binding, bundle)
+        if mut_codes:
+            codes.extend(mut_codes)
+            stale = True
         res["binding"]["matches"] = not stale
+        res["verifiedAfterMutation"] = bool(not stale and _verified_after_mutation(issued, bundle))
+        res["mutation"] = {"sha256": bundle.get("mutationSha256"),
+                           "issuedSha256": issued.get("mutationSha256")}
     if not bundle.get("contentHash"):
         codes.append("CONTENT_HASH_MISSING")
         stale = True
@@ -1287,6 +1960,20 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
         stale = True
     res["codes"] = codes
     res["stale"] = bool(stale)
+    # P0-6 只读体检：预算/未验证/三问/声称核验/pairwise（不改变既有 state 枚举与 stale 语义）
+    try:
+        st_issued = _find_issued(state, rid) or {}
+        rbud = (raw.get("budget") if isinstance(raw.get("budget"), dict) else {})
+        res["budget"] = RP.budget_block(_budget_limits(rbud, state), _budget_used(state, rbud),
+                                        enforce=(rbud.get("enforce") is True))
+        res["unverified"] = raw.get("unverified") if isinstance(raw.get("unverified"), list) else []
+        loop_policy = str(meta.get("claimPolicy") or "").lower()
+        body_policy = str(raw.get("claimPolicy") or "").lower()
+        res["claimChecks"] = _model_claim_checks(raw, paths, bundle,
+                                                 strict=(loop_policy == CLAIM_STRICT_POLICY or body_policy == CLAIM_STRICT_POLICY))["checks"]
+        res["pairwise"] = _pairwise_check(raw, state)
+    except Exception:                                   # noqa: BLE001
+        pass
     if stale:
         res["state"] = "stale"
         res["review"]["template"] = False
@@ -1411,7 +2098,10 @@ def check(work="work", film=None, review_dir=None, out=None, ledger_path=None, r
     files = _review_files(paths["review"])
     out_doc = {"ok": False, "would_write": False, "round": None, "errors": [],
                "mismatches": [], "violations": [], "violationDetails": [],
-               "blocking": [], "weighted_score": None, "legal": {}, "message": ""}
+               "blocking": [], "weighted_score": None, "legal": {}, "message": "",
+               "ruleVersion": RULE_VERSION, "evaluatorVersion": EVALUATOR_VERSION,
+               "schemaValidation": None, "claimChecks": None, "budget": None,
+               "pairwise": None, "verifiedAfterMutation": None, "unverified": []}
     if not os.path.isfile(files["receipt"]):
         out_doc["message"] = "没有 REVIEW.json：先 prepare 并派独立评审填写"
         return out_doc
@@ -1438,6 +2128,29 @@ def check(work="work", film=None, review_dir=None, out=None, ledger_path=None, r
         out_doc["message"] = "revisions 不合法：%s" % exc
         return out_doc
     prev_ledger, _ = _load_ledger_file(paths["ledger"])
+    try:
+        bundle = collect_bundle(work=work, film=film, review_dir=review_dir, out=out, ledger_path=ledger_path)
+    except ValueError:
+        bundle = None
+    out_doc["schemaValidation"] = validate_receipt_schema(body)
+    if not out_doc["schemaValidation"].get("valid"):
+        out_doc["ok"] = False
+        out_doc["message"] = "回执未通过 JSON schema 校验（score 第 1 次不消耗轮次，修正后可重试 1 次；再错记 invalid）：%s" % "；".join((out_doc["schemaValidation"].get("errors") or [])[:4])
+        return out_doc
+    if bundle is not None:
+        meta = raw.get("loop") if isinstance(raw.get("loop"), dict) else {}
+        issued = _find_issued(state, meta.get("receiptId")) if meta.get("receiptId") else None
+        out_doc["verifiedAfterMutation"] = _verified_after_mutation(issued, bundle) if issued else None
+        loop_policy = str(meta.get("claimPolicy") or "").lower()
+        body_policy = str(body.get("claimPolicy") or "").lower()
+        out_doc["claimChecks"] = _model_claim_checks(body, paths, bundle,
+            strict=(loop_policy == CLAIM_STRICT_POLICY or body_policy == CLAIM_STRICT_POLICY))["checks"]
+        rbud = body.get("budget") if isinstance(body.get("budget"), dict) else {}
+        out_doc["budget"] = RP.budget_block(_budget_limits(rbud, state),
+            dict(_budget_used(state, rbud), visualRounds=max(_budget_used(state, rbud).get("visualRounds", 0), int(state.get("lastRound", 0) or 0) + 1)),
+            enforce=(rbud.get("enforce") is True))
+        out_doc["pairwise"] = _pairwise_check(body, state)
+        out_doc["unverified"] = body.get("unverified") if isinstance(body.get("unverified"), list) else []
     issue_rows = {str(r.get("id")): r for r in (prev_ledger.get("issues") or []) if isinstance(r, dict)}
     for iid, row in issue_rows.items():
         prev_status = str(row.get("status") or "OPEN").upper()
@@ -1454,7 +2167,8 @@ def check(work="work", film=None, review_dir=None, out=None, ledger_path=None, r
     out_doc["mismatches"] = list(raw_score.get("mismatches") or [])
     issues = body.get("issues") if isinstance(body.get("issues"), list) else []
     try:
-        transition = apply_review_to_ledger(prev_ledger, issues, out_doc["round"], branches)
+        transition = apply_review_to_ledger(prev_ledger, issues, out_doc["round"], branches,
+                                            content_hash=(bundle or {}).get("contentHash"))
         out_doc["violations"] = list(transition.get("violations") or [])
         out_doc["violationDetails"] = list(transition.get("violation_details") or [])
         out_doc["would_write"] = bool(raw_score.get("ok") and not out_doc["errors"]
@@ -1504,7 +2218,10 @@ def history(work="work", film=None, review_dir=None, out=None, ledger_path=None)
                        "ok": rec.get("ok"), "weightedScore": rec.get("weightedScore"),
                        "receiptId": rec.get("receiptId"), "receiptSha256": rec.get("receiptSha256"),
                        "bundleSha256": rec.get("bundleSha256"), "ledgerWritten": rec.get("ledgerWritten"),
-                       "codes": rec.get("codes") or [], "archive": rec.get("archive")})
+                       "codes": rec.get("codes") or [], "archive": rec.get("archive"),
+                       "ruleVersion": rec.get("ruleVersion"), "evaluatorVersion": rec.get("evaluatorVersion"),
+                       "verifiedAfterMutation": rec.get("verifiedAfterMutation"),
+                       "budgetOver": rec.get("budgetOver") or []})
     return {"ok": True, "schema": 1, "kind": KIND, "lastRound": state.get("lastRound", 0),
             "rounds": rounds, "message": ("共 %d 轮评分记录" % len(rounds)) if rounds else "还没有评分历史"}
 
@@ -1539,6 +2256,9 @@ def format_score(result):
         lines.append("  [闭环提示] " + " / ".join(r["warnings"]))
     if r.get("codes"):
         lines.append("  [闭环代码] " + " / ".join(r["codes"]))
+    if r.get("verifiedAfterMutation") is not None:
+        lines.append("  输入一致性（verifiedAfterMutation）：%s · 规则/评估器：%s / %s" % (
+            r.get("verifiedAfterMutation"), r.get("ruleVersion"), r.get("evaluatorVersion")))
     lines.append("  结论：%s（ok=%s · passed=%s · ledger.written=%s · round=%s%s）" % (
         "PASS" if r.get("passed") else "FAIL", r.get("ok"), r.get("passed"),
         ledger.get("written"), r.get("round"), " · replay" if r.get("replay") else ""))
@@ -1547,7 +2267,11 @@ def format_score(result):
 
 def format_status(res):
     r = res or {}
-    lines = ["[reviewloop] state=%s · ok=%s · stale=%s · round=%s" % (
+    if res.get("verifiedAfterMutation") is not None:
+        lines = ["[reviewloop] state=%s · ok=%s · stale=%s · round=%s · verifiedAfterMutation=%s" % (
+            res.get("state"), res.get("ok"), res.get("stale"), res.get("round"), res.get("verifiedAfterMutation"))]
+    else:
+        lines = ["[reviewloop] state=%s · ok=%s · stale=%s · round=%s" % (
         r.get("state"), r.get("ok"), r.get("stale"), r.get("round"))]
     lines.append("  " + str(r.get("message") or ""))
     if r.get("codes"):
@@ -1591,6 +2315,13 @@ def main(argv=None):
         if name in ("score", "check"):
             p.add_argument("--revisions", default="", metavar="JSON",
                            help='本轮各 owner_stage 的 revision，如 {"visual": "r2"}')
+        if name in ("score", "check"):
+            p.add_argument("--strict-claims", action="store_true", dest="strict_claims",
+                           help="P0-6：把锚点/引文原文命中/时长核验缺失升级为阻断码（默认只警告）")
+            p.add_argument("--enforce-budget", action="store_true", dest="enforce_budget",
+                           help="P0-6：预算超限升级为阻断码 REVIEW_BUDGET_EXCEEDED（默认只警告）")
+            p.add_argument("--pairwise", action="store_true",
+                           help="P0-6：要求回执带 pairwise 换位双跑且两次一致才采纳（默认关闭）")
         if name == "score":
             p.add_argument("--refresh-r1", action="store_true", dest="refresh_r1",
                            help="评分通过后自动重跑 render --stage review 刷新 R1/QC 报告；未通过不刷新")
@@ -1600,12 +2331,26 @@ def main(argv=None):
         if name == "prepare":
             p.add_argument("--reset-loop", action="store_true", dest="reset_loop",
                            help="归档现有 LOOP.json（含损坏文件）后重新发放回执；旧状态保存在 history/superseded/LOOP-*.json")
+            p.add_argument("--budget-limits", default="", dest="budget_limits", metavar="JSON",
+                           help='覆盖预算上限，如 {"visualRounds":3,"audioSegments":6,"rerenders":2,"exports":1}')
     args = ap.parse_args(argv)
     common = dict(work=args.work, film=args.film or None, review_dir=args.review_dir or None,
                   out=args.out or None, ledger_path=args.ledger or None)
     if args.cmd == "prepare":
         try:
-            payload = prepare(reset_loop=bool(getattr(args, "reset_loop", False)), **common)
+            blim = None
+            _raw_bl = getattr(args, "budget_limits", "") or ""
+            if _raw_bl:
+                try:
+                    blim = json.loads(_raw_bl)
+                except ValueError as exc:
+                    _input_error("--budget-limits 不是合法 JSON：%s" % exc, args.as_json)
+                    return 2
+                if not isinstance(blim, dict):
+                    _input_error("--budget-limits 必须是 JSON 对象", args.as_json)
+                    return 2
+            payload = prepare(reset_loop=bool(getattr(args, "reset_loop", False)),
+                              budget_limits=blim, **common)
         except (OSError, ValueError) as exc:
             _input_error(exc, args.as_json)
             return 2
@@ -1624,7 +2369,10 @@ def main(argv=None):
                 return 2
         try:
             payload = score(revisions=revs, refresh_r1=bool(getattr(args, "refresh_r1", False)),
-                            amend=bool(getattr(args, "amend", False)), **common)
+                            amend=bool(getattr(args, "amend", False)),
+                            strict_claims=bool(getattr(args, "strict_claims", False)),
+                            enforce_budget=bool(getattr(args, "enforce_budget", False)),
+                            pairwise=bool(getattr(args, "pairwise", False)), **common)
         except (OSError, ValueError) as exc:
             _input_error(exc, args.as_json)
             return 2
@@ -1643,6 +2391,8 @@ def main(argv=None):
                 return 2
         try:
             payload = check(revisions=revs, **common)
+            if getattr(args, "strict_claims", False):
+                payload["claimChecks"] = dict(payload.get("claimChecks") or {}, strict=True, policy="enforce")
         except Exception as exc:                         # noqa: BLE001
             _input_error("check 失败：%s: %s" % (type(exc).__name__, exc), args.as_json)
             return 2
