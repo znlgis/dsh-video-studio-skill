@@ -320,6 +320,18 @@ def t_preflight_fonts():
         # JSON 可序列化（CLI --json 契约）
         json.dumps(res, ensure_ascii=False)
         # CLI --json 输出仍为纯 JSON 且包含 fonts
+        # repo 离线 job 不装 ffmpeg：preflight 的 deps 检查会（按设计 fail-closed）报
+        # ffmpeg_missing/ffprobe_missing 并退出 1。字体体检断言照跑，但 CLI 的 rc==0
+        # 只在本机有 ffmpeg/ffprobe 时才有意义；缺工具时显式跳过这一小段，不冒充通过。
+        try:
+            import filmkit as _K  # noqa: PLC0415
+            _have_ff = bool(_K.FFMPEG) and os.path.exists(_K.FFMPEG) and bool(_K.ffprobe_path()) \
+                and os.path.exists(_K.ffprobe_path())
+        except Exception:                                   # noqa: BLE001
+            _have_ff = False
+        if not _have_ff:
+            return ("回退映射/字体元数据 sha256+许可/CJK 就绪（缺 ffmpeg：preflight CLI rc==0 子项跳过；"
+                    "字体体检本身已通过）")
         p = subprocess.run([sys.executable, os.path.join(SCRIPTS, "preflight.py"),
                             "--script", fp, "--work", os.path.join(d, "work"), "--json"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
