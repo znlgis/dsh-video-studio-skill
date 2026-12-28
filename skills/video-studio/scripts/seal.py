@@ -60,6 +60,8 @@ SEAL_ITEMS = (
     ("FACTS.md", ("", "FACTS.md")),             # 可选
     ("design.json", ("work", "design.json")),
     ("gates.json", ("work", "gates.json")),
+    # P1-1：人工覆盖层（work/overrides.json）存在才收；它进签核/内容指纹，封存时也要留证
+    ("overrides.json", ("work", "overrides.json")),
 )
 
 # 缺了这些，这一包就不算"交付凭据"，封装与校验都直接退 2 并点名。
@@ -236,6 +238,18 @@ def _final_summary(work, out_dir):
     review_ok = bool(score_doc) and bool(score_doc.get("passed")) and bool(score_doc.get("delivery_allowed"))
     user_release = bool(signoffs.get("release", {}).get("by") == "user"
                         and signoffs.get("release", {}).get("signerKind") == "user")
+    # P1-1：人工覆盖层随快照冻结（sha256 + 条数；缺省 = 没有覆盖层，不编造指纹）
+    overrides_info = {"present": False, "sha256": None, "count": 0, "fingerprint": None}
+    ov_path = os.path.join(work, "overrides.json")
+    if os.path.isfile(ov_path):
+        try:
+            ov_doc = _load_json(ov_path, default=None)
+            ov_rows = ov_doc.get("overrides") if isinstance(ov_doc, dict) else None
+            overrides_info = {"present": True, "sha256": _sha256_file(ov_path),
+                              "count": len(ov_rows) if isinstance(ov_rows, list) else 0,
+                              "fingerprint": (ov_doc.get("fingerprint") if isinstance(ov_doc, dict) else None)}
+        except OSError:
+            overrides_info = {"present": True, "sha256": None, "count": 0, "fingerprint": None}
     summary = {
         "schema": 1, "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "sourceContentHash": gates_doc.get("contentHash"),
@@ -245,8 +259,13 @@ def _final_summary(work, out_dir):
             "passed": score_doc.get("passed"), "delivery_allowed": score_doc.get("delivery_allowed"),
             "ok": score_doc.get("ok"), "blocking": score_doc.get("blocking"),
             "codes": score_doc.get("codes"), "stale": score_doc.get("stale"),
-            "threshold": score_doc.get("threshold"), "receiptId": score_doc.get("receiptId")},
+            "threshold": score_doc.get("threshold"), "receiptId": score_doc.get("receiptId"),
+            # P0-6/P1-10：评审口径版本与输入一致性随交付摘要冻结
+            "ruleVersion": score_doc.get("ruleVersion"),
+            "evaluatorVersion": score_doc.get("evaluatorVersion"),
+            "verifiedAfterMutation": score_doc.get("verifiedAfterMutation")},
         "issues": {"total": len(issues or []), "byStatus": by_status, "openBlockers": open_blockers},
+        "overrides": overrides_info,
         "signoffs": signoffs, "reviewPassed": review_ok,
         "userReleaseSignoff": user_release,
         "notes": ["auto/policy 签核不是用户本人确认；userReleaseSignoff 只认 release 的 by=user 且 signerKind=user",
@@ -262,6 +281,9 @@ def _final_summary(work, out_dir):
                                  else ("未通过或不可用（见 review.SCORE）" if score_doc else "尚无 SCORE.json")),
              "- 问题台账：%d 条，状态 %s；开放阻断 %s" % (summary["issues"]["total"], by_status,
                                                    open_blockers or "无"),
+             "- 人工覆盖层（work/overrides.json）：%s" % (
+                 ("%d 条 · sha256 %s" % (overrides_info["count"], (overrides_info["sha256"] or "")[:16]))
+                 if overrides_info.get("present") else "无（没有人工覆盖）"),
              "- release 是否用户本人签核：%s" % ("是" if user_release else "否（policy/agent 或未签）"),
              "", "## 签核明细", ""]
     if signoffs:

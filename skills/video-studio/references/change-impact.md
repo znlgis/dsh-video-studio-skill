@@ -79,3 +79,14 @@ python <SKILL_DIR>/scripts/make.py diff old.json new.json --work work
 | 合集根/单集 `scenes.py` | 各集画面与单集 QA；各集 scenes 必须一致 | 统一放合集根后 `render`（受影响集）→ `verify` |
 
 `next` 会按当前快照给出唯一下一步；完整的锚点指纹、快照覆盖范围与系列门禁判据见 [series.md](series.md)。
+
+---
+
+## 7. 2026-12 增补：依赖级失鲜解释、检查缓存与分段续渲（P1-2）
+
+- **失鲜原因说人话**：`python scripts/stagewatch.py --work work --json` 的每行新增 `stale_reasons[]`，逐条说明「改了什么 → 哪些资产/阶段失效 → 最小重做集」，例如：改台词（`script`）→ TTS/时间轴/字幕/配乐分段/音效/混音/画面/成片/QA；改声线（`design`/`style`）→ TTS 与整链；改 `words`/字幕 → `sub.srt/sub.ass` 与画面；改设计 → 画面全量重渲（分段续渲时按段指纹只补失效段，改全片输入需重渲；具体开关见 render.py 的 `--stage frames` 说明）。`minimalStages` 是按 `STAGE_IO` 依赖图算出的最小重做集，`minimalRerun` 是对应 `render.py --stage ...` 命令；`segmentsHint` 给出分段续渲建议。原有 `issues[].rerun`/`RERUN_HINT` 与 strict 语义不变。
+- **检查缓存**：`checkcache.py` 只缓存 **pass** 结果（fail/skip/error 永不缓存），键 = 检查 id + 输入指纹 + 工具/浏览器身份 + 参数，放在 `work/.cache/checks/` 私有目录；指纹或工具身份变化自动失效。`--status` 只读统计，`--clear --confirm` 清空。
+- **分段续渲启动开销**：`checkcache.plan_segment_reruns(n_segments, dirty_indices, merge_gap=1, max_group=4)` 把相邻失效段合并成最少启动批次；`estimate_rerun_cost(groups)` 粗估启动/渲染秒数。`--segments` 仍是"只重渲选定段、其余必须可复用"，`--only-stale` 只补"已证明过时"的段，`--reset-segments` 全量。
+- **降级账本**：`degradations.py --work work --list --json` 查看 `work/degradations.json`（TTS 重试、字体回退、素材替代、渲染器回退等）；降级不改变门禁三态，但 QC 报告/交付摘要应逐条列出（`degradations.report_lines(work)`）。
+- **人工覆盖层**：改 `work/overrides.json`（`overrides.py --project . set --target design --path /visual/layout --value '"center"'`）等于改内容：覆盖层指纹进内容指纹 → 旧签核/旧评审回执自动失效；重生成 design.json 不会冲掉覆盖（优先级：design.json < overrides 条目，同 path 列表后者胜）；no-op/失效条目自动清理，删空自动删除文件。
+- **定位式修改**：`changekit patch --id <实验> --locator '{"objectId":"s2"}' --ops '[...]'` 只允许改被指认对象/字段（越界拒绝）；所有改动进入 `work/changes.json`，用 `changekit changes | diff --change-id ID | revert --change-id ID --confirm` 查看/按条回滚（回滚前要求目标当前值仍等于该变更写入的新值，且自动备份到 `work/changes-backup/`）。
