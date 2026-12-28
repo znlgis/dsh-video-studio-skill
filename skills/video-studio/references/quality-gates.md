@@ -329,3 +329,20 @@ SKIP 必须写成 0 或逐项说明原因：SKIP != 通过。
 > 文档里的总数句式（「144 条断言 / 自检 144 条」这类），写错就红——所以示例里不再写死第二个总数。
 
 > 自查口令：如果一条门禁从来没失败过，先确认它是不是根本测不到。
+
+
+---
+
+## 2026-12 门禁补强索引（G18–G22 + P1-10）
+
+| 项 | 模块 | 文档 |
+|---|---|---|
+| 运动健康 / 首帧 / 纯色闪 / 冻结×有声 / 母版前静止探针 | `qa_frames.py`（`report` 新增 `motion_health`/`hook`/`first_frame`/`flash_colors`/`freeze_audio`；`pre_freeze_probe`；`--no-motion`/`--pre-freeze`） | frame-qa.md §7 |
+| 屏幕文字真实性体检（对比度/最小等效字号/遮挡/数字可追溯） | `qatext.audit_scan`（G21；落 `work/qa/text_audit.json`；`filmkit.subtitle_meta_*` 字幕框钩子） | delivery-gates.md §8.4 |
+| 声明式变更校验（SSIM/PSNR + 0.1 s 音频 RMS/相关） | `changecheck.py`（G18；`--expect-changed`/`--expect-audio-changed`/`--expect-removed`；落 `work/qa/changecheck.json`） | delivery-gates.md §8.1 |
+| VMAF v1 / CAMBI / 最差帧 / dist-delay / 非有限指标拒绝 | `qavmaf.py`（默认 v0 不变；`--vmaf-model`/`--vmaf-model-path`/`--cambi`/`--dist-delay`） | delivery-gates.md §8.6 |
+| 字幕逐词高亮（可选，默认关）+ 切缝丢词 advisory | `filmkit.draw_subtitle(highlight=, t=, highlight_color=)` / `highlight_kwargs`；`qaasr.cut_word_loss` | word-timeline.md §7、delivery-gates.md §8.5 |
+
+**判据版本提示**：新判据均为 advisory，规则版本随报告字段（`qa_frames.__version__`、`qavmaf.__version__`、
+`changecheck/1`、`text-audit/1`、`qaasr/1`）落盘；升级阈值时请同步更新本文档与对应模块常量注释。
+

@@ -645,6 +645,14 @@ def _asr_faster_whisper(wav, *, model_size="small", lang="zh", vad=False, log=pr
         if not (math.isfinite(a) and math.isfinite(b)):
             continue
         seg = {"start": round(a, 3), "end": round(b, 3), "text": txt}
+        # ASR 自带的段级置信度（faster-whisper avg_logprob；缺/非有限不写）——仅附加字段，
+        # 供下游排查"低置信片段"，不替代 _timing_metrics 里基于时间戳的 confidence。
+        try:
+            _lp = float(getattr(s, "avg_logprob", float("nan")))
+            if math.isfinite(_lp):
+                seg["avg_logprob"] = round(_lp, 4)
+        except (TypeError, ValueError):
+            pass
         try:
             words = list(getattr(s, "words", None) or [])
         except Exception:                           # noqa: BLE001
@@ -1290,6 +1298,114 @@ def _run_cut_word_loss(a, ap):
     if a.strict and res["checked"] and res["cut_words"] > 0:
         return 1
     return 0
+# ---------------------------------------------------------------- 切缝丢词检测（P1-4，advisory）
+def cut_word_loss_at_seams(scenes, segments, *, seams=None, pad=0.35, tol=0.08, min_recall=0.6):
+    """切缝丢词检测（advisory，不改 gate 判定）：对照 TTS 词级时间戳与 ASR 文本。
+
+    为什么需要：剪辑/重排/裁剪把一句台词从中间切开时，整片字符召回可能仍然 > 0.85
+    （只丢一两个字），G12 照样 pass；但观众在硬切处听到的可能是半截词。本函数只检查
+    **声明的切缝附近**（默认取各场景 start；也可显式传 seams）：
+      1) 切缝把 TTS 词拦腰切断（word.start < seam - tol 且 word.end > seam + tol）-> warning；
+      2) 切缝 ±pad 秒窗口内，TTS 词文本与 ASR 片段文本的字符召回 < min_recall -> warning。
+    没有 words_abs 词级时间戳 / 没有切缝 / 没有 ASR 文本时如实记 judged=False 与 reason
+    （没查 != 通过），绝不把缺数据当"没有丢词"。
+    返回 {judged, seams: [{seam, split_words, expected_words, expected_chars, observed_chars,
+          recall, warning}], warnings, reason, pad, tol, min_recall}。
+    """
+    rep = {"judged": False, "seams": [], "warnings": [], "reason": None,
+           "pad": float(pad), "tol": float(tol), "min_recall": float(min_recall)}
+    sc = [s for s in (scenes or []) if isinstance(s, dict)]
+    if seams is None:
+        seams = []
+        for i, s in enumerate(sc):
+            if i <= 0:
+                continue
+            try:
+                st = float(s.get("start"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(st) and st > 0:
+                seams.append(st)
+    clean_seams = []
+    for x in seams or []:
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(v) and v > 0:
+            clean_seams.append(round(v, 3))
+    clean_seams = sorted(set(clean_seams))
+    if not clean_seams:
+        rep["reason"] = "没有可检查的切缝（单段片或未提供 seams）"
+        return rep
+    words = []
+    for s in sc:
+        for w in (s.get("words_abs") or []):
+            if not isinstance(w, dict):
+                continue
+            try:
+                a, b = float(w.get("start")), float(w.get("end"))
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(a) and math.isfinite(b)):
+                continue
+            txt = str(w.get("text") or w.get("word") or "")
+            if not txt:
+                continue
+            if b < a:
+                a, b = b, a
+            words.append({"text": txt, "start": a, "end": b,
+                          "scene": str(s.get("id") or "")})
+    if not words:
+        rep["reason"] = "timeline 没有 words_abs 词级时间戳：切缝处是否切断词无法判定"
+        return rep
+    segs = []
+    for sg in (segments or []):
+        if not isinstance(sg, dict):
+            continue
+        try:
+            a, b = float(sg.get("start")), float(sg.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(a) and math.isfinite(b)):
+            continue
+        txt = str(sg.get("text") or "")
+        if txt:
+            segs.append({"start": a, "end": b, "text": txt})
+    rep["judged"] = True
+    if not segs:
+        rep["reason"] = "没有 ASR 片段文本：只查了\"切缝是否切断词\"，未做窗口文本召回"
+    for seam in clean_seams:
+        splits = [w for w in words if w["start"] < seam - float(tol)
+                  and w["end"] > seam + float(tol)]
+        exp = [w for w in words if w["end"] >= seam - float(pad)
+               and w["start"] <= seam + float(pad)]
+        exp_txt = "".join(w["text"] for w in exp)
+        obs_txt = "".join(sg["text"] for sg in segs
+                          if sg["end"] >= seam - float(pad) and sg["start"] <= seam + float(pad))
+        recall = None
+        if segs and exp_txt:
+            try:
+                recall = round(float(_char_recall(_norm_text(exp_txt), _norm_text(obs_txt))), 4)
+            except Exception:                       # noqa: BLE001
+                recall = None
+        row = {"seam": seam,
+               "split_words": [{"text": w["text"], "start": round(w["start"], 3),
+                                "end": round(w["end"], 3), "scene": w["scene"]}
+                               for w in splits],
+               "expected_words": len(exp), "expected_chars": len(_norm_text(exp_txt)),
+               "observed_chars": len(_norm_text(obs_txt)), "recall": recall}
+        rep["seams"].append(row)
+        if splits:
+            rep["warnings"].append(
+                "切缝 %.2fs 切断了 %d 个词（%s）——硬切落在一个词中间，观众可能听到半截音"
+                % (seam, len(splits), "、".join("%s@%.2f–%.2f" % (w["text"], w["start"],
+                                                                w["end"]) for w in splits[:3])))
+        if recall is not None and recall < float(min_recall):
+            rep["warnings"].append(
+                "切缝 %.2fs ±%.2fs 内 TTS 词与 ASR 文本召回 %.2f < %.2f（疑似切缝丢词，"
+                "请人工试听该切点）" % (seam, float(pad), recall, float(min_recall)))
+  return rep
 
 def _duration_of_line(sc, got) -> dict:
     """单行旁白的"实测时长"：返回 {"s": 秒|None, "source": 来源|None, "reason": 原因}。
@@ -1979,6 +2095,23 @@ def report(film_mp4, tl, script=None, *, model_size="small", lang="zh", out_json
                 "offsets", "offset_ref", "gate", "warnings", "errors",
                 "coverage", "confidence", "timing"):
         rep[key] = judged[key]
+    # P1-4 切缝丢词检测（advisory）：不改 gate；结果写进附加字段 cut_word_loss，warning 并入
+    # warnings。任何异常都降级为"没查"（judged=False），绝不拖垮主判定。
+    try:
+        _cwl = cut_word_loss_at_seams(scenes, rep["asr_segments"])
+        if rep.get("limited"):
+            _cwl["limited"] = True
+        rep["cut_word_loss"] = _cwl
+        for _w in (_cwl.get("warnings") or []):
+            rep["warnings"].append(_w)
+    except Exception as _e:                         # noqa: BLE001
+        rep["cut_word_loss"] = {"judged": False, "seams": [], "warnings": [],
+                                "reason": "切缝丢词检测异常：%s" % _e}
+    # 附加：ASR 段级平均置信度（有 avg_logprob 才有；否则 None——"推不出"不是 0）
+    _lps = [float(sg["avg_logprob"]) for sg in rep["asr_segments"]
+            if isinstance(sg, dict) and sg.get("avg_logprob") is not None]
+    rep["asr_confidence"] = (round(float(math.exp(sum(_lps) / len(_lps))), 4)
+                             if _lps else None)
     if rep.get("limited"):
         # _judge 的 warnings 覆盖了上面裁剪块里 append 的提示；覆盖后重新补，
         # 否则限时口径的 warning 被静默丢掉（selftest 实测抓到过）。
@@ -2496,7 +2629,49 @@ def selftest() -> int:
         check("引擎不可用 -> skipped（不冒充 pass）", c_no_engine)
         check("无音轨 -> skipped", c_no_audio)
         check("离线回放 + 报告 JSON 字段", c_replay)
+        def c_cut_word_loss():
+            """P1-4：切缝处被拦腰切断的词 / 窗口文本召回低 -> advisory warning；缺词表 skipped。"""
+            scenes = [
+                {"id": "l1", "start": 0.0, "end": 4.0, "text": "第一句正常说完",
+                 "words_abs": [{"text": "第一句", "start": 0.5, "end": 1.6},
+                               {"text": "正常", "start": 1.6, "end": 2.4},
+                               {"text": "说完", "start": 2.4, "end": 3.4}]},
+                {"id": "l2", "start": 4.0, "end": 8.0, "text": "第二句从一半开始",
+                 "words_abs": [{"text": "第二句", "start": 4.0, "end": 5.0},
+                               {"text": "从一半", "start": 5.0, "end": 6.0},
+                               {"text": "开始", "start": 6.0, "end": 7.0}]},
+            ]
+            # 切缝 4.0s 落在 l2 首词 "第二句"（start=4.0 不算切断：start 不 < 3.92），
+            # 造一个真正被切断的词：把 l1 末词延长跨过 4.0s。
+            scenes[0]["words_abs"][-1]["end"] = 4.2
+            segs = [{"start": 0.4, "end": 3.9, "text": "第一句正常说"},
+                    {"start": 4.1, "end": 7.2, "text": "第二句从一半开始"}]
+            r = cut_word_loss_at_seams(scenes, segs, seams=[4.0])
+            if not r["judged"] or not r["seams"]:
+                return False, "应判定并输出切缝行：%r" % r
+            if not r["seams"][0]["split_words"]:
+                return False, "跨切缝的词未被识别为切断：%r" % r["seams"][0]
+            if not any("切断了" in w for w in r["warnings"]):
+                return False, "缺少切词 warning：%r" % r["warnings"]
+            # 窗口召回：ASR 完全缺词 -> 召回低 -> warning
+            r2 = cut_word_loss_at_seams(scenes, [{"start": 4.0, "end": 7.0, "text": "完全无关"}],
+                               seams=[4.0], pad=0.5)
+            if not any("召回" in w for w in r2["warnings"]):
+                return False, "窗口文本召回低未告警：%r" % r2
+            # 缺 words_abs -> judged=False 并写 reason（不能冒充通过）
+            r3 = cut_word_loss_at_seams([{"id": "a", "start": 0.0, "end": 2.0, "text": "x"},
+                                {"id": "b", "start": 2.0, "end": 4.0, "text": "y"}],
+                               segs, seams=[2.0])
+            if r3["judged"] or "words_abs" not in str(r3.get("reason")):
+                return False, "缺词级时间戳应记未判：%r" % r3
+            # 单段无切缝 -> judged=False
+            r4 = cut_word_loss_at_seams(scenes[:1], segs)
+            if r4["judged"]:
+                return False, "单段无切缝不应有判定：%r" % r4
+            return True, "切词 + 窗口低召回均告警；缺词表/无切缝记未判"
+
         check("limit_seconds 按窗口裁文本、不误判", c_limit_seconds)
+        check("P1-4 切缝丢词检测（advisory）", c_cut_word_loss)
         check("CLI 端到端（退出码）", c_cli)
         check("import 无副作用", c_import)
     finally:
