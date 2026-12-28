@@ -258,7 +258,7 @@ cordis.patch.yml             组合包 patch（insert: video-studio）
 icon.svg / locale/*.json     插件页展示元数据
 skills/video-studio/
   SKILL.md                   主线：零拷贝上手 / 提案 / 设计 DSL / 八阶段 / 引擎 / 画质 / 声音 / 提示点 / 质检 / 升级
-  references/                （30 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
+  references/                （34 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
                              footage · hybrid-overlay · audio · audio-variation · sfx-design
                              web-engine · frame-qa · quality-gates · delivery-gates · word-timeline · change-impact
                              portrait-and-motion · machine-facts · pitfalls · script-index
@@ -269,6 +269,9 @@ skills/video-studio/
                              native-entry（DSH Host 工具 / 启用与边界）· review-loop（证据包、REVIEW.json 与服务端复算）
                              change-experiment（受控 JSON 修改 / 沙盒前后对照 / 显式确认写回）
                              series（视频合集/系列：锚点、每集派生、S1–S5 门禁、评审包、发布物料）
+                             reference-remake（参考片逆向分层拆片包 REFERENCE.md / timeline.json）
+                             sourcelint（源级确定性扫描 / 字体回退与许可体检）
+                             script-judge（生成前剧本四维评审，只出建议不改稿）· evals（行为评测入口）
   scripts/intake.py          出片前问诊（固定 8 题 -> work/intake.json -> brief；含制作方式推荐与产线路由）
   scripts/propose.py         提案器（--brief/--revise/--confirm/--diff + 片间去重台账）
   scripts/designkit.py       设计 DSL（采样/校验/转计划/设计距离/字幕参数）
@@ -336,6 +339,15 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/refindex.py        references 索引自检（缺标题/坏链/重号/孤儿/死数字；check + inventory）
   scripts/ctxbudget.py       上下文预算分批（超限**不截断**，返回可恢复的范围指引）
   scripts/capmatrix.py       能力矩阵（声明 vs 观测分离；inferred 声明必须标 UNVERIFIED_DECLARATION）
+  scripts/refbreak.py        参考片逆向（REFPACK：REFERENCE.md 分层拆片包 + timeline.json + 每镜帧/指标/复刻路线）
+  scripts/callledger.py      外部调用账本（规范请求指纹 + 写前 claim + unknown 阻塞不自动重放 + 回执/授权三态）
+  scripts/tts_local.py       可选本地 TTS 后端（piper/kokoro/自定义命令模板；默认关，edge 仍是默认）+ 配音时长适配公式
+  scripts/sourcelint.py      源级确定性扫描（Date.now/Math.random/rAF/CSS 动画/网络/缺本地资源；advisory+白名单）
+  scripts/changecheck.py     P0-5 声明式变更校验（expect-changed/audio-changed/removed；分块 SSIM/PSNR + 0.1s 音频窗）
+  scripts/overrides.py       人工覆盖层 work/overrides.json（重生成 design 不覆盖人工改动；空覆盖清理；进签核指纹）
+  scripts/checkcache.py      昂贵检查结果缓存（只缓存 pass；指纹+工具身份键；失败永不缓存）与分段重渲合并
+  scripts/degradations.py    降级/回退事件账本（TTS 重试、字体回退、素材替代等；不改门禁三态）
+  scripts/scriptjudge.py     生成前剧本四维评审（节奏/口语/新鲜度/结构；只出建议，不自动改稿）
   tools/drift_check.py       文档-代码漂移守卫（selfcheck 条数口径 + 文档引用的文件必须真实存在）
   tools/clean_work.py        清理守卫 CLI（只删 work 下白名单子目录；默认 dry-run，--trash 走回收目录）
   requirements.txt           Python 依赖（必需 / 强烈建议 / 可选三档，带注释）
@@ -371,6 +383,18 @@ tools/selftest_noscipy.py    无 scipy 兜底路径自检（CI 用；屏蔽 scip
 tools/falsify.py             门禁证伪矩阵（给每条检查注入 mutant，要求对应用例当场变红；--run / --self-test / --strict）
 tools/mutants/               mutant 契约与数据（README.md 是契约；targets.json 由 --enumerate 生成；benched.json 单列证明不了的项；scope.json 显式责任矩阵；gamma-g17.json 是 G17 script 探针 mutant）
 tools/footage_selftest.py    素材线自检（自己造带烧录字幕/水印的素材，跑 probe→qa 全链 + F1–F9）
+tools/footage_roughcut_selftest.py 粗剪决策层自检（静音/口癖/重拍候选、删除上限、timemap、确认后才消费）
+tools/footageqa_invariants_selftest.py F10 台账/词级 EDL 不变量 + F11 接缝静音 advisory 自检
+tools/qa_gates_selftest.py   零素材新判据跨模块自检（运动/首帧/文字体检/声明式变更/VMAF/逐词高亮）
+tools/callledger_selftest.py 外部调用账本自检（claim/unknown 阻塞/resolve/回执/授权三态/TTS 接线）
+tools/refbreak_selftest.py   参考片逆向自检（分层包完整性/重复运行逐字节一致/缺工具降级/intake 分支）
+tools/sourcelint_selftest.py 源级体检与字体预检自检（非确定性扫描/web 字体就绪/字体元数据）
+tools/tts_local_selftest.py  可选本地 TTS 自检（命令模板/piper,kokoro 探测/时长适配/voicekit 放行）
+tools/wg_review_selftest.py  审片真实性/定位反馈/人工覆盖层/失鲜缓存/评分台账自检（19 tests）
+tools/publish_matrix_selftest.py 多平台发布矩阵自检（竖屏/各平台封面与文案/manifest/缺输入 fail-closed）
+tools/series_footage_selftest.py 系列素材线/hybrid 自检（混合合集、F1–F9 复用、--from-episode、多平台发布）
+tools/script_judge_selftest.py 生成前剧本四维评审自检（四维规则/候选只建议不改稿/CLI 契约）
+tools/fault_inject.py       门禁故障注入自测（G7/G8/G9/G11/G13/G14/G15；断言注入后门禁必须 fail）
 tools/factcheck_selftest.py  事实核查 draft/finalize/facts 签核回归（3 项）
 tools/signoff_policy_selftest.py 签核主体/自动验收/封存摘要回归（7 项）
 tools/matchstyle_selftest.py hybrid 风格对齐自检（素材画像 -> 图文段配色，含左右黑带回归）
@@ -393,6 +417,7 @@ tools/asset_license_selftest.py 素材授权 CLI 回归（--check 只读检查�
 tools/design_contract_selftest.py 设计契约一致性回归（design.schema.json 与 designkit.validate_design 的合法/非法夹具对照）
 docs/compatibility.md        兼容性证据报告（生成物：DSH 版本 + 证据脚本 + 本轮真实执行结果）
 docs/OPEN-SOURCE-BENCHMARK.md 开源对标：20 个同类项目的优劣分析、8 项已落地增强的出处与未做清单（v3.9.0 的依据）
+docs/EVAL.md                行为评测答案键（门禁语义/阈值/评审回路/交付规格/事实核查；critical failures；勿暴露给被评 agent）
 .github/workflows/ci.yml     CI：repo 体检（ubuntu+windows）+ 技能自检（ubuntu，含 VMAF/素材线/hybrid/web）+ py39 + Windows advisory
 ```
 

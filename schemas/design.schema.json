@@ -580,6 +580,30 @@
        ],
        "default": 2,
        "description": "字幕最多折几行（默认 2；1 = 强单行，超长会被省略/缩字）。范围 1–3 与 designkit.validate_design 同源。"
+      },
+      "highlight": {
+       "anyOf": [
+        {"type": "null"},
+        {"type": "boolean"},
+        {"type": "string", "enum": ["active", "all"]},
+        {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "mode": {"type": ["string", "null"], "enum": ["active", "all", null]},
+          "enabled": {"type": "boolean"},
+          "color": {
+           "anyOf": [
+            {"type": "null"},
+            {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3},
+            {"type": "string", "pattern": "^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$"}
+           ]
+          }
+         }
+        }
+       ],
+       "default": null,
+       "description": "逐词高亮（P1-4，默认 null=关，渲染逐像素不变）：true/active 随当前词高亮；all 全词高亮；对象可写 {mode, enabled, color}。高亮色须对字幕背板满足对比度，执行校验以 designkit.validate_design 为准。"
       }
      }
     },

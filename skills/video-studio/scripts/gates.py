@@ -160,6 +160,20 @@ def content_hash(script=None, scenes_path="", script_path="", engine="pil", web_
     design_path = os.path.join(str(work), "design.json") if work else ""
     if design_path and os.path.exists(design_path):
         payload["design"] = _sha1_file(design_path)
+    # 人工覆盖层（work/overrides.json，P1-1）：内容相同但覆盖改了 = 画面/声音可能变了，
+    # 旧签核必须失效。空覆盖/缺文件返回空串，不改变旧 contentHash（向后兼容）。
+    if work:
+        try:
+            import overrides as _OV
+            _ov_fp = _OV.fingerprint(work=str(work))
+        except ImportError:
+            _ov_fp = ""
+        except ValueError as _e:
+            # 坏 overrides.json 不能让指纹静默退化成“无覆盖”：把错误文本纳入指纹，
+            # 使旧签核必然失效，由调用方/渲染阶段给出可读报错。
+            _ov_fp = "invalid:" + _sha1_text(str(_e))
+        if _ov_fp:
+            payload["overrides"] = _ov_fp
     here = os.path.dirname(os.path.abspath(__file__))
     payload["design_engine"] = {name: _sha1_file(os.path.join(here, name + ".py"))
                                 for name in ("designkit", "stylekit", "grammar")}

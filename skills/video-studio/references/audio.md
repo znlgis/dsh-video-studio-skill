@@ -707,7 +707,7 @@ python -c "import sfxkit; print(sfxkit.render('whoosh', dur=1.2).shape)"
 现有 `tools/asset_license.py` 认 `film.json` 的 `assets.audio[]`：
 
     "assets": {"audio": [{
-        "path": "assets/bgm/theme.mp3",   // 相对 film.json 所在目录或绝对路径
+        "path": "bgm/theme.mp3",          // 相对 film.json 所在目录或绝对路径（示例）
         "title": "Theme", "author": "…",
         "source": "https://… 或 自有/委托说明",
         "license": "CC-BY-4.0",           // SPDX 风格；自定义写 other:<说明> 并显式写 commercial

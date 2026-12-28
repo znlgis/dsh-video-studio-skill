@@ -475,7 +475,11 @@ SCRIPT_SPEC = {
             # render.py:663-664 / filmkit.py:1984-2151 真实读取：读音词典与本地 TTS 后端模块。
             # 以前 schema 漏了这两个键，合法配置会被报成“未知键：render.py 不读它”（实测踩过）。
             "pronunciations": {"t": ("dict", "list")},
-            "backend_module": {"t": "str"}}},
+            "backend_module": {"t": "str"},
+            # P1-5 可选本地 TTS：配置只写 work/tts_local.json，不用改 backend_module。
+            "local_cmd": {"t": ("str", "list")},
+            "local_engine": {"t": "str"},
+            "local_timeout": {"t": "num", "min": 1.0}}},
         # 画幅与帧率：横屏 16:9 与竖屏 9:16 各自只能同比例下采样（见 filmkit.video_plan）
         "video": {"t": "dict", "props": {
             "width": {"t": "int", "min": 2},
@@ -491,6 +495,18 @@ SCRIPT_SPEC = {
             "true_peak_db": {"t": "num", "max": -0.1}}},
         # 质检门禁参数（全片 VMAF/SSIM 阻断 + ASR 回读）
         "qa": {"t": "dict", "props": {
+            # P0-5 声明式变更校验（G18，advisory）：render._qa_change_gate 读取。
+            "changecheck": {"t": "dict", "props": {
+                "before": {"t": "str"},
+                "after": {"t": "str"},
+                "expect_changed": {"t": "any"},
+                "expect_audio_changed": {"t": "any"},
+                "expect_removed": {"t": "any"},
+                "ssim_changed_max": {"t": "num"},
+                "ssim_unchanged_min": {"t": "num"},
+                "psnr_changed_max": {"t": "num"},
+                "psnr_unchanged_min": {"t": "num"},
+                "audio_diff_db": {"t": "num"}}},
             "vmaf": {"t": "dict", "props": {
                 # enabled / require_vmaf 是起草时留下的**惰性键**：schema 与这里都认，
                 # 但 render.py / qavmaf.py 全仓没有读取点——写了它门禁照跑，用户以为自己关掉了。

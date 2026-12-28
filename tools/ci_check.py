@@ -106,8 +106,13 @@ LOCAL_MODULES = {"filmkit", "sfxkit", "scorekit", "webengine", "qa_frames", "ren
                  "evidencepack", "reviewloop", "reviewloop_selftest",
                  # 事实核查草表/独立核查员回执/facts 闸签核（纯标准库）及其自测
                  "factcheck", "factcheck_selftest", "signoff_policy_selftest",
-                 # 受控改动实验（沙盒+显式确认写回）及其自测
-                 "changekit", "changekit_selftest"}
+                # 受控改动实验（沙盒+显式确认写回）及其自测
+                 "changekit", "changekit_selftest",
+                 # 2026-12 P0/P1：参考片逆向 / 调用账本 / 本地 TTS / 源级体检 / 变更校验 /
+                 # 人工覆盖层 / 降级账本 / 检查缓存 / 剧本前置评审 / 合集引擎 / 审片辅助
+                 "callledger", "tts_local", "refbreak", "sourcelint", "changecheck",
+                 "overrides", "degradations", "checkcache", "scriptjudge", "series",
+                 "critic", "wg_review_selftest"}
 MAX_FILE_BYTES = 400 * 1024
 # frontmatter description 的硬上限（理由见 t_manifest）：这行文字**每一轮**都进上下文，
 # 而它的读者只有“要不要触发技能”这一个判断。能力细节属于正文，不属于这一行。

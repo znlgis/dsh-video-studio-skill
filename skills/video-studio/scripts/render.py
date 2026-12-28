@@ -412,6 +412,20 @@ def _plan_from_design(script, work, verbose=True):
                                  % (p, e)) from e
     if not isinstance(design, dict):
         return None
+    # 人工覆盖层（work/overrides.json，P1-1）：在 design.json 之上叠加人工改动，
+    # 重新提案/重生成 design.json 不会覆盖它；覆盖层内容进 contentHash（gates.content_hash）。
+    if work:
+        try:
+            import overrides as OV
+            _entries = OV.load(work=str(work))
+            if _entries:
+                design = OV.apply_to_design(design, _entries)
+                if verbose:
+                    print("   人工覆盖层: %d 条（work/overrides.json）" % len(_entries))
+        except ImportError:
+            pass
+        except ValueError as e:
+            raise SystemExit("[overrides] %s" % e) from e
     try:
         import designkit as DK
     except ImportError as e:
@@ -651,6 +665,19 @@ def st_tts(script, work, force=False):
                       ensure_ascii=False, indent=1)
     if force:
         shutil.rmtree(os.path.join(work, "tts"), ignore_errors=True)
+    # 可选本地 TTS（P1-5）：film.json 的 tts.local_cmd（命令模板/JSON 数组）写进
+    # work/tts_local.json，tts_local 后端懒加载时读取；未配置/未选本地后端时零影响。
+    _tts_cfg = script.get("tts") if isinstance(script.get("tts"), dict) else {}
+    if _tts_cfg.get("local_cmd"):
+        try:
+            _loc = {"cmd": _tts_cfg.get("local_cmd")}
+            for _k in ("local_engine", "local_timeout"):
+                if _tts_cfg.get(_k) is not None:
+                    _loc[_k.replace("local_", "")] = _tts_cfg.get(_k)
+            with open(os.path.join(work, "tts_local.json"), "w", encoding="utf-8") as _fh:
+                json.dump(_loc, _fh, ensure_ascii=False, indent=1)
+        except Exception as _e:                              # noqa: BLE001
+            print("   [WARN] tts_local.json 写入失败（本地 TTS 配置不生效）：%s" % _e)
     want_words = bool(script.get("words", True))
     done = K.tts_batch(lines, work,
                        voice=_voice_arg(script),
@@ -2788,6 +2815,28 @@ def _qa_text_layout_gate(lg, tl, work, scenes_mod, script, engine="pil"):
     for w in rep.get("warnings") or []:
         print("   [WARN][G13]", w)
     _dump_text_layout(work, rep)
+    # ---- G21 屏幕文字真实性与可读性（advisory：数字可追溯/对比度/手机等效字号/遮挡）----
+    # 与 G13 同一批关键帧，不重复渲染：直接把 audit 叠加进本次 scan 的输出。
+    try:
+        if callable(getattr(qx, "audit_scan", None)):
+            _brief = _read_json_quiet(os.path.join(str(work), "intake.json")) or None
+            _a = qx.audit_scan(tl, scenes_mod, script, safe=K.SAFE, sub_band=K.SUB_BAND,
+                               work=str(work), brief=_brief, theme=_theme_for(script, work))
+            _ag = _a.get("gate") or {}
+            _ast = str(_ag.get("status") or "skipped")
+            _adetail = str(_ag.get("detail") or "")
+            if _ast == "fail":
+                lg.fail("G21", "屏幕文字真实性与可读性", _adetail,
+                        extra={"remedy": "按 work/qa/text_audit.json 修数字出处/对比度/字号/遮挡；advisory 不阻断成片"})
+            elif _ast == "skipped":
+                lg.skip("G21", "屏幕文字真实性与可读性", _adetail or "未检查")
+            else:
+                lg.ok("G21", "屏幕文字真实性与可读性", _adetail)
+            for _w in ((_a.get("audit") or {}).get("warnings") or [])[:6]:
+                print("   [WARN][G21]", _w)
+    except Exception as _e:                                  # noqa: BLE001
+        lg.skip("G21", "屏幕文字真实性与可读性", "体检自身出错，本次没查成：%s" % _e)
+        print("   [WARN][G21] 文字体检失败（advisory，不影响 G13）：", _e)
     return rep
 
 
@@ -3077,6 +3126,13 @@ def st_qa(film, tl, work, scenes_mod=None, script=None, vmaf_mode="", asr_skip=F
     lg = _gate()
     if lg is not None:
         _qa_gates(lg, rep, deep, tl, work)
+        # G19/G20：首帧/钩子 + 运动健康/冻结×有声（P0-3，advisory：只告警不阻断）
+        _qa_motion_gates(lg, deep, tl)
+        # G18：声明式变更校验（P0-5）——只有调用方显式给了 --expect-* 才执行，
+        # 否则记 skipped 并写明“未声明变更”；产物 work/qa/changecheck.json。
+        _qa_change_gate(lg, tl, work, script)
+        # G22：切缝丢词 advisory（对照 TTS 词级时间戳与 ASR 片段文本）；无词级数据记 skipped。
+        _qa_seam_word_gate(lg, tl, work)
         # 全片 VMAF/SSIM 放在最后跑：它最贵（约 1.2× 实时），前面有 fail 时可省下这十分钟。
 
         _qa_text_layout_gate(lg, tl, work, scenes_mod, script, engine=engine)
@@ -3772,6 +3828,141 @@ def st_review(tl, work, script, out_mp4, report_path=""):
                       "%d 段 x2 帧 + 清单 + 门禁摘要已产出（**要人/评审 agent 看过才算过**）%s"
                       % (len(marks), extra))
     return md
+
+
+def _qa_motion_gates(lg, deep, tl):
+    """G19 首帧/钩子、G20 运动健康与冻结×有声（P0-3，advisory）。
+
+    qa_frames.report 新字段缺失（旧模块/--no-motion/没有 deep）= skipped 并写明原因，
+    不冒充通过。fail 只进报告（ADVISORY_GATES），不改变成片退出码。"""
+    if not isinstance(deep, dict) or deep.get("_failed"):
+        why = "帧级深检没执行：%s" % ((deep or {}).get("_failed") if isinstance(deep, dict) else "没有 deep 结果")
+        lg.skip("G19", "首帧 / 前 2 秒钩子", why)
+        lg.skip("G20", "运动健康 / 冻结×有声", why)
+        return
+    ff = deep.get("first_frame") or {}
+    hk = deep.get("hook") or {}
+    mh = deep.get("motion_health") or {}
+    if isinstance(ff, dict) and isinstance(hk, dict) and (ff.get("judged") or hk.get("judged")):
+        _ffs = str(ff.get("status") or "pass")
+        _hks = str(hk.get("status") or "pass")
+        _bad = _ffs in ("empty", "dark_open", "fail") or _hks in ("weak", "fail")
+        _detail = "首帧 %s（%s）；钩子 %s（%s）" % (
+            _ffs, ff.get("detail") or "-", _hks, hk.get("detail") or "-")
+        if _bad:
+            lg.fail("G19", "首帧 / 前 2 秒钩子", _detail,
+                    extra={"remedy": "首帧不要空白/近黑，前 2 秒安排可见动作或信息钩子（见 references/frame-qa.md）"})
+            print("   [WARN][G19]", _detail)
+        elif _ffs == "skipped" or _hks == "skipped":
+            lg.skip("G19", "首帧 / 前 2 秒钩子", _detail)
+        else:
+            lg.ok("G19", "首帧 / 前 2 秒钩子", _detail)
+    else:
+        lg.skip("G19", "首帧 / 前 2 秒钩子",
+                "qa_frames 未返回 first_frame/hook（旧版或 --no-motion），本次没查")
+    fa = deep.get("freeze_audio") or {}
+    if isinstance(mh, dict) and mh.get("judged"):
+        _strong = (fa or {}).get("strong") if isinstance(fa, dict) else None
+        _allw = [str(x) for x in (deep.get("warnings") or [])]
+        _mw = [w for w in _allw if ("运动健康" in w or "冻结" in w or "纯色闪" in w)]
+        _md = ("均值 %.3f / 前5s峰 %.2f / 最长静止 %.2fs / 死时间 %.2fs / 硬切 %.1f/min%s"
+               % (float(mh.get("mean_activity") or 0), float(mh.get("first_5s_peak") or 0),
+                  float(mh.get("max_static_s") or 0), float(mh.get("dead_time_s") or 0),
+                  float(mh.get("hard_cut_density_per_min") or 0),
+                  " / flatFilm" if mh.get("flat_film") else ""))
+        _bad = bool(mh.get("flat_film") or _strong or _mw)
+        if _bad:
+            if _mw:
+                _md += "；" + "；".join(_mw[:3])
+            lg.fail("G20", "运动健康 / 冻结×有声", _md,
+                    extra={"remedy": "按 work/qa/deep.json 的 motion_health / freeze_audio 补运动或调 hold；advisory 不阻断成片"})
+            for _w in _mw[:6]:
+                print("   [WARN][G20]", _w)
+            for _s in (_strong or [])[:4]:
+                print("   [WARN][G20]", _s if isinstance(_s, str) else str(_s))
+        else:
+            lg.ok("G20", "运动健康 / 冻结×有声", _md)
+    else:
+        lg.skip("G20", "运动健康 / 冻结×有声",
+                "qa_frames 未返回 motion_health（旧版或 --no-motion），本次没查")
+
+
+def _qa_seam_word_gate(lg, tl, work):
+    """G22 切缝丢词 advisory（P1-4/P1-10）：对照 TTS 词级时间戳与 ASR 片段文本。
+
+    数据来源：timeline scenes[].words_abs + work/qa/asr.json 的 asr_segments；
+    缺任何一方记 skipped 并写明原因（没查 != 通过）。fail 只进报告（advisory）。"""
+    qa = _try_module("qaasr")
+    if qa is None or not callable(getattr(qa, "cut_word_loss_at_seams", None)):
+        lg.skip("G22", "切缝丢词（词级时间戳×ASR 片段）", "没有可用的 qaasr.cut_word_loss_at_seams")
+        return
+    ap = os.path.join(str(work), "qa", "asr.json")
+    if not os.path.exists(ap):
+        lg.skip("G22", "切缝丢词（词级时间戳×ASR 片段）", "没有 work/qa/asr.json（G12 ASR 回读未执行或关闭），本次没查")
+        return
+    try:
+        with open(ap, encoding="utf-8") as fh:
+            ar = json.load(fh)
+        _res = qa.cut_word_loss_at_seams((tl or {}).get("scenes") or [], ar.get("asr_segments") or [])
+    except Exception as e:                                  # noqa: BLE001
+        lg.skip("G22", "切缝丢词（词级时间戳×ASR 片段）", "没查成（%s），skipped != 通过" % e)
+        return
+    if not _res.get("judged"):
+        lg.skip("G22", "切缝丢词（词级时间戳×ASR 片段）", _res.get("reason") or "缺少词级/ASR 数据")
+        return
+    _ws = _res.get("warnings") or []
+    _detail = ("%d 个切缝 / %d 条告警%s" % (len(_res.get("seams") or []), len(_ws),
+               ("；" + "；".join(_ws[:2])) if _ws else ""))
+    if _ws:
+        lg.fail("G22", "切缝丢词（词级时间戳×ASR 片段）", _detail,
+                extra={"remedy": "切缝落在词中间/切缝窗口召回低：调镜头边界或重排该句；advisory 不阻断成片"})
+        for _w in _ws[:5]:
+            print("   [WARN][G22]", _w)
+    else:
+        lg.ok("G22", "切缝丢词（词级时间戳×ASR 片段）", _detail)
+
+
+def _qa_change_gate(lg, tl, work, script):
+    """G18 声明式变更校验（P0-5）：验证“声明的改动确实发生、未声明区域没变”。
+
+    配置来源：film.json 的 qa.changecheck：{before, expect_changed, expect_audio_changed,
+    expect_removed, ssim_changed_max, ssim_unchanged_min, ...}；相对路径按剧本/工作目录解析。
+    未声明（或没有 before）时记 skipped（未声明变更，不是通过）。"""
+    cc = _try_module("changecheck")
+    cfg = ((script or {}).get("qa") or {}).get("changecheck") if isinstance(script, dict) else None
+    if not isinstance(cfg, dict) or not cfg.get("before"):
+        lg.skip("G18", "声明式变更校验（该变处变了/未声明处没变）",
+                "未声明变更基线（qa.changecheck.before / --expect-*），本次没查")
+        return None
+    if cc is None:
+        lg.skip("G18", "声明式变更校验", "没有 changecheck.py，本次没查")
+        return None
+    _base = os.path.dirname(os.path.abspath(script.get("_path") or "film.json")) if isinstance(script, dict) else "."
+    def _p(x):
+        return x if os.path.isabs(str(x)) else os.path.join(_base, str(x))
+    _before = _p(cfg["before"])
+    _after = _p(cfg.get("after") or os.path.join(str(work), "..", "out", "film.mp4"))
+    if not os.path.exists(_after):
+        _after = os.path.join(str(work), "film.mp4")
+    try:
+        res = cc.report(_before, _after,
+                        expect_changed=cfg.get("expect_changed"),
+                        expect_audio_changed=cfg.get("expect_audio_changed"),
+                        expect_removed=cfg.get("expect_removed"),
+                        out_json=os.path.join(str(work), "qa", "changecheck.json"))
+    except Exception as _e:                                  # noqa: BLE001
+        lg.skip("G18", "声明式变更校验", "校验没跑成（%s），skipped != 通过" % _e)
+        return None
+    _st = str(res.get("status") or "skipped")
+    _detail = "；".join((res.get("errors") or [])[:3]) or ("声明项 %d 条" % len(res.get("checks") or []))
+    if _st == "fail":
+        lg.fail("G18", "声明式变更校验（该变处变了/未声明处没变）", _detail,
+                extra={"remedy": "查看 work/qa/changecheck.json：改声明区间或重渲对应段落；advisory 不阻断成片"})
+    elif _st == "skipped":
+        lg.skip("G18", "声明式变更校验", _detail or "未执行")
+    else:
+        lg.ok("G18", "声明式变更校验（该变处变了/未声明处没变）", _detail)
+    return res
 
 
 def _qa_duration_gate(lg, tl, script):

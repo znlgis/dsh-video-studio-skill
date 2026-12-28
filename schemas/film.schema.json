@@ -837,6 +837,19 @@
         "backend_module": {
           "type": "string",
           "description": "本地 TTS 后端模块 .py 路径（项目文件；默认不加载）。模块需导出 tts(...) 或 register()。"
+        },
+        "local_cmd": {
+          "type": ["string", "array"],
+          "description": "可选本地 TTS 命令模板/参数数组（P1-5；仅 backend=local/local:* 时生效）。写到 work/tts_local.json，由 tts_local.py 懒加载；缺命令时明确报错，edge 仍是默认。"
+        },
+        "local_engine": {
+          "type": "string",
+          "description": "可选本地 TTS 引擎提示（如 piper / kokoro / custom），随 local_cmd 写入 work/tts_local.json。"
+        },
+        "local_timeout": {
+          "type": "number",
+          "minimum": 1,
+          "description": "可选本地 TTS 超时秒数（默认由 tts_local 决定）"
         }
       }
     },
@@ -920,6 +933,23 @@
       "additionalProperties": true,
       "description": "质检门禁参数：全片 VMAF/SSIM（G11）与 ASR 回读（G12）。",
       "properties": {
+        "changecheck": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "G18 声明式变更校验（P0-5，advisory）：before=基线视频；expect_changed/expect_audio_changed/expect_removed 为声明区间（[t0,t1]、@x,y,w,h 或组合，@all=全片）；可选 after 路径与 ssim_changed_max/ssim_unchanged_min/psnr_changed_max/psnr_unchanged_min/audio_diff_db 等阈值。未声明时 G18 记 skipped。",
+          "properties": {
+            "before": {"type": "string"},
+            "after": {"type": "string"},
+            "expect_changed": {},
+            "expect_audio_changed": {},
+            "expect_removed": {},
+            "ssim_changed_max": {"type": "number"},
+            "ssim_unchanged_min": {"type": "number"},
+            "psnr_changed_max": {"type": "number"},
+            "psnr_unchanged_min": {"type": "number"},
+            "audio_diff_db": {"type": "number"}
+          }
+        },
         "vmaf": {
           "type": "object",
           "additionalProperties": true,

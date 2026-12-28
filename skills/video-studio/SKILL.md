@@ -60,7 +60,7 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 
 ## 目录（**卡住/要改这一块时**才读；一行一篇）
 
-> 先 `llmroute.py --budget` 看账、**只挑一篇**读；能靠 `make.py next`、脚本报错、`--help` 解决的不翻文档。
+> 先 `llmroute.py --budget` 看账、只读一篇；能靠 next/报错/--help 解决的不翻文档。
 
 | 何时读 | reference |
 |---|---|
@@ -90,6 +90,9 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 | 确认这台机器能不能跑 / 换机 / 排期估算 | [machine-facts.md](references/machine-facts.md) |
 | 查某个脚本的完整参数与坑位 | [script-index.md](references/script-index.md) |
 | 竖屏（9:16）/ 亚像素推镜为何不采用 | [portrait-and-motion.md](references/portrait-and-motion.md) |
+| 参考片拆解/复刻 | [reference-remake.md](references/reference-remake.md) |
+| 源级扫描/字体体检 | [sourcelint.md](references/sourcelint.md) |
+| 剧本前置评审/评测答案键 | [script-judge.md](references/script-judge.md) · [evals.md](references/evals.md) |
 
 **脚本入口**：`make.py`（一条命令）/ `render.py`（17 stage）/ `propose.py` / `intake.py` / `footage.py` / `hybrid.py`（形态 1）/ `compose.py`（形态 3）/ `series.py`。完整表见 [script-index.md](references/script-index.md)。
 
@@ -101,7 +104,7 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 **形态 1（按段拼）**：`hybrid.py --footage footage.json --script film.json --work work --out out/film.mp4 --stage all`。
 **别再手拼 ffmpeg**：素材段常 full-range、图文段 limited，copy 会偏色；时基不一致时 `avg_frame_rate` 会走形。
 
-**自己改画面**：剧本同目录放 `scenes.py`（`draw_frame(scene, t_local, dur, t_global, script, frame)`，6 参数少一个就崩）→ 自动被发现；不写就用 `assets/scenes.py`。先抄内置绘制器（`_draw_hero` 之类），它已处理纯函数、排版缓存、预烘焙底版。
+**自己改画面**：剧本同目录放 `scenes.py`（`draw_frame(scene, t_local, dur, t_global, script, frame)`，6 参数少一崩）→ 自动发现；不写用 `assets/scenes.py`。先抄内置绘制器，已处理纯函数、排版缓存、预烘焙底版。
 
 **分阶段**：`--stage style|tts|layout|beats|score|cues|sfx|audio|frames|mux|qa|stills|review|editlist|jianying|accept|explain|all`（合法值，多值按出片依赖序执行）；
 `all` 顺序 `style→tts→layout→score→beats→cues→sfx→audio→frames→mux→qa`（**score 在 cues 前**，cues 解拍用这一版 music.wav）。
@@ -110,21 +113,21 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 交付签核：`cat out/QC-REPORT.md` → `--stage accept --gate review`/`release`，**`--by` 必填**（用户写 `user`，代理署名；自动验收见 [review-loop.md](references/review-loop.md) §3.1.3）。
 
 **门禁三档语义**：`pass` 真查了且过；`fail` 查了没过（非 0 退出）；`skipped` 本次没执行（默认不计失败、退出码 0；`--strict-gates` 下算失败）。**skipped ≠ 通过**，报告必须逐条说明。
-PIL 路线音画同步默认可能没在查：给 cue 写 `visual_at`，或 `QA_REQUIRE_SYNC=1` 把"没查"升级成 error。
+PIL 音画同步默认可能没查：给 cue 写 `visual_at`，或 `QA_REQUIRE_SYNC=1` 升级为 error。
 阈值清单、G0/G10–G17 判据与交付话术见 [delivery-gates.md](references/delivery-gates.md) / [quality-gates.md](references/quality-gates.md) / [frame-qa.md](references/frame-qa.md)。
 
 **画幅/批量/预览**：`film.json` 写 `"video": {"width":1280,"height":720,"fps":24}`（默认 1920x1080@30）；竖屏 1080x1920 加 `--layout portrait`（experimental）；`--batch films.json`（≤100 条，开跑前全量预检、预检不过一条都不跑；开跑后单条失败不阻断其余）；`--preview 15`；`--run-id hero-v3`（`work/runs/<id>/`）。**上采样直接报错**。
 
-**成本与路由（任何模型都走这一节）**：阶段只声明档位 `fast|balanced|quality`，模型示例在 `assets/llm-routing.example.json`，`config.routing` 仅提示词建议。
+**成本与路由**：阶段只声明 `fast|balanced|quality`，模型示例见 `assets/llm-routing.example.json`，`config.routing` 仅建议。
 `llmroute.py --print-routing` 看实际路由；稳定前缀 `assets/llm-prefix.md`（约 988 token）+ 每阶段紧凑契约（70–120 token），**不要把上一阶段原文拼进下一阶段**。
 
-> 省 token：`llmroute.py --budget` 看固定成本、`--contracts` 列契约、`--contract <stage>` 取一段；预算见 ci_check 第 11 项。
+> 省 token：`llmroute.py --budget/--contracts/--contract <stage>`；预算见 ci_check 第 11 项。
 每个模型阶段记一行 `llmroute.py --record ...`，否则 G16 是 skipped（≠ 通过）；纯代码路径用 `--declare-rule-only`。
 
 **换机/环境**：必需 ffmpeg（libx264/aac/loudnorm）+ numpy/Pillow/edge-tts；可选 cv2、scipy、playwright+Chromium、faster-whisper（G12）、libvmaf（G11）。
-依赖清单只有一份：`pip install -r skills/video-studio/requirements.txt`；ffmpeg 路径可用 `FILMKIT_FFMPEG` 覆盖。
+依赖：`pip install -r skills/video-studio/requirements.txt`；ffmpeg 路径可 `FILMKIT_FFMPEG` 覆盖。
 换机先跑：`python <SKILL_DIR>/scripts/selfcheck.py`（**自检 144 条**，不联网）+ `python <REPO>/tools/ci_check.py -v`（**仓库体检 18 项**）。
-改门禁后另跑 `<REPO>/tools/falsify.py --run --strict`（证伪矩阵：每条检查都要被 mutant 打红；benched ≠ 通过）。
+改门禁另跑 `<REPO>/tools/falsify.py --run --strict`（证伪矩阵：每条检查都要被 mutant 打红）。
 
 ## 插件配置（apply(ctx, config)，可选）
 
@@ -134,4 +137,4 @@ PIL 路线音画同步默认可能没在查：给 cue 写 `visual_at`，或 `QA_
 | `optionalModules` | `sfxkit` / `scorekit` / `webengine` / `qa_frames` | 声明本会话可用；没声明的按环境探测 |
 | `strictGates` | `true` / `false`（默认） | 出片加 `--strict-gates` 与 `--require-proposal`；交付前另跑 `--stage qa --strict-gates` |
 
-> 以上为提示词层建议，不在本插件强制；配置写错加载期报错。实际模型由 DSH 配置的会话选择，能力卡见 README，诊断见 `npm run diagnose`。
+> 以上为提示词层建议，不强制；配置写错加载期报错。模型由 DSH 配置选择，能力卡见 README，诊断 `npm run diagnose`。
