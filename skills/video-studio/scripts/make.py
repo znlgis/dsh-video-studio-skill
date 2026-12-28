@@ -844,6 +844,27 @@ def cmd_publish_kit(a):
     return rc
 
 
+def cmd_publish_matrix(a):
+    """多平台发布矩阵（P1-8）：各平台文案 + 竖屏/横屏封面 + 规格表 + 校验清单（仍本地、不上传）。"""
+    out = _publish_dir(a)
+    args = ["matrix", "--film", a.script, "--work", a.work, "--out", out]
+    if getattr(a, "title", ""):
+        args += ["--title", a.title]
+    if getattr(a, "platforms", ""):
+        args += ["--platforms", a.platforms]
+    if getattr(a, "video", ""):
+        args += ["--video", a.video]
+    if getattr(a, "json", False):
+        args += ["--json"]
+    rc, tail, text = _run("publishkit.py", args, "publish-matrix", work=a.work)
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": rc == 0, "kind": "matrix", "watch": tail if rc else "",
+                          "output": out}, ensure_ascii=False))
+    else:
+        print(text if rc == 0 else tail)
+    return rc
+
+
 def cmd_next(a):
     rc_s = _series_next_forward(a)
     if rc_s is not None:
@@ -1749,6 +1770,12 @@ def main(argv=None):
     p_cover.set_defaults(func=cmd_cover)
     p_kit = sub.add_parser("publish-kit", parents=[common], help="本地生成 B 站标题/简介/章节时间码（不上传）")
     p_kit.set_defaults(func=cmd_publish_kit)
+    p_mat = sub.add_parser("publish-matrix", parents=[common],
+                           help="本地生成多平台发布矩阵：douyin/xiaohongshu/shipinhao/kuaishou/bilibili 文案+封面+规格表+校验清单（不上传）")
+    p_mat.add_argument("--title", default="", help="覆盖封面主标题（默认 film.title）")
+    p_mat.add_argument("--platforms", default="", help="只生成部分平台（逗号分隔，缺省全部 5 个）")
+    p_mat.add_argument("--video", default="", help="封面帧取帧的成片路径（缺省自动找 out/film.mp4；找不到如实记 skipped）")
+    p_mat.set_defaults(func=cmd_publish_matrix)
     p_rep.set_defaults(func=cmd_report)
 
     a = ap.parse_args(raw)

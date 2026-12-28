@@ -2,7 +2,7 @@
 
 > 适用：`skills/video-studio/scripts/series.py`（合集/系列层），系列契约 `schemas/series.schema.json` / `schemas/series-style.schema.json`，自检 `tools/series_selftest.py`。
 > 定位：单集管线（`propose.py` / `render.py` / `gates.py`）保持原样；合集只多一层“**一次确认系列风格锚点 → 每集派生 → 系列门禁 S1–S5 → 系列评审包 → 系列发布物料**”。
-> 当前只支持**零素材自绘线**（`design` + `scenes.py` + `film.json`）；素材线与 hybrid 集留待后续扩展。
+> P1-9 起支持**混合产线合集**：`episodes[].mode` = `draw`（默认，零素材自绘）/ `footage`（素材剪辑）/ `hybrid`（素材打底 + overlay.json 叠加）。素材线 / hybrid 集不派生视觉 design，系列锚点只锁声音/节奏/字幕/叠加参数，并复用 F1–F9 门禁（见 §11）。
 
 ## 0. 合集是什么、适合谁
 
@@ -84,8 +84,8 @@ my-series/
 | `format` | 是 | `layout`=`landscape`/`portrait`；`video`={`width`,`height`,`fps`}；`platform`（可选平台 id，`platforms.py` 校验）；`episode_seconds`（3~1800，名义单集秒数，只用于推导 QA 范围与采样，**不设 G15 硬下限**） |
 | `templates` | 否 | `intro` / `outro` 模板块（见下表），覆盖默认值 |
 | `qa` | 否 | 系列 QA 阈值（见下表），覆盖默认值 |
-| `publish` | 否 | `cover`（默认 true）、`index`（默认 true）、`description`（自定义系列简介） |
-| `episodes` | 是 | 非空数组；每项 `id`（`^[a-z0-9][a-z0-9._-]{0,31}$`，唯一）、`order`（≥1 连续整数，唯一）、`title`（非空）、可选 `script`/`work`/`out`/`dir`/`overrides` |
+| `publish` | 否 | `cover`（默认 true）、`index`（默认 true）、`description`（自定义系列简介）、`platforms`（可选平台键数组，如 `["douyin","bilibili"]`；显式给出才生成多平台系列物料，见 §11.4） |
+| `episodes` | 是 | 非空数组；每项 `id`（`^[a-z0-9][a-z0-9._-]{0,31}$`，唯一）、`order`（≥1 连续整数，唯一）、`title`（非空）、可选 `mode`（`draw`/`footage`/`hybrid`，缺省 `draw`；见 §11）、`script`/`work`/`out`/`dir`/`overrides` |
 
 ### 2.1 画幅与帧率
 
@@ -401,17 +401,89 @@ python series.py receipt [--json]
   2. 3 集 1920×1080@30《海风来处》（`--platform bilibili`）：30.23s / 30.37s / 32.23s；**真实 G17 平台门禁 pass**；VMAF 97.24 / 97.24 / 97.25、ASR 召回 0.866 / 0.845 / 0.857；S1–S5 全 pass、抽帧 9 张（`framesMissing=[]`）、publish 生成 8 文件。G17 提醒字幕带底部超出 B 站经验安全区 80px（画面内可见，仅提醒不阻断）。
   3. 2 集竖屏 1080×1920@30《深夜热汤》（`--layout portrait --platform douyin`）：34.07s / 35.39s；真实 G17（douyin）pass；S1–S5 全 pass、抽帧 6 张。**竖屏真实渲染暴露并修复**：`_draw_statement` 的 1400/1180 与 `_draw_list` full 分支的 1620 宽度常量在 1080 宽下撑出 ~1295px、触发 G13 10 处越界/压盖 → 竖屏改用 `SAFE`/竖屏 profile 宽度，并按含字距的实际行宽收缩字号（`scenes.py`）；修复后竖屏两集渲染通过并亲眼看帧确认无裁切。
   4. 换字体族（serif 宋体）副本：`propose --seed 11` 选出 serif 锚点 → 2 集全量渲染 + verify 全 pass + publish；手改单集 `visual.family` 被 S1 明确拦截（`'sans' != 'kai'`），`plan` 恢复。首轮独立评审发现两处阻断并修复：① `_draw_outro` 横线 y 沿用横屏上限 840，竖屏居中布局下横线穿字（serif 两集尾段抽帧实测）→ 竖屏改为跟随自身 `bottom` 并钳在 `_BODY_LIMIT` 内，副标题折行宽也改用竖屏 SAFE；② 评审抽帧固定 12%/50%/88% 撞上 wash 转场空窗（50% 帧全空）→ `_extract_episode_frames` 改为优先用 `lookrange.plan_range` 取时间轴各场景中段，无合法 timeline 才回退固定分位。修复后重渲两集、重跑 verify/publish，由新的干净上下文评审者复审。
-  5. 素材线 / hybrid 边界：`intake.json` mode=footage/hybrid 被 S1 fail 拒绝；实测发现 `work/footage.json`、`work/overlay.json` 此前未被 S1 检出（只查集目录）→ 已扩大检测到 `work/` 并补用例 7.11。
+  5. 素材线 / hybrid 边界（历史）：未声明 `mode` 的 draw 集若 `intake.json` mode=footage/hybrid 或存在 `footage.json`/`overlay.json` 仍被 S1 fail 拒绝（用例 7.11 保留）；P1-9 起显式声明 `mode: footage/hybrid` 的集走 §11 的素材线校验与 F 门禁路径。
   6. **干净上下文独立评审已真实发生**：两名独立子代理评审者（未参与制作、只读证据与帧图、亲眼看抽帧、独立复算快照/锚点/成片哈希）分别评审《海风来处》与《深夜热汤》，X1–X10 与逐集画面项均 ✓、无阻断问题，写入绑定当前快照的 `REVIEW.md`；重跑 `verify --strict --full-qa --review` 后 `receipt=complete`、`next=done`。评审身份为独立子代理（非人类评审），未做真人听审/真实平台播放器预览。
   7. **真实端到端暴露并修复的其它缺陷**：硬切边界被 G9 误判单帧闪烁（`render._qa_deep` 未把 timeline 切点传给 `qa_frames` 的 `shots_json` 降级通道；修复后《海风来处》ep01 的 15.033s 候选按切点降级并单列 `flicker_shot_cut=1`、G9 skipped 不再 fail，补用例 88 替身验证透传）；系列 `totalDuration` 与分集四舍五入之和不一致（69.45 vs 69.46 → 改为分集两位小数之和，补 10.1 断言）；`timeline.json` 顶层 `voice` 在无 `script.voice` 时误记默认 Yunxi（改为取声线计划主声线，与 design/tts 一致）。
   - 回执状态机：空模板 → `unbound`；绑定当前快照并填完 → `complete`、`next=done`；评审期间若发生并发改动，旧 gates 会如实报 S1/S4 fail，重跑 verify 后快照回到回执绑定值即恢复 `complete`；真实项目最终未把自测回执当独立评审。
   - 评审帧保护：真实目录放入 `user-shot.png` 与 `notes.txt` 后重跑 `verify --review`，用户文件原样保留并记入 `preservedFrames`，旧生成帧被替换。
   - 评审非阻断观察（未在本次修复）：单集 `out/publish` 仍默认 B 站 16:9 封面（系列封面固定 1920×1080/1146×717，未生成 9:16 竖版封面）；标题数据中的 ASCII 单引号会带进发布文案；G16 属 advisory 未列 waived；G9 音画同步对照在 pil 路线因 cues 无 events 仍未判定。
 - **真实端到端暴露并修复的缺陷**：① `_gate_s4` 曾把真实单集按设计 skipped 的 `signoff/G9/G14/G16/G17` 一律当未完成，导致 `--strict --full-qa` 永远失败 → 引入 `S4_SKIPPABLE_IDS` 豁免并在 S4 detail/`episodes[].waived` 记录（已声明平台时 G17 skipped 仍阻断，G11/G12/G5 等仍阻断；用例 7.10）；② `REVIEW.template.md` 尾注自带 `<...>` 字样，导致按模板填完仍判 `unbound` → 改尾注措辞并补真实模板填写回归（用例 9.4）。
-- **仅零素材自绘线**：素材线（footage）与 hybrid 集不纳入系列锚点；`intake` 模式为 `footage`/`hybrid` 或存在 `footage.json`/`overlay.json` 时 S1 fail（留待后续扩展）。
+- **混合产线（P1-9，离线夹具验证）**：`tools/series_footage_selftest.py` 用合成产物覆盖 1 draw + 1 footage + 1 hybrid 合集、锚点锁定反例、F 门禁 fail/skipped、`--from-episode` 反提与系列多平台发布；**尚未用真实 ffmpeg 素材线端到端跑过混合合集**（真实素材线出片仍需 footage.py 的素材与 F 门禁产物；见 §11.6）。
 - **无 ffmpeg 时的降级**：`series.py` 本身不编码；评审包抽帧会依次回退到复用 `work/review/frames`/`work/stills`，再回退到 ffmpeg；都不可用则 `framesMissing`，PACKET 写“无抽帧→无法验证”。本机 2026-12-28 已在带 ffmpeg/字体/依赖环境完成真实端到端（见上），换机仍需按本机条件重跑确认。
 - **竖屏为 experimental**：`format.layout=portrait` 支持 `1080x1920`/`720x1280`/`540x960` 与 24/25/30/50/60fps，但版式与节奏未按系列逐集复核（参见 [portrait-and-motion.md](portrait-and-motion.md)）。
 - `publish` 只生成本地物料，不自动上传、不调用平台 API；封面渲染依赖 `publishkit` 与可用字体，失败即报错（可 `publish.cover=false` 或 `--no-cover`）。
 - **已补验（2026-12-28 第二轮）**：真实干净上下文评审者填写 `REVIEW.md`（独立子代理，非人类）；3 集横屏 `--platform bilibili` 与 2 集竖屏 `--platform douyin` 的真实 G17 验收；serif 字体族变体。仍未验证：人类评审者/真实平台播放器预览、3 集以上竖屏、不同机器与 Pillow/numpy 版本的像素级一致性。
 - **ffmpeg 定位**：`exec_locate` 支持 `FILMKIT_FFMPEG` / `FILMKIT_FFPROBE` 显式覆盖，Windows 下自动加 `%LOCALAPPDATA%\Microsoft\WinGet\Links`（winget 新装、旧终端 PATH 未刷新时也能找到）；`series.py` 的评审抽帧与 `render.py` 同用此定位。
 - 契约文件 `schemas/series.schema.json` 与 `schemas/series-style.schema.json` 描述 `series.json` / `series/style.json` 字段，执行校验仍以 `series.py` 的 `validate_series` / `_anchor_state` 为准。
+
+---
+
+## 11. 混合产线合集（P1-9）：footage / hybrid 集、反提锚点与多平台发布
+
+### 11.1 `episodes[].mode` 与产物位置
+
+| mode | 画面来源 | 单集契约 / 产物 | 系列锚点作用 | 单集门禁 |
+|---|---|---|---|---|
+| `draw`（默认，缺省） | 代码逐帧自绘 | `film.json` + 派生 `work/design.json` + `scenes.py`；`work/gates.json`、`work/sub.srt`、`QC-REPORT.md` | 全量 design（视觉/声音/节奏均派生） | G0–G17（与旧版完全一致） |
+| `footage` | `footage.json` 登记的素材 + EDL | `episodes/<id>/footage.json`（或 `work/footage.json`）→ `footage.py --stage all`；`work/timeline.json`（`lines[]`）、`work/edl.json`、`work/sub.ass`、`work/footage-gates.json`、`out/QC-REPORT-footage.md` | **只锁声音/节奏/字幕参数**（见 §11.2），不派生 `design.json` | F1–F9（复用 `footage-gates.json`）+ 规格/平台核对 |
+| `hybrid` | 素材打底 + `overlay.json` 小面积叠加（compose.py 形态 3） | `footage.json` + `overlay.json`（图层 png 相对集目录或绝对路径；`subtitle` 相对 work）→ `footage.py --stage all` + `compose.py --stage all`；产物同上 | 同 footage（叠加外观由 overlay 的 png 决定；锚点调色板/字体在绘制叠层图时参考） | F1–F9 + overlay 结构校验 + 规格/平台核对 |
+
+- 找不到 `footage.json`（hybrid 还要求 `overlay.json`）→ `plan` 直接报错（NeedUser，退出码 2），不会静默回落到 draw。
+- **未声明 `mode` 的 draw 集**若出现 `footage.json` / `overlay.json` 或 `intake.json` 的 mode=footage/hybrid，仍按旧规则被 S1 拒绝（不静默绕过锚点）。
+- `_episode_asset()` 优先取集目录下的 `footage.json` / `overlay.json`，其次 `work/`；两份都有时以集目录为准。
+
+### 11.2 锚点对素材线 / hybrid 集锁定什么（明确边界，避免「以为锁了其实没生效」）
+
+| 锚点字段 | 素材线/ hybrid 对应 | 判据 |
+|---|---|---|
+| `audio.voice` | `footage.audio.voice` | 必须显式等于锚点声线 id（锚点为 `{mode:"edge_id",id:...}` 取 `id`；`wav` 模式无法映射 → S1 fail） |
+| `audio.music.mode` | `params` → `audio.music{...}`；`file` → `audio.music_file` 同 basename；`off` → `music_gain=0` 且无 `music_file` | 三种模式分别校验 |
+| `audio.music` 参数 | `footage.audio.music.{bpm,key,scale,mood}` | `strict`/`balanced` 锁 bpm+key+scale+mood；`loose` 锁 key+scale+mood（bpm 可偏离） |
+| `audio.music.seed` | `footage.audio.music.seed` | 必须整数；`strict` 全等于锚点 seed，非 strict 每集互异（`footageedit` 无 seed 派生：由 `plan` 校验/作者按集写 `seed`） |
+| `audio.music.duck_db` | `footage.audio.voice_duck_db`（缺省 6.0） | 写了 `duck_db` 就要求显式一致 |
+| `pacing.lead` / `pacing.tail` | `footage.pacing.lead` / `.tail`（缺省 0.35 / 0.55） | 与锚点相等（量纲同为秒） |
+| `visual.subtitle.size` / `.family` | `footage.subtitle.size`（缺省 46）/ `.family`（缺省 sans） | 字号相等；锚点指定字族时必须显式一致，未指定时仅接受缺省/`sans` |
+| **不锁** | `audio.music.gain_db`、`audio.sfx`、`visual` 的版式/母题/字体/调色板 | `music_gain`（线性 0.05，受 F6「旁白/间隙 ≥12 dB」约束）与 `gain_db` 量纲不同不硬映射；素材线没有音效总线；画面来自素材本身 |
+
+- S2（声音一致）对素材线集把 `footage.json` 投影成同一比较口径（`_footage_design_view`），响度/真峰取 `footage-gates.json` 的 `general.loudness.{I,TP}` 对照系列 `qa.loudness_min/max`、`true_peak_max`。
+- S1 还会核对：`footage.video` 的宽/高/fps 与 `format.video` 一致；`footage.json` 的 title/lines(id 唯一、text 非空、shot.source 在 sources 内、shot.at 非负数字)/sources(id 唯一、path 或 url 非空)/kind 合法；hybrid 的 `overlay.json` layers[].png 存在、每层有 `bind` 或 `at`、声明的 `subtitle` 在 work 下存在；`work/footage-gates.json` 含 F1–F9 全部条目。
+
+### 11.3 门禁与渲染
+
+- **S3**：素材线集读 `work/timeline.json` 的 `lines[]`（总时长/镜头数取 `edl.json` 的 shots 数/语速按 `end-start` 或 `voice_*`），字幕可读性解析 `work/sub.ass` 的 `Dialogue:` Main 条（忽略 Note 出处卡）；系列模板片头/下集预告**不注入**素材线集。
+- **S4**：素材线 / hybrid 集不读 `work/gates.json`，改读 `work/footage-gates.json`：F1–F9 任一 fail → S4 fail；F 门禁 skipped → 记「未完成」（非严格档 S4=skipped，`--strict` 下整体不通过）；另外复算 `footageqa._fingerprint(foot, edl)` 必须等于 `footage-gates.fingerprint`、`footage-gates.out` 必须指向本集成片（防旧 QA 冒充）；声明了 `format.platform` 时按平台规格复核交付尺寸+时长。draw 集的 G4/G17/G11/G12 判据保持原样。
+- **S5**：素材线集台词读 `footage.json` 的 `lines`（若同时存在 `film.json` 一并纳入去重），不检查模板行；重复台词/开场相似度/标题去重/时长离散度照旧。
+- **render**：`footage` 集执行 `footage.py --stage all`；`hybrid` 集先 `footage.py --stage all` 再 `compose.py --stage all`（`--root` = 集目录）。增量复用判据：成片与 F 门禁新鲜（指纹一致、文件存在）+ `state.json` 记录的素材输入指纹（`footage.json` + `overlay.json` + 锚点哈希）一致。预检不跑 filmcheck/precheck，改跑 §11.2 的素材线校验（一条不过→整批不跑）。
+- **plan**：素材线 / hybrid 集不写 `design.json` / `series-film.json` / `proposal.json`，只写 `state.episodes.<id>.plan = {mode, assetHash, plannedAt}`；`propose` 的预览只取 draw 集（素材线集不伪造自绘预览帧）。
+- 快照（`_snapshot`）：素材线 / hybrid 集额外纳入 `footage.json` / `overlay.json` / `footage-gates.json` 的 sha256（改素材、改叠加层、改 F 门禁都会让快照变 → 旧 verify/发布物料/回执过期）。
+
+### 11.4 系列多平台发布（P1-8 系列侧）
+
+`publish` 在原有 `series-publish.json/.md`、`series-index.md`、`playlist.json` 与 B 站横屏封面上追加：
+
+- **竖屏封面**：`format.layout=portrait` 时保留旧 4 个 B 站横屏文件，另出 `out/publish/series-cover-portrait-1080x1920.png/.jpg`（`kicker="竖屏合集 · 9:16"`）。
+- **多平台矩阵**（仅当 `series.publish.platforms` 非空或 CLI `--platforms` 显式给出；缺省不生成，保持旧产物集合）：
+  - 每个平台键（`douyin`/`xiaohongshu`/`shipinhao`/`kuaishou`/`bilibili`；`shipinhao` 在 platforms.py 是 `wechat-channels` 的别名）写 `out/publish/series-platforms/<key>-series-publish.json/.md`：标题候选、简介、分集章节（按分集累计时长）、话题标签（由系列/分集标题启发式切段）、平台规格（来源档位原样保留）、交付核对（按 `format.video` 画布 + 总时长调 `platforms.check_delivery`）、启发式编辑档位标注；
+  - 各平台封面 `out/publish/cover-series-<key>-<w>x<h>.png/.jpg`（尺寸取 platforms.py 的该平台画布；竖屏布局时 B 站另出 `cover-series-bilibili-1080x1920`）；
+  - 单页规格表 `out/publish/publish-spec.md` 与校验清单 `out/publish/series-publish-manifest.json`（每文件 sha256+大小 + 快照/锚点/各集成片 sha256）。`status.publish` 在清单存在时逐项复验，文件被改/成片变化即 `stale`；`series.py publish --platforms douyin,bilibili` 可临时指定平台。
+
+### 11.5 `--from-episode`：从一集已验收成片反提锚点候选（只读 + 人工确认）
+
+```bash
+python series.py --from-episode ep01 --dry-run          # 只读：打印候选 R 的 anchorHash 与和当前锚点的差异路径
+python series.py --from-episode ep01                     # 写 draft 提案（候选 R）到 series/proposal.json 与 series/proposals/rev<N>/；不碰 style.json
+python series.py from-episode ep01 --json                # 等价子命令写法
+python series.py confirm --candidate R                   # 人工确认后才切换锚点（旧锚点自动备份）
+```
+
+- 前置：该集是 `draw` 模式且有 `work/design.json` 与成片；本集 `work/gates.json` 无 fail；若已有 `series/gates.json`，最近一次 verify 未 fail 且快照与当前一致（避免从有问题的集提取锚点）。不满足 → `NeedUser`（退出码 2）并说明原因。
+- 反提流程：把该集 `design.json` 按 `_normalize_anchor` 规整成系列锚点形状（id=`<series>-anchor-r`、画幅对齐 `format.video`、去 `target_sec`）→ `validate_design`/`design_to_plan` → 算 `anchorHash` → 记录 `sourceEpisode`、`diffFromCurrent`（与当前锚点的 `_diff_paths`）与来源文件 sha256。
+- **绝不自动覆盖** `series/style.json`：提案 `status=draft`、`chosen=null`；只有 `confirm --candidate R` 才写入。若反提候选与当前锚点 `anchorHash` 相同（同源派生），`confirm` 幂等登记候选、不改锚点设计、不产生备份；不同才备份旧锚点并提示受影响集数。
+- 切换锚点后 draw 集需重跑 `plan` 重新派生；素材线 / hybrid 集需按新锚点参数同步 `footage.json`（S1 会点名偏离字段），并重跑 render/verify。
+
+### 11.6 已知边界
+
+- 只支持 hybrid **形态 3**（`footage.json` + `overlay.json` → `compose.py`）；hybrid 形态 1（`hybrid.py` 按段拼接）不在本次系列支持范围。
+- 素材线集没有 `design.json` / `series-film.json` / `proposal.json`；`propose` 的锚点预览不包含素材线集。
+- 素材线集的配乐 seed 不自动派生（`footageedit` 没有 seed 偏移参数）：非 strict 档由作者按集写 `footage.audio.music.seed`，S2 校验互异；strict 档要求全部等于锚点 seed。
+- 混合合集目前只有 `tools/series_footage_selftest.py` 的离线合成验证，未做真实 ffmpeg 素材线端到端；真实素材线出片前请按 [footage.md](footage.md) 先确保 F1–F9 产物齐全（含 `--stage accept` 让 F7 pass）。
