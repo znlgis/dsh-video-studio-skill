@@ -677,6 +677,132 @@ _tw_cache = {}
 # 但绝不静默——超出 max_lines 的字会被丢弃，用户必须知道。
 _sub_trunc_warned = set()
 
+# ---- 字幕元数据采集钩子（P0-4，opt-in：默认关，零开销、零像素变化）----
+# 为什么需要：G13 的 scenes.text_qa_* 只采场景文字，字幕是 render 在 draw_frame 之后
+# 用 draw_subtitle 另画的。qatext 的对比度/字号/遮挡/数字追溯要覆盖字幕，就得拿到
+# 字幕**真实落笔框/字号/颜色**。钩子只在 text_meta_start() 打开期间记录，正常出片
+# 恒关；不改变 draw_subtitle 的任何绘制路径。
+_TEXT_META_ON = False
+_TEXT_META = []
+
+
+def subtitle_meta_start():
+    """打开字幕元数据采集（qatext.audit_scan 用）；返回 True。"""
+    global _TEXT_META_ON
+    _TEXT_META.clear()
+    _TEXT_META_ON = True
+    return True
+
+
+def subtitle_meta_take():
+    """取走并关闭字幕元数据采集；返回 [{kind, text, box, size, color, role, lines}]。"""
+    global _TEXT_META_ON
+    _TEXT_META_ON = False
+    out = list(_TEXT_META)
+    _TEXT_META.clear()
+    return out
+
+
+def _norm_highlight(highlight, t=None, highlight_color=None):
+    """把 highlight 配置（bool/str/dict）归一化成 {mode, color, t} 或 None（关闭）。"""
+    if highlight is None or highlight is False:
+        return None
+    if isinstance(highlight, dict):
+        cfg = dict(highlight)
+        if cfg.get("enabled") is False:
+            return None
+        mode = str(cfg.get("mode") or "active").strip().lower()
+        color = cfg.get("color") if cfg.get("color") is not None else highlight_color
+        tt = cfg.get("t") if cfg.get("t") is not None else t
+    elif isinstance(highlight, str):
+        s = highlight.strip().lower()
+        if s in ("off", "false", "none", "0", ""):
+            return None
+        mode, color, tt = s, highlight_color, t
+    else:
+        mode, color, tt = "active", highlight_color, t
+    if mode in ("1", "true", "on", "yes"):
+        mode = "active"
+    if mode not in ("active", "all"):
+        mode = "active"
+    if tt is not None:
+        try:
+            tt = float(tt)
+        except (TypeError, ValueError):
+            tt = None
+    return {"mode": mode, "color": color, "t": tt}
+
+
+def highlight_kwargs(plan, t=None):
+    """从已解析计划取逐词高亮的 draw_subtitle 参数（默认关闭 -> 返回空 dict）。
+
+    为什么要单独一个函数而不是塞进 subtitle_kwargs：高亮依赖当前显示时刻 t；
+    subtitle_kwargs 的调用方（参考帧 / qatext 审计）不一定传 t，塞进去会让参考帧与
+    成片在不同时刻画出的字幕不一致（VMAF 会掉）。渲染路径按需合并：
+        K.draw_subtitle(frame, text, theme=th, words=words, t=tg,
+                        **K.subtitle_kwargs(plan), **K.highlight_kwargs(plan, tg))
+    qavmaf 的参考帧同理传 t=t，保证同源。design 字段：visual.subtitle.highlight，
+    可为 true / "active" / "all"，或 {"mode":"active","color":[r,g,b]}。
+    """
+    sub = plan.get("subtitle") if isinstance(plan, dict) else None
+    if not isinstance(sub, dict):
+        return {}
+    cfg = _norm_highlight(sub.get("highlight"), t=t)
+    if cfg is None:
+        return {}
+    kw = {"highlight": cfg["mode"]}
+    if cfg.get("t") is not None:
+        kw["t"] = cfg["t"]
+    if cfg.get("color") is not None:
+        kw["highlight_color"] = cfg["color"]
+    return kw
+
+
+def _draw_subtitle_runs(d, ln, x, y, f, ink, runs):
+    """按 runs=[(text, rgba)] 在同一行连续绘制（前缀宽度定位，字距与整行一致）。"""
+    if not runs:
+        return
+    prefix = ""
+    for seg, fill in runs:
+        if not seg:
+            continue
+        px = x + text_w(prefix, f)
+        d.text((px, y), seg, font=f, fill=fill)
+        prefix += seg
+
+
+def _highlight_runs(ln, ink, words, t, mode, hi_ink):
+    """把一行文字按词表切成 [(text, rgba)]：活跃词（或全部）用高亮色。"""
+    toks = [str(w.get("text") or "") for w in (words or []) if str(w.get("text") or "")]
+    if not toks:
+        return [(ln, ink)]
+    out, pos = [], 0
+    for w in words or []:
+        tok = str(w.get("text") or "")
+        if not tok or pos >= len(ln):
+            continue
+        i = ln.find(tok, pos)
+        if i < 0:
+            continue
+        if i > pos:
+            out.append((ln[pos:i], ink))
+        active = (mode == "all") or (t is not None and _word_active(w, t))
+        out.append((tok, hi_ink if active else ink))
+        pos = i + len(tok)
+    if pos < len(ln):
+        out.append((ln[pos:], ink))
+    return out or [(ln, ink)]
+
+
+def _word_active(w, t):
+    try:
+        s, e = float(w.get("start")), float(w.get("end"))
+    except (TypeError, ValueError):
+        return False
+    if e < s:
+        s, e = e, s
+    return s - 1e-6 <= float(t) < e + 1e-6
+
 
 def wrap_cn_cached(s: str, size: int, max_w: float, weight: str = "reg",
                    family: str = "sans"):
@@ -835,7 +961,8 @@ def subtitle_kwargs(plan):
 
 def draw_subtitle(img, text: str, alpha=1.0, size=46, y=None, band_w=None,
                   theme=None, family=None, words=None, align="center",
-                  plate_alpha=None, radius=10, color=None, max_lines=2):
+                  plate_alpha=None, radius=10, color=None, max_lines=2,
+                  highlight=None, t=None, highlight_color=None):
     """烧字幕。theme（stylekit 主题）与 family（字体族）可选：
     theme=None 时用内置墨色/黑背板，逐像素可控。words 传句内词表时按词边界折行。
 
@@ -843,6 +970,12 @@ def draw_subtitle(img, text: str, alpha=1.0, size=46, y=None, band_w=None,
     默认值 = 最朴素的字幕带，所以不带这些参数的调用逐像素不变。为什么是参数：
     字幕样式若是**模块常量**，任何两条片子的字幕带都一模一样 —— 这正是"大面积重复"。
     这些参数由 design.json 的 visual.subtitle 决定（见 designkit.subtitle_of）。
+
+    highlight / t / highlight_color（2026-12，P1-4，默认关闭）：逐词高亮。
+      highlight=True|"active" 用 t 匹配 words[].start/end，命中的词用高亮色重绘；
+      highlight="all" 所有词高亮；highlight=None/False 或 t=None 时**完全走旧绘制循环**
+      （逐像素不变）。words 来自 sub_words_at（绝对时间 words_abs），t 是当前显示时刻。
+      高亮不改变折行与字号，只改词的颜色；设计侧校验高亮色对背板的对比度。
     """
     if not text or alpha <= 0.01:
         return img
@@ -901,6 +1034,30 @@ def draw_subtitle(img, text: str, alpha=1.0, size=46, y=None, band_w=None,
         plate = tuple(th["bg2"]) + (int(_pa * alpha),)
     if plate[3] > 0:
         d.rounded_rectangle([bx0, by0, bx1, by1], radius=int(radius), fill=plate)
+    # 字幕元数据（opt-in 钩子）：记录真实落笔框/字号/颜色，供 qatext 体检
+    if _TEXT_META_ON:
+        _TEXT_META.append({"kind": "subtitle", "text": str(text),
+                           "box": [float(bx0), float(by0), float(bx1), float(by1)],
+                           "size": int(f.size), "lines": list(lines),
+                           "color": list(ink_rgb), "plate": list(plate[:3]),
+                           "plate_alpha": int(plate[3]), "alpha": float(alpha),
+                           "align": str(align), "max_lines": int(max_lines),
+                           "role": "subtitle"})
+    _hi = _norm_highlight(highlight, t=t, highlight_color=highlight_color)
+    if _hi is not None and _hi.get("t") is not None and words:
+        if _hi.get("color") is not None:
+            hi_rgb = tuple(int(x) for x in _hi["color"])[:3]
+        elif th is not None and th.get("accent") is not None:
+            hi_rgb = tuple(int(x) for x in th["accent"])[:3]
+        else:
+            hi_rgb = (255, 214, 102)          # 深底默认暖黄高亮（与白字对比度 > 6）
+        hi_ink = tuple(hi_rgb) + (int(255 * alpha),)
+        for i, ln in enumerate(lines):
+            lw = text_w(ln, f)
+            x = (cx - 34 + 34) if align == "left" else (cx - lw / 2)
+            runs = _highlight_runs(ln, ink, words, _hi["t"], _hi["mode"], hi_ink)
+            _draw_subtitle_runs(d, ln, x, base_y + i * lh, f, ink, runs)
+        return img
     for i, ln in enumerate(lines):
         lw = text_w(ln, f)
         x = (cx - 34 + 34) if align == "left" else (cx - lw / 2)
