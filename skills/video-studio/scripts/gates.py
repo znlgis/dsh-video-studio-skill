@@ -43,10 +43,13 @@ GATE_ORDER = ("style", "stills", "facts", "review", "release")
 OK, FAIL, SKIP = "pass", "fail", "skipped"
 
 # advisory 门禁：fail 只进报告与修复建议，**不阻断成片输出**（也不因 --strict-gates 升级）。
-# 目前只有 G16（LLM 成本）是 advisory：成本超支值得报警并给修法，但"片子本身没问题"
+# G16（LLM 成本）是 advisory：成本超支值得报警并给修法，但"片子本身没问题"
 # 不该因为 agent 多花了几千 token 就交不出去。把它做成 pass/fail/skipped 三档而不是
 # 单独的 warning 字段，是为了让"这次真的没查"（skipped）与"查了但超支"（fail）分得开。
-ADVISORY_GATES = ("G16",)
+# 2026-12 新增的 G18-G22 先以 advisory 落地（新判据需真实片单标定，默认只告警不阻断）：
+#   G18 声明式变更校验（该变处变了/未声明处没变）、G19 首帧与钩子、G20 运动健康、
+#   G21 屏幕文字真实性与可读性、G22 音画偏移统计门禁。标定后再决定是否升为阻断。
+ADVISORY_GATES = ("G16", "G18", "G19", "G20", "G21", "G22")
 
 
 def _sha1_text(s):
@@ -215,12 +218,18 @@ class GateLedger:
         self.platform = None
 
     # ---- 记账 ----
-    def add(self, gid, title, status, detail="", at=None):
+    def add(self, gid, title, status, detail="", at=None, extra=None):
         """记一条门禁。同一个 gid 重复记时**后写覆盖**（stage 可重跑）。"""
         if status not in (OK, FAIL, SKIP):
             raise ValueError("门禁状态只能是 pass/fail/skipped，收到 %r" % (status,))
         item = dict(id=str(gid), title=str(title), status=status,
                     detail=str(detail or ""), at=float(at if at is not None else time.time()))
+        # 机读质量元数据（schema 1 向后兼容）：measured/synthetic 区分"实测"与"兜底假设"；
+        # remedy 给出一条可执行修复命令；ruleVersion 冻结判据版本。旧调用不传就不出现这些键。
+        if extra and isinstance(extra, dict):
+            for _k in ("measured", "synthetic", "remedy", "ruleVersion", "notes"):
+                if _k in extra and extra[_k] is not None:
+                    item[_k] = extra[_k]
         for i, old in enumerate(self.items):
             if old["id"] == item["id"]:
                 self.items[i] = item
@@ -228,14 +237,14 @@ class GateLedger:
         self.items.append(item)
         return item
 
-    def ok(self, gid, title, detail=""):
-        return self.add(gid, title, OK, detail)
+    def ok(self, gid, title, detail="", extra=None):
+        return self.add(gid, title, OK, detail, extra=extra)
 
-    def fail(self, gid, title, detail=""):
-        return self.add(gid, title, FAIL, detail)
+    def fail(self, gid, title, detail="", extra=None):
+        return self.add(gid, title, FAIL, detail, extra=extra)
 
-    def skip(self, gid, title, detail=""):
-        return self.add(gid, title, SKIP, detail)
+    def skip(self, gid, title, detail="", extra=None):
+        return self.add(gid, title, SKIP, detail, extra=extra)
 
     def bypass(self, what, why=""):
         self.bypassed.append(dict(what=str(what), why=str(why or ""), at=time.time()))
