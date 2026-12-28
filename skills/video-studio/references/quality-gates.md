@@ -271,17 +271,21 @@ SKIP 必须写成 0 或逐项说明原因：SKIP != 通过。
 - **调色**：整片一个主色 + 一个强调色，别超过 4 个色相。
 - **音频**：母带 -16 LUFS / 真峰 ≤ -1 dBTP；旁白比间隙响 12 dB 以上；AAC 前留 1.4 dB 余量。
 
-**素材线 / hybrid 底片还要过 F8 与素材预算**（F1–F9 查素材治理与成片对齐，F8 量"画面够不够"；细则见 [references/footage.md](footage.md)）：
+**素材线 / hybrid 底片还要过 F8、F10、F11 与素材预算**（F1–F11 查素材治理、成片对齐、台账/区间/词级不变量与接缝静音：F8 量"画面够不够"，F10 查源哈希台账/区间不重叠/粗剪映射一致，F11 以 advisory 量接缝静音；细则见 [references/footage.md](footage.md)）：
 
 - **素材预算**（`footagekit.source_budget`，按片长反算独立来源数）：
   `recommended = max(3, ceil(分钟数 × 3))`（推荐 **3 个独立来源/分钟**）、
   `minimum = min(recommended, max(3, ceil(分钟数 × 2)))`（硬下限 **2 个/分钟**），
   两条线都再夹一个**绝对下限 3 个**。低于硬下限时 `--stage edl` 就直接 `SystemExit`，不等切完镜。
-- **F8 素材多样性**（`footageqa.f8_source_variety`，已注册进 `GATES`，素材线门禁集是 F1–F9）：
+- **F8 素材多样性**（`footageqa.f8_source_variety`，已注册进 `GATES`，素材线门禁集是 F1–F11）：
   `distinct < 硬下限` → **fail**；`< 推荐` → **pass + warning**；单源连续 ≥3 镜、重复取景窗 >0 → warning。
   `footage.json` 写 `"licensing": {"allow_sparse_sources": true, "why": "..."}` 才记 **skipped**。
+- **F10 素材台账 + EDL 不变量**（`footageqa.f10_footage_ledger`，硬门禁）：每个被 EDL 用到的源算 sha256 记 `work/source-ledger.json`（首次入账为基线；换源哈希不一致 → **fail**，重跑仍报，删台账才重新入账）；非图片源同一 EDL 里区间 `[at,at+len)` 重叠 >0.05s → **fail**（图片复用合法；确需复用视频段在 `edl.json` 顶层写 `reuse_allow: {why}` 显式降级为提示）；有词级时间戳时核对映射误差 ≤6ms / 词落本镜窗口 / 成片时间轴单调（切点切词只进 advisory）；套用粗剪的 EDL 必须与 `work/roughcut.json` 的 `confirmed`/`candidate_sig`/timemap 一致。
+- **F11 接缝静音（advisory）**（`footageqa.f11_seam_silence`，`ADVISORY_GATES`）：成片 16k/10ms 帧、阈值=底噪+6 dB；相邻旁白句接缝的前后语音间隙对照 joincheck 目标——句间 **0.17–0.30s**（成片按 `pacing.lead+tail` 排轴时并上 `pacing_gap±0.10s` 核对）、句内 **0.05–0.15s**；超区间 status=fail 但**不阻断交付、`--strict-qa` 不升级**，报告写"有条件通过"并保留告警。
+- **粗剪决策层**（`footage.py --stage roughcut`）：只产候选写 `work/roughcut.json`（默认 `confirmed=false`，`--list` 只列不写、`--audition` 出接缝试听与切点联系表）；单源删除 >35% 或 >400 段直接 fail（`RoughcutCapError`，提示先 `--list`）；接缝气口句间 0.18s（0.17–0.30）/句中 0.11s（0.05–0.15）；中文口癖只认独立成句/句首；`--confirm` 后 `edl` 才按 timemap 把 `shot.at` 从原片秒数映射到粗剪后时间轴，未确认不消费。
+- **字幕阅读负载提示档**（`sublint.py`）：17 CPS 仍是硬上限（`cps_too_high` error）；中文/日文 8 CPS、英文 12 CPS 为 advisory 提示线（`level='warn'`、`code='cps_warn_high'`），默认调用不产 warn 行（既有输出/退出码不变），需显式 `--warn-cps 8` 或 `--language zh` 启用；只有 warn 时 CLI 仍 exit 0。
 - 逃生口：`footage.py --allow-sparse-sources`（低于硬下限也继续，F8 仍记 fail 的旁路说明）、
-  `--allow-missing-sources`（有源下载失败也继续；默认 fail-closed）。
+  `--allow-missing-sources`（有源下载失败也继续；默认 fail-closed）、`--ignore-roughcut`（不套用已确认粗剪）、`--stage roughcut --filler-lang none` / `--max-remove-ratio` / `--max-cuts`（粗剪规则与硬上限）。
 
 ## 附：SKILL.md 正文迁入（原 11 验收话术）
 
