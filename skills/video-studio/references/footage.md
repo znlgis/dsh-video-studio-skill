@@ -20,6 +20,23 @@
 > **素材不必提前准备好**：sources[] 可以直接写 url，--stage fetch 负责下载；
 > 也可以写本地 path（推荐用于回归与离线复现）。
 
+### 0.1 参考片逆向（用户拿来一条参考片时，先拆片再走本线）
+
+如果用户给的是"照这条片子的节奏/镜头做"的**参考片**，不要直接把它当素材源剪——先跑参考片拆解：
+
+    python <SKILL_DIR>/scripts/refbreak.py --video ref.mp4 --work work
+    # -> work/ref/REFERENCE.md（L0 卡片 -> L1 概览 -> L2 时间线 -> L3 逐镜）+ timeline.json + shots.json
+
+- 先读 L0 卡片与 L1 概览：实测取证（切点/每镜时长/动幅/亮度/饱和/平坦块/边缘/噪声/重复帧更新率/相位相关）
+  不带 `~`；制作方式（代码渲染/录屏/实拍/静图推拉/静态停留/AI/混合）与复刻路线、`user_assets` 全部带 `~ 推断`。
+- 若 `~` 路线是实拍/静图/录屏（R3/R4/R5）：按 L1 的 `user_assets` 让用户提供授权素材（写 `license_note`），
+  再把 L2 的每镜时长/切点当节奏输入填 `lines[].shot.at` 或剪辑表；`timeline.json` 的 `shots[].start/end/dur`
+  可直接消费（目前不自动接入，需手动/脚本对照）。
+- 若 `~` 路线是代码渲染/静态停留（R1/R2）：改走零素材线 `render.py`（见 `references/reference-remake.md`）。
+- `intake.py --ref ref.mp4`（或题材里写视频路径）会在问诊/定稿输出里先给 refbreak 命令；8 题答案与外观 brief
+  不受影响。详见 [reference-remake.md](reference-remake.md)。
+- 提醒：`~` 推断必须人工看 `work/ref/frames/` 复核；"时长/布局相似"不等于复刻成功，不承诺复刻质量。
+
 > **这条线由问诊第 2 题决定**：`intake.py` 的 `mode` 若解析成 `footage`（用户自己选了素材剪辑，
 > 或选了 `auto` 且题材是真实影像），`--finalize` 会直接给出 `footage.py` 的下一步命令，
 > 并提醒**提案层不适用**。走到这里说明产线已经定过了，别再回头跑 `propose.py` 给素材线定外观。
