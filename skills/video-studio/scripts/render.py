@@ -3564,6 +3564,40 @@ def st_review(tl, work, script, out_mp4, report_path=""):
             made.append(p)
     total_want = len(marks) * 2
     print("   逐镜验收帧: %d/%d 张 -> %s" % (len(made), total_want, fdir))
+    # ---- P0-6：附加证据帧（beat：场景起点后 0.3s；seam：切点 ±0.2/±0.1/0s 接缝条）----
+    # 旧 enter/settle 口径不变（total_want/ready 判定仍只看它们）；附加帧供证据包挂
+    # scenes[].beat 与 visual.seams.cuts[].frames，缺帧时 evidencepack 如实标 exists=false。
+    _extra_secs = []
+    try:
+        for bm in (RK.beat_marks(tl).get("marks") or []):
+            _extra_secs.append(("%02d_%s_beat_%05.2fs.png" % (
+                int(bm.get("index") or 0),
+                "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in str(bm.get("id") or "s")),
+                float(bm.get("beat_s") or 0.0)), float(bm.get("beat_s") or 0.0)))
+        _sm = RK.seam_marks(tl)
+        for _cut in (_sm.get("cuts") or [])[:6]:
+            for _fr in (_cut.get("frames") or []):
+                _sec = float(_fr.get("sec") or 0.0)
+                _extra_secs.append(("seam_%02d_%05.2fs.png" % (int(_cut.get("cut") or 0), _sec), _sec))
+    except Exception as _e:                                  # noqa: BLE001
+        print("   [WARN] 附加证据帧计划失败（不影响 enter/settle）：%s" % _e)
+    _extra_n = 0
+    for _name, _sec in _extra_secs:
+        if _sec < 0 or _sec > float(tl.get("total") or 0.0):
+            continue
+        _p = os.path.join(fdir, _name)
+        if os.path.exists(_p):
+            continue
+        try:
+            _r = subprocess.run([K.FFMPEG, "-y", "-v", "error", "-ss", "%.4f" % _sec,
+                                 "-i", str(out_mp4), "-frames:v", "1", _p],
+                                capture_output=True, timeout=FRAME_EXTRACT_TIMEOUT_S)
+            if _r.returncode == 0 and os.path.exists(_p):
+                _extra_n += 1
+        except Exception:                                   # noqa: BLE001
+            continue
+    if _extra_secs:
+        print("   附加证据帧（beat/seam）: +%d 张（计划 %d）-> %s" % (_extra_n, len(_extra_secs), fdir))
     if missing:
         print("   [WARN] 这些帧没抽出来（评审包里会少证据）：")
         for x in missing[:6]:
@@ -3606,6 +3640,12 @@ def st_review(tl, work, script, out_mp4, report_path=""):
     # 报告路径由调用方用 _report_path() 算好传进来：那个函数是**唯一**的落点来源，
     # 这里再拼一次就让"报告落在 --out 旁边"这条承诺有两个实现（selfcheck 第 40 条盯着）。
     rep = report_path or ""
+    _ev_extra = None
+    try:
+        import evidencepack as _EP0
+        _ev_extra = _EP0.build(work=work)
+    except Exception as _e:                              # noqa: BLE001
+        print("   [WARN] 证据包生成失败（不影响评审包）：%s" % _e)
     manifest = RP.packet_manifest(
         title=str(script.get("title") or ""),
         content_hash=(_LEDGER.content_hash if _LEDGER is not None else ""),
@@ -3614,6 +3654,9 @@ def st_review(tl, work, script, out_mp4, report_path=""):
         frame_source="mp4", marks=marks, gates_summary=gsum,
         artifacts=[os.path.relpath(x, outdir) if os.path.isabs(x) else x for x in made][:40],
         generated_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+        budget_limit=getattr(RP, "DEFAULT_BUDGET", None),
+        unverified=[],
+        evidence=_ev_extra,
     )
     pj = os.path.join(outdir, "packet.json")
     md = os.path.join(outdir, "PACKET.md")
@@ -3830,6 +3873,18 @@ def st_review(tl, work, script, out_mp4, report_path=""):
     return md
 
 
+def _changecheck_cli(a):
+    """把 render CLI 的 --expect-* / --changecheck-* 汇成 _qa_change_gate 可用的 dict（全空返回 None）。"""
+    d = {}
+    for k, src in (("expect_changed", "expect_changed"), ("expect_audio_changed", "expect_audio_changed"),
+                   ("expect_removed", "expect_removed"), ("before", "changecheck_before"),
+                   ("after", "changecheck_after")):
+        v = getattr(a, src, "")
+        if v:
+            d[k] = v
+    return d or None
+
+
 def _qa_motion_gates(lg, deep, tl):
     """G19 首帧/钩子、G20 运动健康与冻结×有声（P0-3，advisory）。
 
@@ -3930,6 +3985,12 @@ def _qa_change_gate(lg, tl, work, script):
     未声明（或没有 before）时记 skipped（未声明变更，不是通过）。"""
     cc = _try_module("changecheck")
     cfg = ((script or {}).get("qa") or {}).get("changecheck") if isinstance(script, dict) else None
+    cfg = dict(cfg) if isinstance(cfg, dict) else {}
+    _cli = getattr(st_qa, "_changecheck", None)
+    if isinstance(_cli, dict):
+        for _k, _v in _cli.items():
+            if _v is not None and _v != "":
+                cfg[_k] = _v
     if not isinstance(cfg, dict) or not cfg.get("before"):
         lg.skip("G18", "声明式变更校验（该变处变了/未声明处没变）",
                 "未声明变更基线（qa.changecheck.before / --expect-*），本次没查")
@@ -4860,6 +4921,16 @@ def main():
                     help="覆盖 G16 的输出 token 预算基数（缺省 8000，另加 2500/分钟）")
     ap.add_argument("--platform", default="",
                     help="显式目标平台 id/别名（G17 平台交付规格；缺省读 film.json 的 platform，再退到 work/intake.json 的推断值）")
+    ap.add_argument("--expect-changed", default="",
+                    help="G18 声明式变更校验：期望变化的区间/区域（如 '[2,4]' 或 '@x,y,w,h' 或逗号多段）；需配 --changecheck-before")
+    ap.add_argument("--expect-audio-changed", default="",
+                    help="G18：期望音频变化的区间（[t0,t1] 或多段）；需配 --changecheck-before")
+    ap.add_argument("--expect-removed", default="",
+                    help="G18：期望删除/静音的区间或区域（画面变化 + 音频静音）")
+    ap.add_argument("--changecheck-before", default="",
+                    help="G18：变更前基线视频路径（对照 --out 的成片；缺省读 film.json qa.changecheck.before）")
+    ap.add_argument("--changecheck-after", default="",
+                    help="G18：校验用的变更后视频路径（缺省取 --out）")
     ap.add_argument("--no-cost", action="store_true",
                     help="不写 work/cost.jsonl（默认写：每个 stage 一行实测耗时，事后归因靠它）")
     # ---- 批量 / 画质门禁 ----
@@ -5592,6 +5663,7 @@ def main():
         st_qa._llm_routing = a.llm_routing
         st_qa._llm_cache_min = a.llm_cache_min
         st_qa._llm_output_budget = a.llm_output_budget
+        st_qa._changecheck = _changecheck_cli(a)
         errs = st_qa(a.out, tl, a.work, scenes_mod=mod, script=script,
                      vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
                      asr_skip=bool(a.qa_quick or a.no_asr), engine=engine,
@@ -5653,6 +5725,7 @@ def main():
                 st_qa._llm_routing = a.llm_routing
                 st_qa._llm_cache_min = a.llm_cache_min
                 st_qa._llm_output_budget = a.llm_output_budget
+                st_qa._changecheck = _changecheck_cli(a)
                 errs = st_qa(film, tl, a.work, scenes_mod=mod, script=script,
                              vmaf_mode=("off" if a.qa_quick and not a.vmaf else a.vmaf),
                              asr_skip=bool(a.qa_quick or a.no_asr), engine=engine,

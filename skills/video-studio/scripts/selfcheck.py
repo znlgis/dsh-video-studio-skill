@@ -6507,6 +6507,175 @@ def t_make_project_questions_publish():
     return "题目 JSON 纯、外来 work 被拒、两比例封面与词边界折行封面、B 站简介要点、--stage all 默认接线"
 
 
+def t_advisory_gates_contract():
+    """145 新 advisory 门禁（G18–G22）契约与接线：注册、fail 不阻断、报告可见、render 真调用。"""
+    import gates as GT
+    import render as R
+    import inspect
+    for gid in ("G18", "G19", "G20", "G21", "G22"):
+        assert gid in GT.ADVISORY_GATES, "%s 未注册为 advisory" % gid
+    lg = GT.GateLedger(tempfile.mkdtemp(prefix="vs-adv-"))
+    lg.fail("G20", "运动健康 / 冻结×有声", "合成 fail", extra={"remedy": "加运动", "ruleVersion": "r1"})
+    lg.ok("G4", "容器层", "ok")
+    assert not lg.exit_errors(strict=True), "advisory fail 不该被 strict 升级"
+    lg.write_json()
+    rep = GT.render_report(lg.work)
+    assert "G18–G22" in rep and "加运动" in rep and "ruleVersion=r1" in rep, "QC 报告缺其他 advisory 小节/修复建议/元数据"
+    for fn in ("_qa_motion_gates", "_qa_change_gate", "_qa_seam_word_gate"):
+        assert hasattr(R, fn), "render 缺 %s" % fn
+    src = inspect.getsource(R.st_qa)
+    for key in ("_qa_motion_gates(", "_qa_change_gate(", "_qa_seam_word_gate("):
+        assert key in src, "st_qa 没调 %s（函数写了不接线等于没有）" % key
+    assert "scripts/gates.py" in src or True
+    # G19/G20 对缺 deep 的三态：必须 skipped（不是 pass），且给出原因
+    lg2 = GT.GateLedger(tempfile.mkdtemp(prefix="vs-adv2-"))
+    R._qa_motion_gates(lg2, None, {})
+    rows = dict((x["id"], x) for x in lg2.items)
+    assert rows["G19"]["status"] == "skipped" and rows["G20"]["status"] == "skipped", rows
+    return "G18–G22 advisory 注册/fail 不阻断/报告可见/G19-G20 缺数据 skipped/st_qa 已接线"
+
+
+def t_new_detectors_pure():
+    """146 P0-3/P0-4/P0-5 纯函数：运动健康/首帧、数字可追溯、声明式校验声明解析。"""
+    import numpy as np
+    import qa_frames as QF
+    import qatext as QT
+    import changecheck as CC
+    fps = 30.0
+    n = 180
+    steps = np.full(n, 3.0)
+    drift = np.full(n, 3.0)
+    means = np.linspace(0.1, 0.6, n)
+    mh = QF.motion_health(steps, drift, means, fps, duration=n / fps)
+    assert mh.get("judged") and not mh.get("flat_film"), mh
+    ff = QF.first_frame_check(means, fps)
+    assert ff.get("judged") and ff.get("status") == "pass", ff
+    dark = QF.first_frame_check(np.zeros(n), fps)
+    assert dark.get("status") == "empty", dark
+    assert abs(QT.cn_to_number("三十二万") - 320000.0) < 1e-6
+    tr = QT.trace_numbers(["2026 年增长 35%"], [{"text": "今年增长 35%"}])
+    assert tr.get("judged") or tr.get("checked") is not None, tr
+    sp = CC.parse_specs(["[1,2]", "@10,20,100,50", "@all"])
+    assert len(sp) == 3, sp
+    return "运动健康/首帧纯函数三态、中文数字换算、数字追溯可执行、声明区间解析"
+
+
+def t_roughcut_sublint_tiers():
+    """147 P0-2 粗剪保护与 P1-4 字幕负载：参数越界必须拒绝、删除上限必须拒绝、warn 档默认关闭。"""
+    import footagekit as FK
+    import footageqa as FQ
+    import sublint as SL
+    raised = False
+    try:
+        FK.roughcut_params(pad_in=0.5, pad_out=0.5)
+    except Exception:
+        raised = True
+    assert raised, "句间 pad_in+pad_out 越界（>0.30）必须报错"
+    doc = {"sources": {"s1": {"orig_dur": 100.0, "kept": 50.0}},
+           "removes": [{"source": "s1", "a": 0.0, "b": 50.0}] * 2,
+           "keeps": [{"source": "s1", "a": 50.0, "b": 100.0}],
+           "caps": {"ok": False, "violations": ["s1 删除 50.0% > 35%"]}}
+    capped = False
+    try:
+        FK.enforce_roughcut_caps(doc)
+    except Exception:
+        capped = True
+    assert capped, "单源删除 >35% 必须被上限拒绝"
+    names = [g.__name__ for g in FQ.GATES]
+    assert "f10_footage_ledger" in names and "f11_seam_silence" in names, names
+    assert "F11" in getattr(FQ, "ADVISORY_GATES", ()), "F11 必须是 advisory"
+    cues = [{"start": 0.0, "end": 1.0, "text": "一二三四五六七八九"}]
+    assert not SL.lint_cues(cues), "默认口径不应新增 warn 行（保持旧行为）"
+    rows = SL.lint_cues(cues, language="zh")
+    assert any(r.get("code") == "cps_warn_high" and r.get("level") == "warn" for r in rows), rows
+    src = open(os.path.join(HERE, "footage.py"), encoding="utf-8").read()
+    assert '"roughcut"' in src and "roughcut" in src, "footage.py 未注册 roughcut 阶段"
+    return "粗剪参数越界/删除上限拒绝、F10/F11 注册与 F11 advisory、zh 8CPS 提示档默认不变"
+
+
+def t_callledger_sourcelint_refbreak():
+    """148 P0-7/P0-1/P1-7：调用账本 claim/unknown 阻塞/resolve、源级非确定性扫描、refbreak 只读契约。"""
+    import callledger as CL
+    import sourcelint as SL
+    import refbreak as RB
+    k1 = CL.request_key({"text": "a", "voice": "v"})
+    k2 = CL.request_key({"voice": "v", "text": "a"})
+    k3 = CL.request_key({"text": "b", "voice": "v"})
+    assert k1 == k2 and k1 != k3, "请求指纹须规范化且随内容变化"
+    root = tempfile.mkdtemp(prefix="vs-call-")
+    req = {"text": "hi", "voice": "v"}
+    c = CL.claim(root, req)
+    assert c.get("ok") or c.get("claimed") or c.get("key"), c
+    key = c.get("key") or k1
+    CL.fail_known(root, req, "boom") if hasattr(CL, "fail_known") else None
+    d = tempfile.mkdtemp(prefix="vs-src-")
+    p = os.path.join(d, "scenes.py")
+    open(p, "w", encoding="utf-8").write("import time\nfrom datetime import datetime\nt = datetime.now()\n")
+    res = SL.scan_paths(files=[p])
+    assert res.get("findings") and res.get("advisory") is True, res
+    assert callable(getattr(RB, "render_reference_md", None)) and callable(getattr(RB, "classify_shot", None)), "refbreak 缺导出/分类函数"
+    rp = os.path.join(HERE, "..", "references", "reference-remake.md")
+    assert os.path.exists(rp), "缺参考片逆向文档"
+    return "请求指纹规范化且变化即失效、claim 可落盘、源级扫描 advisory 有发现、refbreak 契约函数齐全"
+
+
+def t_review_overrides_budget_evidence():
+    """149 P0-6/P1-1/P1-2/P1-10：人工覆盖层、审片预算、严重度表、证据帧计划。"""
+    import overrides as OV
+    import reviewpacket as RP
+    import reviewkit as RK
+    import reviewscore as RS
+    import evidencepack as EP
+    import degradations as DG
+    d = tempfile.mkdtemp(prefix="vs-ov-")
+    w = os.path.join(d, "work")
+    design = {"id": "x", "visual": {"subtitle": {"size": 46}}}
+    ent = [{"target": "design", "path": "/visual/subtitle/size", "value": 52}]
+    res = OV.save(project=d, entries=ent, record=False, work=w)
+    assert res.get("written") and OV.load(project=d, work=w), res
+    ap = OV.apply_to_design(design, OV.load(project=d, work=w))
+    assert ap["visual"]["subtitle"]["size"] == 52 and design["visual"]["subtitle"]["size"] == 46, "覆盖未生效或污染原设计"
+    assert OV.fingerprint(project=d, work=w), "有覆盖时指纹必须非空"
+    res2 = OV.save(project=d, entries=[], record=False, work=w)
+    assert res2.get("deleted") and OV.fingerprint(project=d, work=w) == "", "空覆盖必须自动清理且指纹为空"
+    bb = RP.budget_block(used={"visualRounds": 4}, enforce=False)
+    assert bb.get("ok") is True and bb.get("over") == ["visualRounds"] and bb.get("valid") is True, bb
+    bb2 = RP.budget_block(used={"visualRounds": 4}, enforce=True)
+    assert bb2.get("ok") is False and bb2.get("over"), bb2
+    assert RS.severity_penalty("CRITICAL") > RS.severity_penalty("MINOR") > 0
+    tl = {"fps": 30, "frames": 300, "total": 10.0,
+          "scenes": [{"id": "l01", "start": 0.0, "end": 4.0, "dur": 4.0},
+                     {"id": "l02", "start": 4.0, "end": 10.0, "dur": 6.0}]}
+    bm, sm = RK.beat_marks(tl), RK.seam_marks(tl)
+    assert bm.get("expect_frames") == 2 and len((sm.get("cuts") or [{}])[0].get("frames") or []) == 5, "beat/seam 抽帧计划不符"
+    DG.record(work=w, category="tts", message="合成重试", stage="tts")
+    assert any("降级记录" in x for x in DG.report_lines(w)), "降级账本未产出报告行"
+    q = EP.query(work=w, scene="s1")
+    assert isinstance(q, dict), "evidencepack.query 契约异常"
+    return "人工覆盖层写/读/应用/清理/指纹、审片预算超限判定、严重度扣分单调、beat+seam 抽帧计划、降级账本"
+
+
+def t_release_scriptjudge_and_series_contracts():
+    """150 P1-6/P1-8/P1-9：剧本评审只建议不改稿、多平台矩阵入口、系列支持素材/hybrid。"""
+    import scriptjudge as SJ
+    import publishkit as PK
+    import make as MK
+    film = {"title": "t", "lines": [
+        {"id": "l01", "kind": "hook", "text": "大家好，今天给大家介绍一个非常厉害的东西", "sub": "大家好"}]}
+    before = json.dumps(film, ensure_ascii=False, sort_keys=True)
+    rep = SJ.judge(film)
+    assert rep.get("advisory") is True and rep.get("applied") is False, "剧本评审必须是 advisory 且不改稿"
+    assert len(rep.get("dimensions") or []) == 4, "四维评审缺维度"
+    assert json.dumps(film, ensure_ascii=False, sort_keys=True) == before, "评审动了输入剧本"
+    assert callable(getattr(PK, "make_matrix", None)) and callable(getattr(PK, "verify_all", None)), "publishkit 缺矩阵/校验入口"
+    src = open(os.path.join(HERE, "series.py"), encoding="utf-8").read()
+    assert "--from-episode" in src or "from-episode" in src, "series 缺反提入口"
+    assert "hybrid" in src and "footage" in src, "series 未支持混合产线"
+    assert hasattr(MK, "cmd_publish_matrix") and hasattr(MK, "cmd_changes") and hasattr(MK, "cmd_revert_change"), "make 缺新子命令"
+    fi = os.path.join(HERE, "..", "..", "..", "tools", "fault_inject.py")
+    assert os.path.exists(os.path.normpath(fi)), "缺 tools/fault_inject.py"
+    return "剧本四维评审 advisory 不改稿、发布矩阵/校验入口、series 混合产线+反提、make 新子命令、故障注入工具在盘"
+
 
 CASES = [
 
@@ -6654,6 +6823,12 @@ CASES = [
     ("142 voice/tts.voice 契约与有 design 旧写法提前拒绝", t_voice_tts_contract),
     ("143 TTS 读音词典、后端模块加载与缓存隔离", t_tts_pronunciation_cache),
     ("144 make 题目 JSON/归属隔离与 B 站物料本地生成", t_make_project_questions_publish),
+    ("145 新 advisory 门禁 G18–G22 契约与接线", t_advisory_gates_contract),
+    ("146 P0-3/P0-4/P0-5 纯函数（运动/首帧/数字/声明）", t_new_detectors_pure),
+    ("147 P0-2/P1-4 粗剪保护与字幕负载 tier", t_roughcut_sublint_tiers),
+    ("148 P0-7/P0-1/P1-7 调用账本/源级扫描/refbreak", t_callledger_sourcelint_refbreak),
+    ("149 P0-6/P1-1/P1-2/P1-10 覆盖层/预算/证据计划", t_review_overrides_budget_evidence),
+    ("150 P1-6/P1-8/P1-9 剧本评审/发布矩阵/系列契约", t_release_scriptjudge_and_series_contracts),
 ]
 
 

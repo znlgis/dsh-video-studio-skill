@@ -233,7 +233,7 @@ python tools/ci_check.py -v     # 18 repo-level checks; needs no ffmpeg, fonts o
 
 It does **not** replace `skills/video-studio/scripts/selfcheck.py`, which needs ffmpeg + Chinese
 fonts, actually exercises the encoders, and checks whether the skill can still produce a film
-(**144** assertions).
+(**150** assertions).
 
 ## Changelog & license
 

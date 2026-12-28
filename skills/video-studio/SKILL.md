@@ -126,7 +126,7 @@ PIL 音画同步默认可能没查：给 cue 写 `visual_at`，或 `QA_REQUIRE_S
 
 **换机/环境**：必需 ffmpeg（libx264/aac/loudnorm）+ numpy/Pillow/edge-tts；可选 cv2、scipy、playwright+Chromium、faster-whisper（G12）、libvmaf（G11）。
 依赖：`pip install -r skills/video-studio/requirements.txt`；ffmpeg 路径可 `FILMKIT_FFMPEG` 覆盖。
-换机先跑：`python <SKILL_DIR>/scripts/selfcheck.py`（**自检 144 条**，不联网）+ `python <REPO>/tools/ci_check.py -v`（**仓库体检 18 项**）。
+换机先跑：`python <SKILL_DIR>/scripts/selfcheck.py`（**自检 150 条**，不联网）+ `python <REPO>/tools/ci_check.py -v`（**仓库体检 18 项**）。
 改门禁另跑 `<REPO>/tools/falsify.py --run --strict`（证伪矩阵：每条检查都要被 mutant 打红）。
 
 ## 插件配置（apply(ctx, config)，可选）

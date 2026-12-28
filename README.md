@@ -183,7 +183,7 @@ python <SKILL_DIR>/scripts/series.py next                             # 只读�
 <details><summary>等价的分步命令（要细调某个阶段时用）</summary>
 
 ```bash
-# 环境自检（可选，144 条断言，不联网）
+# 环境自检（可选，150 条断言，不联网）
 python <SKILL_DIR>/scripts/selfcheck.py
   scripts/publishkit.py       B 站封面/简介本地物料生成（不上传）
 # 问诊 8 题（一次问完）+ 出方案 + 确认
@@ -279,10 +279,10 @@ skills/video-studio/
   scripts/grammar.py         场景语法（10 类构图 -> storyboard.json）
   scripts/voicekit.py        声线/语气计划（裸 edge voice id + 响度补偿）
   scripts/filmkit.py         生产内核（字体/排版/字幕/音频总线/CueBus/TTS/时间轴/编码/质检）
-  scripts/gates.py           门禁账本 / QC 报告渲染 / 人工签核（绑内容指纹）
+  scripts/gates.py           门禁账本 / QC 报告渲染 / 人工签核（绑内容指纹；G18–G22 新 advisory + 降级事件小节）
   scripts/stagewatch.py      阶段新鲜度（work/manifest.json + --stage explain）
   scripts/filmcheck.py       film.json 契约校验（未知键/枚举/跨字段；style 键为 inert 警告）
-  scripts/render.py          编排器（17 个 stage、pil|web 双引擎、分块并行、断点续跑、母版预览、门禁账本；
+  scripts/render.py          编排器（17 个 stage、pil|web 双引擎、分块并行、断点续跑、母版预览、门禁账本；G18–G22 接线；
                              --scenes 缺省回落到技能内置 scenes.py）
   scripts/preflight.py       渲染前资源预检（字形 / TTS 音频 / 字体 / web 入口页，门禁 G0）
   scripts/qavmaf.py          全片 VMAF/SSIM（参考帧由场景函数实时重渲，门禁 G11）
@@ -291,7 +291,7 @@ skills/video-studio/
   scripts/series.py          视频合集（系列）层（new/add/remove/reorder/propose/confirm/plan/render/verify/receipt/next/status/report/publish；锚点派生 + S1–S5 系列门禁 + 评审包/回执绑定 + 发布物料）
   scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
   scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
-  scripts/selfcheck.py       回归自检（144 条针对真实缺陷的断言）
+  scripts/selfcheck.py       回归自检（150 条针对真实缺陷的断言）
   scripts/precheck.py        Tier 0 静态预检（0 帧）：复用 filmcheck 契约 + 转场/版式/大字风险项（深色 wipe、同 type 连坐）+ 平台交付规格（G17 静态侧：尺寸取 film.video，时长只取 timeline，无则 skipped）
   scripts/seal.py            交付前冻结评审材料（film/QC/review/剧本/设计/gates -> MANIFEST.json，--verify 复验）
   scripts/reviewkit.py       验收帧（每段 enter/settle 写进 timeline）+ 音轨偏移补偿（纯函数，可单测）
@@ -315,10 +315,10 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/compose.py         hybrid 形态 3 合成入口（素材打底 + 小面积叠加；overlay.json 契约）
   scripts/hybrid.py          hybrid 形态 1 一键编排（素材段 + 图文段 + 可选片尾卡 → 统一规格 → 拼接）
   scripts/qatext.py          版式文字冲突门禁 G13（文本框相交 / 越出安全区 / 压字幕带；PIL 路线的采集与判定）
-  scripts/footage.py         素材剪辑一条龙（12 个 stage，含 accept/explain；契约是 footage.json）
+  scripts/footage.py         素材剪辑一条龙（13 个 stage，含 accept/explain 与 roughcut；契约是 footage.json）
   scripts/footagekit.py      素材线取材层（load_footage / probe / fetch / transcribe / locate / 画面治理滤镜）
   scripts/footageedit.py     素材线剪辑层（build_edl / check_edl / cut_shots / mix_tracks / write_ass / assemble）
-  scripts/footageqa.py       素材线专属门禁 F1–F9（越界 / 烧录字幕残留 / 水印残留 / 音画等长 / 署名 / 旁白主导…）
+  scripts/footageqa.py       素材线专属门禁 F1–F11（越界 / 烧录字幕残留 / 水印残留 / 音画等长 / 署名 / 旁白主导 / F10 台账不变量 / F11 接缝静音 advisory…）
   scripts/platforms.py       平台交付规格矩阵（抖音/视频号/小红书/B站/快手：画幅·时长上限·安全区；声明与实测分离；check_delivery 单一真源）
   scripts/sublint.py         字幕可读性 lint（行宽 / 字每秒 / 时长 / 重叠）+ 拆句不丢字 + 按字数分配时长
   scripts/reviewscore.py     独立评审复算（八维固定权重 / 阻断问题 / 自证一致性 / warning 答复完整性）
@@ -382,7 +382,7 @@ tools/audio_similarity.py    音频差异/相似度验收（--strict 阈值判�
 tools/selftest_noscipy.py    无 scipy 兜底路径自检（CI 用；屏蔽 scipy 后跑 sfxkit/musicgen 自检）
 tools/falsify.py             门禁证伪矩阵（给每条检查注入 mutant，要求对应用例当场变红；--run / --self-test / --strict）
 tools/mutants/               mutant 契约与数据（README.md 是契约；targets.json 由 --enumerate 生成；benched.json 单列证明不了的项；scope.json 显式责任矩阵；gamma-g17.json 是 G17 script 探针 mutant）
-tools/footage_selftest.py    素材线自检（自己造带烧录字幕/水印的素材，跑 probe→qa 全链 + F1–F9）
+tools/footage_selftest.py    素材线自检（自己造带烧录字幕/水印的素材，跑 probe→qa 全链 + F1–F11）
 tools/footage_roughcut_selftest.py 粗剪决策层自检（静音/口癖/重拍候选、删除上限、timemap、确认后才消费）
 tools/footageqa_invariants_selftest.py F10 台账/词级 EDL 不变量 + F11 接缝静音 advisory 自检
 tools/qa_gates_selftest.py   零素材新判据跨模块自检（运动/首帧/文字体检/声明式变更/VMAF/逐词高亮）
@@ -590,12 +590,12 @@ python tools/ci_check.py -v     # 18 项：py 语法（含 tools/，SyntaxWarnin
 
 它**不需要 ffmpeg、字体或网络**，任何机器都能跑；它检查的是"这个仓库作为可分发包是否完整"。
 **它不能替代** `skills/video-studio/scripts/selfcheck.py`——那个要 ffmpeg + 中文字体，真的调编码器，
-查的是"技能本身还能不能出片"（**144 条**断言）。
+查的是"技能本身还能不能出片"（**150 条**断言）。
 
 产线级自检（多数要 ffmpeg，在 `ci.yml` 的 skill job 里跑；`series_selftest.py` 与 `native_entry_selftest.mjs` 在 repo job 里跑（Linux job 装 fonts-noto-cjk 让预览/封面子项真跑），其余 Node 工具中 `diagnose.mjs` 与 `compat:report` 供本地/发布前手工执行）：
 
 ```bash
-python tools/footage_selftest.py      # 素材线：自己造带烧录字幕/水印的片子，跑 F1–F9 全链路
+python tools/footage_selftest.py      # 素材线：自己造带烧录字幕/水印的片子，跑 F1–F11 全链路
 python tools/series_selftest.py       # 合集：series.py 契约/派生/override/系列门禁/渲染复用/发布离线用例
 python tools/matchstyle_selftest.py   # hybrid：素材画像 -> 图文段配色，含"左右黑带"回归
 node tools/plugin_entry_check.mjs   # 插件入口：apply 必须真的注册 provider（0.2.x 契约）
@@ -632,7 +632,7 @@ G11 的逐镜头分数与 `--segments` 的选择性重渲需要真 ffmpeg 渲帧
 
 `tools/refscan.py` / `tools/asset_license.py` / `tools/audio_offset.py` 是**只读诊断工具**，
 没有独立的 `--selftest`：它们的接口与口径由 `selfcheck` 第 107/108 条做 import 级回归，
-真实数值由素材线 F1–F9 与 `audio_similarity --strict` 间接覆盖。要在 CI 里单独跑它们，
+真实数值由素材线 F1–F11 与 `audio_similarity --strict` 间接覆盖。要在 CI 里单独跑它们，
 先给工具补一个 `--selftest`（登进 `ci.yml` 的 skill job），不要只加一条注释说"已验证"。
 
 ## License

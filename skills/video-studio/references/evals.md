@@ -6,7 +6,7 @@
 
 | 层 | 入口 | 守什么 | 什么时候跑 |
 |---|---|---|---|
-| 确定性脚本自测 | `python selfcheck.py`（144 条用例）、`python tools/ci_check.py -v`（仓库 18 项体检） | 代码行为、契约、打包卫生、文档路径/开关一致 | 改代码后 / 发版前 |
+| 确定性脚本自测 | `python selfcheck.py`（150 条用例）、`python tools/ci_check.py -v`（仓库 18 项体检） | 代码行为、契约、打包卫生、文档路径/开关一致 | 改代码后 / 发版前 |
 | 模块自检 | `python platforms.py --selftest`、`python filmcheck.py --selftest` 等 | 单模块契约 | 改模块时 |
 | 专项回归 | `tools/publish_matrix_selftest.py`、`tools/series_selftest.py`、`tools/series_footage_selftest.py`、`tools/script_judge_selftest.py`、`tools/reviewloop_selftest.py` 等 | 发布矩阵 / 系列（含素材线与反提）/ 剧本评审 / 审核回路 | 对应改动时 |
 | 门禁故障注入 | `python tools/fault_inject.py --run` | 证明 G7/G8/G9/G11/G13/G14/G15「有牙」：clean=pass、注入 criterion 必 fail、解析/证据级必非 pass | 改门禁或门禁接线时 |

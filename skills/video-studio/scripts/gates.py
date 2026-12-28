@@ -888,6 +888,17 @@ def render_report(work, out=None):
         L.append("> 这几项是 2026-12 新增的 advisory 判据：先记录实测值与建议，默认不改变退出码；"
                  "标定后再决定是否升为阻断。未执行的条目仍记 skipped（≠ 通过）。")
         L.append("")
+    # ---- 降级/回退事件（P1-2）：运行期 fallback 的留痕；不改门禁三态，但报告必须看得见。----
+    try:
+        import degradations as _DG
+        _dgl = _DG.report_lines(str(work), limit=8)
+    except Exception:                                   # noqa: BLE001
+        _dgl = []
+    if _dgl:
+        L.append("## 三·八、降级 / 回退事件（运行期 fallback，不改门禁三态）")
+        L.append("")
+        L.extend(_dgl)
+        L.append("")
     if g.get("bypassed"):
         L.append("## 四、本次绕过的门禁（留痕，不是通过）")
         L.append("")

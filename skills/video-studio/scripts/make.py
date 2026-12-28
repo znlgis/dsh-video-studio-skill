@@ -1664,12 +1664,66 @@ def cmd_report(a):
         s = ln.strip()
         if (s.startswith("| 门禁合计") or s.startswith("| 内容指纹") or s.startswith("| 引擎")
                 or s.startswith("| 目标平台") or s.startswith("| 平台结论")
-                or s.startswith("| 平台缺口") or s.startswith("| `G17`")):
+                or s.startswith("| 平台缺口") or s.startswith("| `G17`")
+                or s.startswith("| `G18`") or s.startswith("| `G19`")
+                or s.startswith("| `G20`") or s.startswith("| `G21`")
+                or s.startswith("| `G22`")):
             keep.append(s.replace("**", ""))
     print("交付摘要（照抄 out/QC-REPORT.md，不要自己编数字）：")
     for k in keep[:18]:
         print("  " + k)
     return 0
+
+
+def cmd_changes(a):
+    """只读：列出工程变更流水（work/changes.json：人工覆盖/实验/回滚记录）。"""
+    film, work, out = _paths(a)
+    project = os.path.dirname(os.path.abspath(film)) or "."
+    try:
+        import changekit as CK
+        res = CK.diff(project, change_id=getattr(a, "change_id", None) or None,
+                      target=getattr(a, "target", None) or None, limit=getattr(a, "limit", None))
+    except Exception as e:                                  # noqa: BLE001
+        print("[changes] 读变更流水失败：%s" % e)
+        return 2
+    if getattr(a, "json", False):
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    if not res.get("ok"):
+        print("[changes] %s" % (res.get("error") or "读不了 work/changes.json"))
+        return 1
+    rows = res.get("changes") or []
+    if not rows:
+        print("[changes] 还没有变更记录（work/changes.json 为空或不存在）")
+        return 0
+    print("[changes] 共 %d 条：" % len(rows))
+    for c in rows[:50]:
+        print("  %s | %s | %s | %s" % (c.get("changeId") or c.get("id") or "?",
+                                      c.get("at") or "", c.get("source") or "",
+                                      c.get("path") or c.get("target") or ""))
+    print("  回滚单条：python <SKILL_DIR>/scripts/make.py revert-change --change-id <id> --confirm")
+    return 0
+
+
+def cmd_revert_change(a):
+    """回滚一条已记录的变更（默认只预演；必须 --confirm 才写盘，冲突时报 conflict 不覆盖）。"""
+    film, work, out = _paths(a)
+    project = os.path.dirname(os.path.abspath(film)) or "."
+    try:
+        import changekit as CK
+        res = CK.revert(project, change_id=a.change_id, confirm=bool(a.confirm))
+    except Exception as e:                                  # noqa: BLE001
+        print("[revert-change] 回滚失败：%s" % e)
+        return 2
+    if getattr(a, "json", False):
+        print(json.dumps(res, ensure_ascii=False))
+    else:
+        if res.get("ok"):
+            print("[revert-change] %s：%s" % (res.get("changeId") or a.change_id,
+                                             res.get("message") or ("已回滚" if a.confirm else "预演通过；加 --confirm 真正写回")))
+        else:
+            print("[revert-change] %s：%s" % (res.get("error") or "失败", res.get("message") or ""))
+    return 0 if res.get("ok") else 1
 
 
 def _qc_platform_lines(out, max_lines=4):
@@ -1776,6 +1830,17 @@ def main(argv=None):
     p_mat.add_argument("--platforms", default="", help="只生成部分平台（逗号分隔，缺省全部 5 个）")
     p_mat.add_argument("--video", default="", help="封面帧取帧的成片路径（缺省自动找 out/film.mp4；找不到如实记 skipped）")
     p_mat.set_defaults(func=cmd_publish_matrix)
+    p_chg = sub.add_parser("changes", parents=[common],
+                           help="只读：列出变更流水（work/changes.json：人工覆盖/实验/回滚）")
+    p_chg.add_argument("--change-id", default="", help="只看某一条变更")
+    p_chg.add_argument("--target", default="", help="按 target 过滤（design/film/scenes）")
+    p_chg.add_argument("--limit", type=int, default=None, help="最多列 N 条")
+    p_chg.set_defaults(func=cmd_changes)
+    p_rv = sub.add_parser("revert-change", parents=[common],
+                          help="回滚一条已记录变更（默认预演；--confirm 才写盘；冲突不覆盖）")
+    p_rv.add_argument("--change-id", required=True, help="要回滚的 changeId")
+    p_rv.add_argument("--confirm", action="store_true", help="确认写盘回滚（缺省只预演）")
+    p_rv.set_defaults(func=cmd_revert_change)
     p_rep.set_defaults(func=cmd_report)
 
     a = ap.parse_args(raw)
