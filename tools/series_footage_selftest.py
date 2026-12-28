@@ -35,7 +35,6 @@ except Exception:                                             # noqa: BLE001
     PIL_OK = False
 
 try:
-    import jsonschema  # noqa: E402
     from jsonschema import Draft7Validator  # noqa: E402
     JSONSCHEMA_OK = True
 except Exception:                                             # noqa: BLE001

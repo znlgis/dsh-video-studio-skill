@@ -555,11 +555,8 @@ def _extract_issues(data, content_hash, raw, dropped, scenes):
             if lrow.get("sceneId") is None and lrow.get("at") is not None:
                 lrow["sceneId"] = _scene_at(scenes, lrow["at"])
             if lrow.get("at") is None and lrow.get("frame") is not None:
-                fps = None
-                for s in scenes or []:
-                    if s.get("dur") and s.get("end") is not None:
-                        fps = None
-                lrow["at"] = None  # 没有 fps 不猜秒数；按 frame 查即可
+                # 没有 fps 不猜秒数；按 frame 查即可（旧实现这里遍历 scenes 但结果未使用，删掉死代码）
+                lrow["at"] = None
             lrow["timecode"] = timecode(lrow.get("at")) if lrow.get("at") is not None else None
             lrow["issueEvidence"] = row["evidence"]
             locators.append(lrow)

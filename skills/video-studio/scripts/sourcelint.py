@@ -246,7 +246,6 @@ def scan_python_text(text, relfile="scenes.py"):
             continue
         chain = _attr_chain(node.func)
         # 直接别名调用：from random import choice; choice(...)
-        fname = chain[-1] if chain else ""
         head = chain[0] if chain else ""
         hit_alias = None
         for (alias, mod, func, _ln) in func_alias:

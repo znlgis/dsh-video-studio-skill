@@ -107,6 +107,15 @@ jobs:
           python tools/design_contract_selftest.py
           python tools/render_core_selftest.py
           python tools/series_selftest.py
+          # 2026-12 对标升级（P0/P1）：审片真实性、剧本前置评审、发布矩阵、系列混合线、
+          # 调用账本、本地 TTS、源级体检 —— 全部离线可跑，无需 ffmpeg。
+          python tools/wg_review_selftest.py
+          python tools/script_judge_selftest.py
+          python tools/publish_matrix_selftest.py
+          python tools/series_footage_selftest.py
+          python tools/sourcelint_selftest.py
+          python tools/callledger_selftest.py
+          python tools/tts_local_selftest.py
           node tools/native_entry_selftest.mjs
       - name: repo check
         env:
@@ -323,6 +332,17 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python footagekit.py --selftest
+
+      # ---- 2026-12 对标升级（P0/P1）：需要 ffmpeg 的整链自测与门禁故障注入 ----
+      - name: 'selftest: 粗剪决策层 / F10-F11 / 参考片逆向 / 门禁与故障注入'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python tools/footage_roughcut_selftest.py
+          python tools/footageqa_invariants_selftest.py
+          python tools/qa_gates_selftest.py
+          python tools/refbreak_selftest.py
+          python tools/fault_inject.py --run
 
       # 兜底路径也要测：用户没装 scipy 时所有 IIR 走"分块 FFT 卷积"，
       # 那才是他们真正跑的代码。屏蔽 scipy 再跑一遍，断言按路径自适应

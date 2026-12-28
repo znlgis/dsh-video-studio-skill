@@ -1,3 +1,49 @@
+## 4.7.0 — 开源对标 P0/P1 全量落地：参考逆向、素材粗剪、门禁补强、审片真实性、发布矩阵与剧本评审（2026-12-28）
+
+> 依据 2026-12 对标调研（22 个 2026 H2 同类项目，报告见 work/benchmark-2026-12/；落地清单见 docs/OPEN-SOURCE-BENCHMARK-2026-12.md）。全部为借鉴机制后的独立实现，未引入任何外部运行期依赖；新增门禁一律 advisory、不改既有退出码；既有默认路径保持向后兼容。
+
+### 功能
+
+- **P0-1 参考片逆向（`scripts/refbreak.py` + `intake.py --ref`）**：输入参考片输出 `work/ref/` 分层拆片包（`REFERENCE.md` 卡片/概览/时间线/逐镜 + `timeline.json` + `shots.json` + 联系表 + 每镜 md）；确定性取证（切镜、逐镜时长、动幅/亮度/饱和、静帧推拉、重复帧/噪声/边缘密度），制作方式推断（实拍/AI/3D/代码渲染/录屏/静态）全部标 `~` 与 alternatives；给出复刻路线与 `user_assets` 清单；`--ocr` 缺工具显式 skipped；重复运行核心文件逐字节一致。
+- **P0-2 素材线粗剪决策层（`footage.py --stage roughcut`）**：`footagekit.roughcut_scan/build_roughcut` 扫描静音/口癖/重拍/假起句/结巴候选（中文保守词表、句首/独立条件），产出 `work/roughcut.json`（keeps/removes/review/timemap/reasons/confidence/params/caps）；**只作候选，`--confirm` 后才 `confirmed=true` 被 EDL 消费**；删除 >35% 或 >400 段硬拒绝（`--list` 可只看不写）；`--audition` 导接缝试听包；`--asr-words` 保留词级时间戳用于句中停顿/结巴/切词检查；`make_edl` 按 timemap 把原片 `shot.at` 映射到粗剪后域并保留 `orig_at`。
+- **P0-3 首帧/钩子/运动健康/冻结×有声（`qa_frames.py` → G19/G20 advisory）**：`motion_health`（前 5s 峰/均值、最长静止、死时间、硬切密度、flatFilm）、`first_frame_check`（空/近黑/淡入）、`hook_check`（前 2 秒弱钩子）、`flash_colors`（非黑纯色闪）、`freeze_runs/classify_freeze`（冻结×有声强信号）；报告新增 `motion_health/hook/first_frame/flash_colors/freeze_audio` 字段，旧 flicker/black 判据与退出码不变；`--no-motion` 记 skipped；`pre_freeze_probe` 供渲前低成本静止探针。
+- **P0-4 屏幕文字真实性与可读性（`qatext.py` → G21 advisory）**：`audit_scan` 同帧补画字幕并审计：屏幕数字可追溯（口播/剧本/brief 数值集合，2+ 有效数字允许舍入，排除编号/时钟/URL/版本）、WCAG 对比度（正文 4.5/大字 3.0）、手机宽度 854px 等效字号 <16px、文字遮挡比例（正文 0.15/原子标签）；结果写 `work/qa/text_audit.json`；G13 原判据不变。
+- **P0-5 声明式变更校验（`scripts/changecheck.py` → G18 advisory）**：`--expect-changed/--expect-audio-changed/--expect-removed`（`[t0,t1]`、`@x,y,w,h`、组合、`@all`）对源/前版 vs 成片做分块 SSIM/PSNR 与 0.1s 音频窗 RMS/相关性对比，验证声明区域确实变了、未声明区域未变；`render.py` 新增 `--changecheck-before/--changecheck-after` 并在 QA 接线；`film.json` 的 `qa.changecheck` 同样生效；未声明记 skipped。
+- **P0-6 审片证据包与评审真实性（reviewkit/evidencepack/reviewpacket/reviewbrief/reviewloop/critic）**：`render --stage review` 增抽 beat 帧（场景起点 +0.3s）与切点 seam 条（±0.2/±0.1/0s，最多 6 切点）；证据包每帧带 sha256/bytes/generation + `MUTATION` 指纹，`reviewpacket` 增审片预算块（默认 visualRounds 3 / audioSegments 6 / rerenders 2 / exports 1）、三问分开判、`unverified[]`；`reviewloop` 支持 `--strict-claims/--enforce-budget/--pairwise/--budget-limits`，做锚点/引文指纹/时长核验、修改后必须复核、FAIL 自动抽帧到 `_failframes/`；旧回执与默认口径向后兼容。
+- **P0-7 外部调用与缓存纪律（`scripts/callledger.py`）**：规范请求指纹（sha256）、写前 claim、成功后原子写回执、`unknown` 阻塞自动重放直到 `callledger --resolve` 解除、`KnownCallError` 不阻塞；已接 filmkit TTS 与 `llmroute.record` 回执；`media_license_gate` 提供外部音乐/音效授权三态校验（缺登记 fail / 无声明 skipped，不外发）。
+- **P1-1 定位式审片反馈 + 人工覆盖层（`scripts/overrides.py`、issueledger/evidencepack/changekit）**：`work/overrides.json`（JSON Pointer，target=design/film/scenes）叠加在 design 之上，重生成 design 不覆盖人工改动，空覆盖自动清理，非空指纹纳入 `gates.content_hash`；问题带 `{sceneId, frame, at, objectId, bbox, sourceRef, expectedChange}` 并随内容哈希自动标 stale；`evidencepack query --frame/--object/--bbox/--source-ref` 返回评论上下文与裁剪放大；`changekit` 记录逐条改动与 `diff/revert --confirm`，`make.py changes/revert-change` 可查/可回滚。
+- **P1-2 失鲜原因 / 降级账本 / 检查缓存（stagewatch/degradations/checkcache）**：`stagewatch.explain/stale_reasons` 输出人类可读失鲜原因与最小重做集；`degradations.py` 记录运行期 fallback 并渲染进 QC 报告（不改门禁三态）；`checkcache.py` 提供“只缓存 pass、失败永不缓存、指纹+工具身份键”的昂贵检查缓存与分段重渲合并计划（模块已自测，尚未默认取代 G11 现场计算）。
+- **P1-3 素材定位/EDL 不变量/接缝质量**：`footagekit.detect_scenes`（ffmpeg scdet + 缓存）与 `footage.py --stage locate --by-scene`；`qaasr` 词级切缝丢词 advisory 与 `cut_word_loss_from_edl`；`footageedit` 词级 EDL 映射不变量；`footageqa` 新增 F10（素材 sha256 台账/同源区间不重叠/词级映射/粗剪确认绑定，硬门禁）与 F11（接缝静音 0.17–0.30s / 0.05–0.15s，**advisory**）；`footage_selftest` 旧用例保持通过。
+- **P1-4 字幕负载与逐词高亮**：`sublint` 新增分语种提示档（zh/ja 8 CPS、en 12 CPS，仅显式传 `--language/--warn-cps` 时产 warn，默认行为不变）；`qaasr` 新增切缝丢词 advisory 与 ASR 置信度字段；`filmkit.draw_subtitle` 支持 `visual.subtitle.highlight`（true/active/all/对象，含高亮色对比度校验）逐词高亮，默认关闭且逐像素不变；G22 在 QA 中读 ASR 片段与词级时间戳做切缝丢词 advisory。
+- **P1-5 可选本地 TTS 与配音时长适配**：`scripts/tts_local.py` 为 `filmkit.TTS_BACKENDS` 增加可选本地后端（piper/kokoro 探测或自定义命令模板，配置走环境变量/`work/tts_local.json`，`film.json` 可写 `tts.local_cmd/local_engine/local_timeout`）；edge 仍是默认，缺命令明确报错；`voicekit` 放行本地声线；`fit_tts_to_slot` 给出变速/重合成公式（仅纯函数与文档）。
+- **P1-6 生成前剧本评审 + EVAL 答案键 + 故障注入**：新增 `scripts/scriptjudge.py`（节奏/口语/新鲜度/结构四维规则评审，advisory、只出建议不改稿，`propose.py --script-judge [--strict]` 可选接入）；新增 `docs/EVAL.md` 答案键式行为评测（含 critical failures 与保密声明）；新增 `tools/fault_inject.py --run`（G7/G8/G9/G11/G13/G14/G15 注入 26 条故障，存活 0）。
+- **P1-7 源级确定性扫描与字体体检**：新增 `scripts/sourcelint.py`（Date.now/Math.random/未封装 rAF/CSS 动画/网络/定时器/缺本地资源，advisory + `sourcelint: ignore` 白名单）并接入 `precheck.py` 的静态建议（由 precheck 调用）；`preflight.py` 增字体回退映射、字体文件 sha256/许可元数据、CJK 就绪与 web 字体检查；`webengine.font_ready_report/fontcheck` 缺 playwright 时 skipped（不冒充通过）。
+- **P1-8 多平台发布矩阵**：`publishkit.py` 新增 `matrix/verify/all` 动作与 `make.py publish-matrix`：douyin/xiaohongshu/shipinhao/kuaishou/bilibili 的标题/简介/章节/话题、横竖屏封面（含 1080x1920 竖屏）、封面帧与单页规格表、`publish-manifest.json`（film/timeline sha256 校验、stale 检测）；仍只本地生成、不上传；缺 film/timeline 严格失败。
+- **P1-9 系列层扩展**：`series.json` 的 `episodes[].mode` 支持 `draw/footage/hybrid`（hybrid 走形态 3）；素材/hybrid 集复用 F1–F11 门禁，系列锚点锁定声音/配乐参数/节奏/字幕等；`--from-episode` 只读反提风格锚点候选（草稿→人工确认，不覆盖 style.json）；`publish --platforms` 增系列多平台矩阵与竖屏系列封面。
+- **P1-10 评分/台账/编码质量增强**：`reviewscore.py` 增 root_cause 去重、严重度扣分表（CRITICAL 45/MAJOR 25/MINOR 5，可配置）、`evaluator_versions`/`rule_version` 冻结与 hard_gates/quality 分层（旧 passed/weighted_score 不变）；`qavmaf.py` 增可选 `--vmaf-model v0/v1`、`--cambi`、`--dist-delay`、逐帧最差/分位；非有限值直接拒绝；缺 libvmaf v1/CAMBI 时按项 skipped 并写明原因。
+
+### 测试与验收
+
+- `python tools/ci_check.py -v`：**18/18 PASS**（新增模块已入白名单、README 结构块 75 脚本/7 工具/34 参考文档全覆盖、SKILL 常驻 4194/4200 token、文档开关 677 处一致）。
+- `python skills/video-studio/scripts/selfcheck.py`：**150 条**（原 144 + 新 145–150：advisory 契约与接线、新纯函数、粗剪保护与字幕 tier、调用账本/源级扫描/refbreak、覆盖层/预算/证据计划、剧本评审/发布矩阵/系列契约）；全量实测结果见下方「验证结果」。
+- 新增/扩展自测：`tools/qa_gates_selftest.py`（5）、`footage_roughcut_selftest.py`（15）、`footageqa_invariants_selftest.py`（7）、`callledger_selftest.py`（8）、`tts_local_selftest.py`（6）、`refbreak_selftest.py`（9）、`sourcelint_selftest.py`（7）、`wg_review_selftest.py`（19 tests）、`script_judge_selftest.py`（5 tests）、`publish_matrix_selftest.py`（10 tests）、`series_footage_selftest.py`（39）、`series_selftest.py`（53，既有保持）、`fault_inject.py --run`（26 注入 / 0 存活）均已进主套件或 `.github/workflows/ci.yml`（repo 离线 job 7 个新 selftest + skill job 5 个含 ffmpeg 的整链自测/故障注入）。
+- 既有回归保持：`reviewloop_selftest` 37、`review_integration_selftest` 15、`changekit_selftest` 6、`platform_delivery_selftest` 27、`platform_gate_selftest` 24 断言、`design_contract_selftest` 18 变异、`render_core_selftest`、`filmkit --selftest` 24、`qa_frames --selftest` 28、`qavmaf --selftest` 14、`qaasr --selftest` 21、`sublint --selftest` 18、`issueledger --selftest` 17、`reviewscore --selftest` 20、`voicekit --selftest` 6、`llmroute --selftest`、`refscan --selftest` 4、`footage_selftest` 25 全部通过；细节见下方「验证结果」。
+
+### 未验证 / 已知边界
+
+- 所有新 advisory 判据（G18–G22/F11）阈值来自外部项目与合成夹具，**未在真实中文片单上系统标定**；默认只告警不阻断，`--strict-gates` 也不升级（ADVISORY_GATES）；标定后再决定是否升级。
+- `changecheck` 的未声明区域稳定性目前用全帧 SSIM/PSNR；带 `@x,y,w,h` 矩形声明时未声明区稳定性记 skipped+warning（无法从全帧拆出）；SSIM 对重编码敏感，需按片单调 `--ssim-unchanged-min`。
+- `refbreak` 的 `code_render` 与 `screen_capture` 在静态信息卡场景最易混淆，始终标 `~` + alternatives + 需人工看 `frames/`；未接 OCR 引擎时 `--ocr` 显式 skipped；素材线未自动消费 `timeline.json`（保持只读，由人工/后续接入）。
+- 粗剪重拍/假起句相似度按中文语料标定，无词级时间戳时句中停顿/结巴/切词不可用（显式告警并降级，不静默）；能量阈值按全局底噪 +6 dB，整段数字静音时退回转写句区间并告警；`--stage all` 不自动跑 roughcut（需显式 `--stage roughcut`）。
+- `checkcache.py` 已自测但**未默认接入 G11**（避免缓存改变既有 VMAF 现场重渲口径），供调用方显式使用；`degradations` 已接入 QC 报告渲染，但仅 TTS 回退等少数调用点写入事件。
+- 本地 TTS 仅在假命令模板上端到端验证，未在真实 piper/kokoro 可执行文件上实测；本地后端无词级时间戳；`fit_tts_to_slot` 暂为纯函数与文档，未接自动变速/二次合成。
+- `webengine.font_ready_report/fontcheck` 本机无 playwright 只验证了降级（返回 skipped）；真实字体就绪/CJK 检查待有浏览器环境执行。`qavmaf --vmaf-model v1` 本机 libvmaf 无 v1 模型，按设计 skipped；CAMBI 可用（走诊断输出）。
+- G18–G22 的 `render.py` 接线已覆盖自动出片/QA 路径；`make.py verify --review` 尚未透传 `--strict-claims/--enforce-budget/--pairwise`（需直接调用 `reviewloop.py score`），`make.py` 的 `auto` 未默认开启 `--script-judge`；发布矩阵未默认接入 `render --stage all`（用 `make.py publish-matrix` 或 `publishkit.py matrix` 显式生成）。
+- 混合合集（footage/hybrid）仅离线合成夹具验证（`series_footage_selftest` 39 项），未跑真实 ffmpeg 素材线端到端；`hybrid` 仅支持形态 3；素材线集配乐 seed 不自动派生。
+- `docs/EVAL.md` 为公开答案键文档，未做真实模型评测跑分；`work/benchmark-2026-12/` 为 gitignore 的本地调研产物（上游报告保留作依据）。
+
+---
+
 ## 4.6.0 — 视频合集（系列）支持：一次确认风格锚点，每集派生、出片、验收、发布（2026-12-28）
 
 > 解决多集连载/课程逐集制作的漂移问题：视觉、声线、配乐参数、字幕与节奏各集各做，没有整套合集的一致性与观看体验凭据。单集管线（propose/render/gates）保持不变，本版只在其上新增『系列层』。当前只支持**零素材自绘线**（`design` + `scenes.py` + `film.json`），素材线与 hybrid 集留待后续扩展。

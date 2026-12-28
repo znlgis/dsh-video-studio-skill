@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -205,7 +204,7 @@ def main():
             (rc_work / "sources.json").write_text(json.dumps({
                 "talk": {"dur": 8.0, "has_audio": True, "is_image": False}}), encoding="utf-8")
             (rc_work / "roughcut.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-            foot_rc, work_rc = dict(foot), rc_work
+            foot_rc = dict(foot)
             (Path(td) / "talk8.mp4").write_bytes(b"talk8")
             foot_rc["sources"] = [{"id": "talk", "kind": "video", "path": str(Path(td) / "talk8.mp4"),
                                    "license_note": "x"}]
@@ -339,7 +338,6 @@ def main():
                     {"id": "l3", "start": 2.9, "end": 3.9, "shot_start": 2.05, "shot_end": 3.95},
                 ]}
             orig = (Q.GATES[:], Q.make_contact_sheet, Q.write_report, Q.filmkit.qa_report)
-            tmp_gates = td / "gates"
             try:
                 Q.GATES[:] = [Q.f10_footage_ledger, Q.f11_seam_silence]
                 Q.make_contact_sheet = lambda *a, **k: str(td / "sheet.png")

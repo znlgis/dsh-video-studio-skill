@@ -6606,8 +6606,8 @@ def t_callledger_sourcelint_refbreak():
     req = {"text": "hi", "voice": "v"}
     c = CL.claim(root, req)
     assert c.get("ok") or c.get("claimed") or c.get("key"), c
-    key = c.get("key") or k1
-    CL.fail_known(root, req, "boom") if hasattr(CL, "fail_known") else None
+    if hasattr(CL, "fail_known"):
+        CL.fail_known(root, req, "boom")
     d = tempfile.mkdtemp(prefix="vs-src-")
     p = os.path.join(d, "scenes.py")
     open(p, "w", encoding="utf-8").write("import time\nfrom datetime import datetime\nt = datetime.now()\n")

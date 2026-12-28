@@ -129,7 +129,6 @@ def t_routes_assets():
     assert "R5" in ids and "R1" in ids, "混合路线应带出 live_action(R5) 与 code_render(R1)：%r" % ids
     assert all(r.get("inferred") is True for r in routes), "路线必须标 inferred"
     assets = RB.build_user_assets(inf, _fake_info(audio=True))
-    by = {a["need"]: a for a in assets}
     assert any("实拍" in a["need"] and a["blocking"] is True for a in assets), "实拍应要求用户提供片源且阻塞"
     assert any("品牌 logo" in a["need"] for a in assets), "代码渲染路线应提示品牌资产"
     assert any("配乐" in a["need"] for a in assets), "有音轨时应提示配乐授权"
@@ -148,7 +147,7 @@ def t_routes_assets():
 # ---------------------------------------------------------------- 3/4/5 组装与渲染
 def _synthetic_evidence(ok=True):
     info = _fake_info(duration=6.0, audio=True)
-    shots = [{"i": 1, "id": "s01", "start": 0.0, "end": 3.0, "dur": 3.0},
+    _shots = [{"i": 1, "id": "s01", "start": 0.0, "end": 3.0, "dur": 3.0},
              {"i": 2, "id": "s02", "start": 3.0, "end": 6.0, "dur": 3.0}]
     if ok:
         fm = {1: {"motion": 0.4, "luma": 22.0, "sat": 55.0, "edge_density": 0.07,
@@ -504,7 +503,6 @@ def t_intake_reference():
         assert data.get("status") == "complete" and data.get("refRoute"), "finalize 后状态不对"
         # 4) brief/answer 里带视频路径也能被识别（不需要 --ref）
         data2 = {"answers": {"topic": "照这条片子的节奏做 myref.mp4", "note": ""}}
-        refs = RB._ref_token_test if hasattr(RB, "_ref_token_test") else None
         import intake as IT
         found = IT.find_references(data2, work=work)
         assert found and found[0]["raw"].endswith("myref.mp4"), "从题材里识别参考片失败：%r" % found

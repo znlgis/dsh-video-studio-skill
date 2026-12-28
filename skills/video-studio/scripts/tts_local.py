@@ -69,11 +69,9 @@ import hashlib
 import json
 import math
 import os
-import re
 import shlex
 import shutil
 import subprocess
-import sys
 import wave
 
 SCHEMA = 1
@@ -94,7 +92,7 @@ def _known_error(msg):
         import callledger as _CL                            # noqa: PLC0415
         raise _CL.KnownCallError(msg)
     except ImportError:
-        raise RuntimeError(msg)
+        raise RuntimeError(msg) from None
 
 
 def _work_dir_for(out_mp3):

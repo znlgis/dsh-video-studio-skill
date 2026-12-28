@@ -545,9 +545,9 @@ def render_cover(film, design, timeline, size, title_override="", out_path="", f
         top_pct = max(0.0, float(sa.get("top_pct") or 0.0))
         bottom_pct = max(0.0, float(sa.get("bottom_pct") or 0.0))
         left_pct = max(0.0, float(sa.get("left_pct") or 0.0))
-        right_pct = max(0.0, float(sa.get("right_pct") or 0.0))
+        _right_pct = max(0.0, float(sa.get("right_pct") or 0.0))
     except (TypeError, ValueError):
-        top_pct = bottom_pct = left_pct = right_pct = 0.0
+        top_pct = bottom_pct = left_pct = 0.0
     # 竖屏装饰：顶部色条 + 右上径向光 + 底部色带（不压安全区核心文字）
     for i in range(12):
         rr = int(max(w, h) * (0.14 + i * 0.06))

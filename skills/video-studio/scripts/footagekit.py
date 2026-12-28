@@ -2736,7 +2736,7 @@ def roughcut_audition(footage, doc, work, *, seam_pad=0.7, max_clips=40):
     outdir.mkdir(parents=True, exist_ok=True)
     srcs = source_map(footage)
     clips, skipped, joins = [], [], []
-    for sid, s in (doc.get("sources") or {}).items():
+    for sid in (doc.get("sources") or {}):
         if sid not in srcs:
             skipped.append("%s：footage.json 里没有这个源" % sid)
             continue

@@ -695,7 +695,6 @@ def evaluate(video, audio, *, changed=None, audio_changed=None, removed=None,
     declared_rects = {sp.get("rect") for sp in all_specs if sp.get("rect") is not None}
     # 整片全帧（未裁剪）若没有被任何矩形声明覆盖，则检查整片稳定性
     # 注意：时间窗声明只作用于对应时段；未声明时段必须保持稳定；这里用"未覆盖帧"聚合。
-    declared_frames = {"all": set()}
     logs = video.get("logs") or {}
     n_frames = int(video.get("frames") or 0)
     if n_frames > 0 and has_audio is not None:

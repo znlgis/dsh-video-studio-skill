@@ -428,7 +428,6 @@ class ChangekitLocatorTests(unittest.TestCase):
             film = os.path.join(d, 'film.json')
             doc = _rj(film)
             lid = doc['lines'][0]['id']
-            another = doc['lines'][1]['id']
             c = CK.create(d)
             eid = c['id']
             # locator 限定到 lines[0]：改 lines[1] 必须被拒

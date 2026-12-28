@@ -299,7 +299,7 @@ def st_roughcut(foot, work, args):
             max_remove_segments=(None if getattr(args, "max_cuts", None) is None
                                  else int(args.max_cuts)))
     except ValueError as exc:
-        raise SystemExit("[roughcut] 参数不合法：%s" % exc)
+        raise SystemExit("[roughcut] 参数不合法：%s" % exc) from exc
     info = {}
     sp = work / "sources.json"
     if sp.exists():
@@ -387,7 +387,7 @@ def st_roughcut(foot, work, args):
             try:
                 footagekit.enforce_roughcut_caps(doc)
             except footagekit.RoughcutCapError as exc:
-                raise SystemExit("[roughcut] --list 模式（未写 work/roughcut.json）：" + str(exc))
+                raise SystemExit("[roughcut] --list 模式（未写 work/roughcut.json）：" + str(exc)) from exc
         log("  --list 只列候选，未写 work/roughcut.json；确认后跑 --stage roughcut --confirm")
         return doc
     _write_json(rc_path, doc)
@@ -395,7 +395,7 @@ def st_roughcut(foot, work, args):
         try:
             footagekit.enforce_roughcut_caps(doc)
         except footagekit.RoughcutCapError as exc:
-            raise SystemExit("[roughcut] " + str(exc))
+            raise SystemExit("[roughcut] " + str(exc)) from exc
     if getattr(args, "audition", False):
         man = footagekit.roughcut_audition(foot, doc, work)
         log("  [audition] %d 个接缝试听 -> %s（截断=%s，联系表=%s）"

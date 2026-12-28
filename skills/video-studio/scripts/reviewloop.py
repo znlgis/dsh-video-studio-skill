@@ -1962,7 +1962,6 @@ def status(work="work", film=None, review_dir=None, out=None, ledger_path=None):
     res["stale"] = bool(stale)
     # P0-6 只读体检：预算/未验证/三问/声称核验/pairwise（不改变既有 state 枚举与 stale 语义）
     try:
-        st_issued = _find_issued(state, rid) or {}
         rbud = (raw.get("budget") if isinstance(raw.get("budget"), dict) else {})
         res["budget"] = RP.budget_block(_budget_limits(rbud, state), _budget_used(state, rbud),
                                         enforce=(rbud.get("enforce") is True))

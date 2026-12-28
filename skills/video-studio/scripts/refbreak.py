@@ -625,7 +625,6 @@ def analyze_frames(ffmpeg, video, shots, out_frames_dir, *, analysis_fps=6.0,
     per_frame = []                      # 每帧指标（含 motion 相对前一帧）
     small_gray = {}                     # sample file -> 96x54 gray（相位相关）
     prev_gray = None
-    prev_rgb = None
     saved = 0
     t0 = time.time()
     try:
@@ -661,13 +660,12 @@ def analyze_frames(ffmpeg, video, shots, out_frames_dir, *, analysis_fps=6.0,
             m["t"] = round(idx / afps, 3)
             per_frame.append(m)
             if idx in target_map and write_frames:
-                for (si, kk, fname) in target_map[idx]:
+                for (_si, _kk, fname) in target_map[idx]:
                     p = os.path.join(out_frames_dir, fname)
                     if _save_png(rgb, p, np):
                         saved += 1
                         small_gray[fname] = _gray_small(gray)
             prev_gray = gray
-            prev_rgb = rgb
             idx += 1
         try:
             proc.wait(timeout=30)
@@ -792,7 +790,6 @@ def cadence_scan(ffmpeg, video, duration, fps, *, windows=3, win_s=4.0, timeout=
     total = 0
     analyzed = 0.0
     runs = []
-    noise_diffs = []
     np = _np()
     for st in starts:
         cmd = [str(ffmpeg), "-v", "error", "-ss", "%.3f" % float(st), "-t", "%.3f" % float(win_s),
@@ -1050,7 +1047,6 @@ def classify_shot(shot, cadence=None, meta_ai_hint=""):
 
 def classify_global(shots, cadence, info):
     """整片制作方式推断：按镜头时长加权投票 + 全局节奏/元数据线索；输出 ~ 推断对象。"""
-    total_dur = sum(float(s.get("dur") or 0.0) for s in shots) or 0.0
     votes = {k: 0.0 for k in _KIND_ORDER}
     conf_w = {"high": 1.0, "medium": 0.75, "low": 0.4}
     for s in shots:

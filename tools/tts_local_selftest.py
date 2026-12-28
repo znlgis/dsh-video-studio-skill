@@ -18,13 +18,11 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import shutil
 import sys
 import tempfile
 import threading
-import wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "video-studio", "scripts")
@@ -301,7 +299,6 @@ def t_auto_detect():
 def t_voicekit_local():
     try:
         import voicekit as VK
-        import stylekit as ST
     except Exception as exc:                                # noqa: BLE001
         return "SKIP: voicekit/stylekit 不可用（%s）" % exc
     design = {"audio": {"voice": {"mode": "local", "id": "zh_CN-huayan-medium",

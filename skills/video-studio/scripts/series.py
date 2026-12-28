@@ -1617,7 +1617,6 @@ PROPOSALS_DIR_NAME = "proposals"
 
 def cmd_confirm(a):
     sp, root, series = _load_series(a.series)
-    DK = _import_designkit(series)
     pst = _proposal_state(root)
     if pst["status"] in ("absent", "broken"):
         raise NeedUser("没有可确认的系列提案（%s）：先跑 python series.py propose --brief \"...\"" % pst.get("reason"))
@@ -1638,6 +1637,7 @@ def cmd_confirm(a):
     design = copy.deepcopy(cand.get("design"))
     if not isinstance(design, dict):
         raise NeedUser("候选 %s 缺 design 对象（提案文件损坏），请重新 propose" % cid)
+    DK = _import_designkit(series)
     # 提案阶段已把候选规整成系列锚点；这里只做校验，不再次改写 id / 画幅（否则 anchorHash 会变）。
     bad = DK.validate_design(design)
     if bad:
@@ -3419,7 +3419,6 @@ def _footage_render_cmds(series, root, ep, pp, qa_mode, a):
       hybrid : 先 footage.py --stage all（出底片 cut/mix/时间轴/字幕/F 门禁），
                再 compose.py --footage <footage.json> --overlay <overlay.json> --work <work> --out <out> --root <ep.dir> --stage all
     找不到 footage.json / overlay.json 直接抛 NeedUser，不会带着缺件去跑子进程。"""
-    fmt = series["format"]
     mode = _episode_mode(ep)
     foot_p = _episode_asset(root, ep, "footage.json")
     if not os.path.isfile(foot_p):
@@ -4245,7 +4244,6 @@ def _episode_state(series, root, anchor_state, ep):
     mode = _episode_mode(ep)
     is_asset = mode in ("footage", "hybrid")
     foot_p = _episode_asset(root, ep, "footage.json") if is_asset else ""
-    ov_p = _episode_asset(root, ep, "overlay.json") if mode == "hybrid" else ""
     script_exists = os.path.isfile(pp["script"]) or (isinstance(foot_p, str) and os.path.isfile(foot_p))
     es = {"id": ep["id"], "order": ep["order"], "title": ep["title"], "mode": mode,
           "script": _rel(root, pp["script"] if not is_asset else foot_p), "out": _rel(root, pp["out"]),
@@ -4999,7 +4997,6 @@ def cmd_from_episode(a):
             print("   候选 R  anchorHash=%s  与当前锚点差异 %d 项：%s"
                   % (cand["anchorHash"], len(cand["diffPaths"]), "、".join(cand["diffPaths"][:8]) or "（无）"))
         return 0
-    DK = _import_designkit(series)
     pst = _proposal_state(root)
     prev_rev = int(pst.get("rev") or 0) if pst.get("status") != "absent" else 0
     rev = prev_rev + 1

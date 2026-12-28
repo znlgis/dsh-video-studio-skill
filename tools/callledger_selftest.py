@@ -144,7 +144,7 @@ def t_unknown_block_resolve():
     try:
         req = _req("未知句")
         c = CL.claim(d, req, output="u.mp3")
-        unk = CL.mark_unknown(d, c, "TimeoutError: read timed out")
+        CL.mark_unknown(d, c, "TimeoutError: read timed out")
         k = c["key"]
         assert os.path.isfile(os.path.join(d, "unknown", k + ".json")), "unknown 标记没落盘"
         assert not os.path.exists(os.path.join(d, "claims", k + ".json")), "mark_unknown 应移除 claim"
@@ -180,7 +180,7 @@ def t_receipts_atomic_reuse():
         with open(out, "wb") as fh:
             fh.write(b"\xff\xfb" + b"audio-bytes" * 100)
         c = CL.claim(d, req, output=out)
-        rec = CL.finish(d, c, outputs=[out, out], extra={"dur": 1.5})
+        CL.finish(d, c, outputs=[out, out], extra={"dur": 1.5})
         k = c["key"]
         assert os.path.isfile(os.path.join(d, "receipts", k + ".json")), "回执未落盘"
         assert not os.path.exists(os.path.join(d, "claims", k + ".json")), "finish 后 claim 未清理"
@@ -249,7 +249,7 @@ def t_cli():
             "resolve CLI 失败：%r" % (p_res.stdout + p_res.stderr)[-300:]
         assert CL.status(d, req)["state"] == "open", "CLI resolve 后仍被阻塞"
         # claim 清理 CLI
-        c2 = CL.claim(d, req)
+        CL.claim(d, req)
         p_cl = subprocess.run([sys.executable, script, "--root", d, "--clear-claim", k],
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=120)
@@ -278,7 +278,6 @@ def t_cli():
 def t_media_license():
     d = _tmp()
     try:
-        base = {"status": "skipped"}
         r0 = CL.media_license_report({"title": "x"}, base_dir=d)
         assert r0["status"] == "skipped" and r0["declared"] is False, \
             "没登记外部素材应为 skipped（不是 pass）：%r" % r0["status"]
@@ -350,7 +349,6 @@ def t_filmkit_tts_integration():
         work = os.path.join(d, "work")
         mp3 = os.path.join(work, "tts", "l01.mp3")
         m1 = K.tts("第一句", mp3, voice="zh-CN-YunxiNeural", backend="_cl_ok", words=False)
-        k = m1.get("key")
         assert m1.get("requestHash") and m1.get("callReceipt"), "TTS 成功结果缺回执字段：%r" % (m1,)
         rec_p = m1["callReceipt"]
         assert os.path.isfile(rec_p), "回执文件不存在：%s" % rec_p

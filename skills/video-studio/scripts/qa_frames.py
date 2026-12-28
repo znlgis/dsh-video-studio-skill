@@ -3289,8 +3289,7 @@ def selftest() -> int:
             """纯函数：运动健康 / 钩子 / 首帧 / 纯色闪 / 冻结联判（不依赖 ffmpeg）。"""
             fps = 30.0
             n = 300                                  # 10 s
-            t = np.arange(n) / fps
-            # 正常运动：step 恒 1.0 -> 非 flat、前 5s 峰值 1.0、无死区、硬切密度 0
+                    # 正常运动：step 恒 1.0 -> 非 flat、前 5s 峰值 1.0、无死区、硬切密度 0
             steps = np.full(n, 1.0); steps[0] = np.nan
             drift = np.full(n, 10.0); drift[:15] = np.nan
             mh = motion_health(steps, drift, np.full(n, 0.3), fps)

@@ -147,7 +147,6 @@ def _judge_rhythm(lines, kinds, visible):
     th = THRESHOLDS
     first = lines[0] if lines else {}
     first_text = str(first.get("text") or "")
-    first_sub = str(first.get("sub") or "")
     first_vis = visible[0] if visible else 0
     if first_vis and first_vis < th["opening_min_chars"]:
         findings.append(_finding("rhythm", "opening_too_short", "medium",
