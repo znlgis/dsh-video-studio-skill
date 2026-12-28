@@ -1907,8 +1907,14 @@ def _style_issue_for_episode(series, root, anchor_state, ep):
         if resolved in ("footage", "hybrid"):
             issues.append("合集当前只支持零素材自绘线；本集 intake 模式=%s（素材线 / hybrid 留待后续扩展）" % resolved)
     for rel in ("footage.json", "overlay.json"):
-        if os.path.isfile(os.path.join(pp["dir"], rel)):
-            issues.append("检测到 %s：合集当前只支持零素材自绘线（素材 / hybrid 尚未纳入系列锚点）" % rel)
+        # 单集根（episodes/<id>/）与实际工作目录（work/）都要查：
+        # 素材线 / hybrid 产物通常落在 work/ 下（intake 之外还可能直接写 footage.json / overlay.json）；
+        # 旧实现只查集目录，work/ 下的素材产物会被 S1 放行（2026-12-28 边界验证暴露）。
+        for base in (pp["dir"], pp["work"]):
+            if os.path.isfile(os.path.join(base, rel)):
+                issues.append("检测到 %s：合集当前只支持零素材自绘线（素材 / hybrid 尚未纳入系列锚点）"
+                              % _rel(root, os.path.join(base, rel)))
+                break
     # 有效剧本新鲜度：改过 film.json / 模板后必须先 plan 重新生成 work/series-film.json；
     # 否则 verify 会拿旧有效剧本 + 旧 gates 冒充通过（虚假交付凭据）。
     try:
@@ -2950,8 +2956,23 @@ def _extract_episode_frames(root, series, ep, total, dest_dir):
         return out_files, "reuse"
     ff = _ffmpeg_bin()
     if ff and os.path.isfile(pp["out"]) and total and total > 0.2:
-        for i, frac in enumerate((0.12, 0.5, 0.88)):
-            t = max(0.0, min(float(total) - 0.12, float(total) * frac))
+        # 优先按时间轴各场景中段取点（lookrange.plan_range）：固定 12%/50%/88% 会撞上
+        # 场景边界/wash 转场空窗（2026-12-28 serif 变体独立评审实测 50% 抽帧全空）。
+        # 段中点天然避开段边界与过渡带；拿不到合法 timeline 就回退原来的分位点。
+        times = []
+        try:
+            import lookrange as LR  # noqa: PLC0415
+            tl_obj = _load_json_tolerant(pp["timeline"])
+            scenes = tl_obj.get("scenes") if isinstance(tl_obj, dict) else None
+            if isinstance(scenes, list) and scenes:
+                for pt in LR.plan_range(scenes, 0.0, float(total), want=3):
+                    times.append(float(pt["abs"]))
+        except Exception:  # noqa: BLE001 - timeline 缺失/非法时退回固定分位
+            times = []
+        if not times:
+            times = [max(0.0, min(float(total) - 0.12, float(total) * frac))
+                     for frac in (0.12, 0.5, 0.88)]
+        for i, t in enumerate(times[:3]):
             dst = os.path.join(dest_dir, "%s_%02d_%05.2fs.png" % (ep["id"], i + 1, t))
             try:
                 p = subprocess.run([ff, "-y", "-ss", "%.3f" % t, "-i", pp["out"],
@@ -3775,7 +3796,9 @@ def cmd_publish(a):
     pub = _publish_dir(root)
     os.makedirs(pub, exist_ok=True)
     pubcfg = _publish_cfg(series)
-    total_dur = sum(r["duration"] for r in rows)
+    # 与 playlist / 索引里逐集显示的两位小数对齐：各集先四舍五入再求和，
+    # 否则 34.07+35.39=69.46 但合集显示 69.45（独立评审 2026-12-28 指出 0.01s 差）。
+    total_dur = sum(round(r["duration"], 2) for r in rows)
     description = _series_description(series, [{"order": r["ep"]["order"], "title": r["ep"]["title"], "duration": r["duration"]} for r in rows])
     files = []
     # 系列索引 / 播放顺序

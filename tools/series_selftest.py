@@ -1004,6 +1004,22 @@ def main():
                 need("G11" in canon(gm.get("S4")), "S4 明细未提 G11（%s）" % mode)
             c.note("缺 G11 与 G11 skipped 均 S4 fail；已恢复 gates")
 
+        with R.case("7.11", "素材线 / hybrid 产物（work/footage.json、work/overlay.json）必须被 S1 拦下") as c:
+            for rel in ("footage.json", "overlay.json"):
+                fp = os.path.join(main_dir, "episodes", "ep02", "work", rel)
+                write_json(fp, {"schema": 1, "sources": []})
+                try:
+                    rc, data, p = verify_cmd(["--strict", "--full-qa", "--no-review"])
+                    gm = episodes_map(data)
+                    need(rc == 1 and gm.get("S1", {}).get("status") == "fail",
+                         "work/%s 存在时 S1 应 fail，实际 rc=%s S1=%r" % (rel, rc, gm.get("S1")))
+                    need(rel in canon(gm.get("S1")), "S1 明细未点名 %s" % rel)
+                finally:
+                    os.remove(fp)
+            rc, data, p = verify_cmd(["--strict", "--full-qa", "--no-review"])
+            need(rc == 0 and data.get("passed") is True, "移除素材产物后 verify 未恢复：%r" % (p.stdout or "")[:200])
+            c.note("work/footage.json 与 work/overlay.json 均被 S1 拦下；移除后恢复通过")
+
         with R.case("7.10", "按设计 skipped（signoff/G9/G14）豁免不阻断 S4；非豁免 G5 与已声明平台的 G17 skipped 仍阻断") as c:
             env_gp = os.path.join(main_dir, "episodes", "ep01", "work", "gates.json")
             env_orig = read_bytes(env_gp)
@@ -1187,6 +1203,11 @@ def main():
             need(spub.get("verification", {}).get("anchorHash") == saved["anchor_b"], "publish 锚点与当前锚点不一致")
             playlist = load_json(os.path.join(pub, "playlist.json"))
             need([e["id"] for e in playlist.get("episodes") or []] == EIDS3, "playlist 集序不符")
+            ep_sum = round(sum(float(e.get("duration") or 0.0) for e in playlist["episodes"]), 2)
+            need(playlist.get("totalDuration") == ep_sum, "playlist 总时长 %r != 分集时长之和 %r（取整口径不一致）"
+                 % (playlist.get("totalDuration"), ep_sum))
+            need(spub.get("durationSeconds") == ep_sum, "series-publish durationSeconds %r != 分集之和 %r"
+                 % (spub.get("durationSeconds"), ep_sum))
             for e in playlist["episodes"]:
                 need(os.path.isfile(os.path.join(main_dir, e["path"])), "playlist 引用的成片不存在：%r" % e.get("path"))
             covers = [f for f in spub.get("files") or [] if "series-cover" in f]

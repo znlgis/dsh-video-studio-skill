@@ -396,17 +396,22 @@ python series.py receipt [--json]
 
 ## 10. 已真实验证与已知边界
 
-- **真实 ffmpeg 端到端已验证（2026-12-28，Windows 11 + ffmpeg 9.1-full + edge-tts + faster-whisper small）**：2 集 1280×720@30 短样片《城市清晨》（`ep01` 30.09s / `ep02` 31.21s）完整跑通 `new → propose（真实预览）→ confirm A → plan → render --full → verify --strict --full-qa --review → receipt → publish`：
-  - `render --full`：2/2 成功（42.9s / 41.2s）；单集 G11 VMAF **97.09 / 97.11**（SSIM 0.9980）、G12 ASR 字符召回 **0.815 / 0.946**、G5 −16.0 LUFS / −2.7 dBTP，G4/G6/G7/G8/G10/G13 pass；每集 5 项 skipped（signoff/G9/G14/G16/G17）。
-  - `verify --strict --full-qa --review`：S1–S5 全 pass（pass 5 / fail 0 / skipped 0），从真实成片抽帧 6 张（12%/50%/88%，`framesMissing=[]`），生成 `_sheet.png`、`PACKET.md`、`packet.json`、`REVIEW.template.md`。
+- **真实 ffmpeg 端到端已验证（2026-12-28，Windows 11 + ffmpeg 9.1-full + edge-tts + faster-whisper small）**：完整跑通 `new → propose（真实预览）→ confirm A → plan → render --full → verify --strict --full-qa --review → receipt → publish` 的样片：
+  1. 2 集 1280×720@30《城市清晨》（未指定平台）：30.09s / 31.21s；VMAF 97.09 / 97.11、ASR 召回 0.815 / 0.946、G5 −16.0 LUFS / −2.7 dBTP；抽帧 6 张、publish 8 文件。
+  2. 3 集 1920×1080@30《海风来处》（`--platform bilibili`）：30.23s / 30.37s / 32.23s；**真实 G17 平台门禁 pass**；VMAF 97.24 / 97.24 / 97.25、ASR 召回 0.866 / 0.845 / 0.857；S1–S5 全 pass、抽帧 9 张（`framesMissing=[]`）、publish 生成 8 文件。G17 提醒字幕带底部超出 B 站经验安全区 80px（画面内可见，仅提醒不阻断）。
+  3. 2 集竖屏 1080×1920@30《深夜热汤》（`--layout portrait --platform douyin`）：34.07s / 35.39s；真实 G17（douyin）pass；S1–S5 全 pass、抽帧 6 张。**竖屏真实渲染暴露并修复**：`_draw_statement` 的 1400/1180 与 `_draw_list` full 分支的 1620 宽度常量在 1080 宽下撑出 ~1295px、触发 G13 10 处越界/压盖 → 竖屏改用 `SAFE`/竖屏 profile 宽度，并按含字距的实际行宽收缩字号（`scenes.py`）；修复后竖屏两集渲染通过并亲眼看帧确认无裁切。
+  4. 换字体族（serif 宋体）副本：`propose --seed 11` 选出 serif 锚点 → 2 集全量渲染 + verify 全 pass + publish；手改单集 `visual.family` 被 S1 明确拦截（`'sans' != 'kai'`），`plan` 恢复。首轮独立评审发现两处阻断并修复：① `_draw_outro` 横线 y 沿用横屏上限 840，竖屏居中布局下横线穿字（serif 两集尾段抽帧实测）→ 竖屏改为跟随自身 `bottom` 并钳在 `_BODY_LIMIT` 内，副标题折行宽也改用竖屏 SAFE；② 评审抽帧固定 12%/50%/88% 撞上 wash 转场空窗（50% 帧全空）→ `_extract_episode_frames` 改为优先用 `lookrange.plan_range` 取时间轴各场景中段，无合法 timeline 才回退固定分位。修复后重渲两集、重跑 verify/publish，由新的干净上下文评审者复审。
+  5. 素材线 / hybrid 边界：`intake.json` mode=footage/hybrid 被 S1 fail 拒绝；实测发现 `work/footage.json`、`work/overlay.json` 此前未被 S1 检出（只查集目录）→ 已扩大检测到 `work/` 并补用例 7.11。
+  6. **干净上下文独立评审已真实发生**：两名独立子代理评审者（未参与制作、只读证据与帧图、亲眼看抽帧、独立复算快照/锚点/成片哈希）分别评审《海风来处》与《深夜热汤》，X1–X10 与逐集画面项均 ✓、无阻断问题，写入绑定当前快照的 `REVIEW.md`；重跑 `verify --strict --full-qa --review` 后 `receipt=complete`、`next=done`。评审身份为独立子代理（非人类评审），未做真人听审/真实平台播放器预览。
+  7. **真实端到端暴露并修复的其它缺陷**：硬切边界被 G9 误判单帧闪烁（`render._qa_deep` 未把 timeline 切点传给 `qa_frames` 的 `shots_json` 降级通道；修复后《海风来处》ep01 的 15.033s 候选按切点降级并单列 `flicker_shot_cut=1`、G9 skipped 不再 fail，补用例 88 替身验证透传）；系列 `totalDuration` 与分集四舍五入之和不一致（69.45 vs 69.46 → 改为分集两位小数之和，补 10.1 断言）；`timeline.json` 顶层 `voice` 在无 `script.voice` 时误记默认 Yunxi（改为取声线计划主声线，与 design/tts 一致）。
+  - 回执状态机：空模板 → `unbound`；绑定当前快照并填完 → `complete`、`next=done`；评审期间若发生并发改动，旧 gates 会如实报 S1/S4 fail，重跑 verify 后快照回到回执绑定值即恢复 `complete`；真实项目最终未把自测回执当独立评审。
   - 评审帧保护：真实目录放入 `user-shot.png` 与 `notes.txt` 后重跑 `verify --review`，用户文件原样保留并记入 `preservedFrames`，旧生成帧被替换。
-  - 回执状态机：空模板 → `unbound`；绑定当前快照并填完 → `complete`、`next=done`；真实项目最终保持**未评审**状态（`next=review/missing`），未把自测回执当独立评审。
-  - `publish`：真实生成 `out/publish/` 8 个文件（4 封面 PNG/JPG、`series-publish.json/.md`、`series-index.md`、`playlist.json`），`status.publish=verified`。
+  - 评审非阻断观察（未在本次修复）：单集 `out/publish` 仍默认 B 站 16:9 封面（系列封面固定 1920×1080/1146×717，未生成 9:16 竖版封面）；标题数据中的 ASCII 单引号会带进发布文案；G16 属 advisory 未列 waived；G9 音画同步对照在 pil 路线因 cues 无 events 仍未判定。
 - **真实端到端暴露并修复的缺陷**：① `_gate_s4` 曾把真实单集按设计 skipped 的 `signoff/G9/G14/G16/G17` 一律当未完成，导致 `--strict --full-qa` 永远失败 → 引入 `S4_SKIPPABLE_IDS` 豁免并在 S4 detail/`episodes[].waived` 记录（已声明平台时 G17 skipped 仍阻断，G11/G12/G5 等仍阻断；用例 7.10）；② `REVIEW.template.md` 尾注自带 `<...>` 字样，导致按模板填完仍判 `unbound` → 改尾注措辞并补真实模板填写回归（用例 9.4）。
 - **仅零素材自绘线**：素材线（footage）与 hybrid 集不纳入系列锚点；`intake` 模式为 `footage`/`hybrid` 或存在 `footage.json`/`overlay.json` 时 S1 fail（留待后续扩展）。
 - **无 ffmpeg 时的降级**：`series.py` 本身不编码；评审包抽帧会依次回退到复用 `work/review/frames`/`work/stills`，再回退到 ffmpeg；都不可用则 `framesMissing`，PACKET 写“无抽帧→无法验证”。本机 2026-12-28 已在带 ffmpeg/字体/依赖环境完成真实端到端（见上），换机仍需按本机条件重跑确认。
 - **竖屏为 experimental**：`format.layout=portrait` 支持 `1080x1920`/`720x1280`/`540x960` 与 24/25/30/50/60fps，但版式与节奏未按系列逐集复核（参见 [portrait-and-motion.md](portrait-and-motion.md)）。
 - `publish` 只生成本地物料，不自动上传、不调用平台 API；封面渲染依赖 `publishkit` 与可用字体，失败即报错（可 `publish.cover=false` 或 `--no-cover`）。
-- 未验证（截至 4.6.0）：真实**干净上下文评审者**填写 `REVIEW.md`（本次只验证了回执状态机与模板填写）；3 集以上/竖屏/不同机器与字体的系列视觉一致性；平台指定（如 `--platform bilibili`）下真实 G17 的系列验收（本次端到端用 `--platform ""`）。
+- **已补验（2026-12-28 第二轮）**：真实干净上下文评审者填写 `REVIEW.md`（独立子代理，非人类）；3 集横屏 `--platform bilibili` 与 2 集竖屏 `--platform douyin` 的真实 G17 验收；serif 字体族变体。仍未验证：人类评审者/真实平台播放器预览、3 集以上竖屏、不同机器与 Pillow/numpy 版本的像素级一致性。
 - **ffmpeg 定位**：`exec_locate` 支持 `FILMKIT_FFMPEG` / `FILMKIT_FFPROBE` 显式覆盖，Windows 下自动加 `%LOCALAPPDATA%\Microsoft\WinGet\Links`（winget 新装、旧终端 PATH 未刷新时也能找到）；`series.py` 的评审抽帧与 `render.py` 同用此定位。
 - 契约文件 `schemas/series.schema.json` 与 `schemas/series-style.schema.json` 描述 `series.json` / `series/style.json` 字段，执行校验仍以 `series.py` 的 `validate_series` / `_anchor_state` 为准。

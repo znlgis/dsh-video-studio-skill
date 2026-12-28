@@ -2928,6 +2928,29 @@ def t_portrait_profile():
         "SC._CLAMPED.clear()",
         "SC._fit_px(50, 5000.0, 'x' * 40, 96)",
         "out['clamped'] = len(SC._CLAMPED)",
+        "# 真实长句：statement / list full 在 1080 宽安全区里必须折行收进 SAFE（2026-12-28 竖屏真实渲染 G13 暴露）",
+        "long = '老板盛起一碗汤，撒上葱花递到窗口。'",
+        "out['safe_boxes'] = {}",
+        "for label, scene in (",
+        "        ('statement', {'id': 'p_st', 'kind': 'body', 'scene_type': 'statement', 'scene_layout': 'split-right', 'scene_variant': 0, 'text': long, 'sub': '盛一碗汤，撒上葱花'}),",
+        "        ('list_full', {'id': 'p_lf', 'kind': 'body', 'scene_type': 'list', 'scene_layout': 'split-right', 'scene_variant': 1, 'text': long, 'sub': '盛一碗汤，撒上葱花', 'items': [{'text': '先盛一碗热汤'}, {'text': '撒上葱花递到窗口'}]})):",
+        "    SC.text_qa_start()",
+        "    try:",
+        "        SC.draw_frame(scene, 2.0, 5.0, 2.0, script, 60)",
+        "    finally:",
+        "        boxes = SC.text_qa_take()",
+        "    out['safe_boxes'][label] = [[round(b[1], 1), round(b[3], 1), b[4]] for b in boxes]",
+        "    out['safe_boxes'][label + '_n'] = len(boxes)",
+        "# 超宽条目：list 全宽下 max_w 必须落在竖屏面板宽度内（不能再用横屏 1620 常量）",
+        "out['list_panel_full'] = SC._scene_layout({'scene_layout': 'split-right'}, SC._scene_theme(plan, {}))",
+        "# 竖屏折行结果的实际绘制宽度（含 tracking）不得超过 SAFE 宽",
+        "th = SC._scene_theme(plan, {'scene_type': 'statement', 'scene_layout': 'split-right'})",
+        "trk = SC._tracking(th, SC._lang(plan, th))",
+        "sz = int(th['scale']['display'][0] * 1.10)",
+        "mw = float(SC.SAFE[2] - SC.SAFE[0]) - max(0.0, trk) * 14.0",
+        "lines = SC._wrap(long, sz, mw, 'bold', th)",
+        "out['wrap_worst'] = max((SC._text_w(ln, sz, 'bold', th) + trk * max(0, len(ln) - 1)) for ln in lines) if lines else 0.0",
+        "out['safe_w'] = float(SC.SAFE[2] - SC.SAFE[0])",
         "import stylekit as ST",
         "# 构图内部的竖屏分支：compare 上下对照 / process 竖向轴；两者都必须走到自己的分支",
         "cmp_scene = {'id': 'c', 'kind': 'body', 'scene_type': 'compare', 'big': '对比',",
@@ -2973,7 +2996,18 @@ def t_portrait_profile():
     assert got.get("prc_mode") is True, "竖屏 process 没走竖向轴分支（落回横屏实现？）"
     assert got.get("native_layouts") is True, \
         "竖屏没有用原生版式（ST.LAYOUTS_PORTRAIT）：%r" % (got.get("native_layouts"),)
-    return "10 类构图 1080x1920 全部出图 / 过宽文字被钳进安全区"
+    # 真实长句的每个绘制框都必须落在 SAFE 内（横屏 1400/1620 宽度常量在竖屏会撑出 1295px）
+    safe_x0, safe_x1 = 65.0, 1015.0
+    for label in ("statement", "list_full"):
+        boxes = got.get("safe_boxes", {}).get(label) or []
+        assert boxes, "竖屏 %s 没采到文字框" % label
+        bad_boxes = [b for b in boxes if b[0] < safe_x0 - 2.0 or b[1] > safe_x1 + 2.0]
+        assert not bad_boxes, "竖屏 %s 有文字框越出 SAFE：%r" % (label, bad_boxes)
+    assert got.get("wrap_worst", 1e9) <= got.get("safe_w", 0.0), \
+        "竖屏 statement 折行宽度含字距超过 SAFE：%r > %r" % (got.get("wrap_worst"), got.get("safe_w"))
+    lay_full = got.get("list_panel_full") or {}
+    assert lay_full.get("panel_w") == 920, "竖屏 list 面板宽应为 920：%r" % (lay_full.get("panel_w"),)
+    return "10 类构图 1080x1920 全部出图 / 过宽文字被钳进安全区 / 长句折行在 SAFE 内"
 
 
 def _check_compose_profile(tool, root, label, profile):
@@ -3623,7 +3657,32 @@ def t_qa_frames_shots_whitelist():
         got = Q._load_shots(p)
         assert got == [1.5, 12.25], "切点加载器读回 %r" % (got,)
         assert Q._load_shots(os.path.join(d, "missing.json")) == [], "缺文件应返回空表不报错"
-    return "窗口 %.2fs，加载器可用" % Q.SHOT_WIN
+    # render._qa_deep 必须把 timeline 的场景切点传给 qa_frames（否则硬切被误判闪烁）
+    import types
+    import render as R
+    seen = {}
+    def fake_report(film, *, cues_json=None, shots_json=None, expect_duration=None,
+                    out_json=None, out_png=None, luma_max=None, transition_windows=None):
+        seen.update({'shots_json': shots_json, 'expect_duration': expect_duration})
+        return {'flicker': [], 'flicker_shot_cut': [], 'flicker_transition': 0, 'errors': []}
+    real_try = R._try_module
+    old_report = Q.report
+    Q.report = fake_report
+    try:
+        R._try_module = lambda name: Q if name == 'qa_frames' else real_try(name)
+        tl = {'total': 8.0, 'scenes': [
+            {'id': 's1', 'start': 0.0, 'end': 4.0},
+            {'id': 's2', 'start': 4.0, 'end': 8.0},
+            {'id': 's3', 'start': 6.5, 'end': 8.0}]}
+        with tempfile.TemporaryDirectory() as d:
+            R._qa_deep('unused.mp4', os.path.join(d, 'work'), tl, {})
+    finally:
+        R._try_module = real_try
+        Q.report = old_report
+    shots = seen.get('shots_json')
+    got_shots = (shots or {}).get('shots') if isinstance(shots, dict) else None
+    assert got_shots == [4.0, 6.5], "_qa_deep 没把 timeline 切点传给 qa_frames：%r" % (shots,)
+    return "窗口 %.2fs，加载器可用；_qa_deep 透传 timeline 切点 %r" % (Q.SHOT_WIN, got_shots)
 
 
 def t_compose_contract():

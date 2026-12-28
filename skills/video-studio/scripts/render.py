@@ -843,7 +843,11 @@ def st_layout(script, work, lines=None):
           % (vp["out_w"], vp["out_h"], vp["fps"], vp["w"], vp["h"],
              "，编码时 lanczos 缩放" if vp["scale"] else ""))
     tl["title"] = script["title"]
-    tl["voice"] = script.get("voice", "zh-CN-YunxiNeural")
+    # timeline.voice 只是展示/记录字段；真实声线由 voicekit 的声线计划决定。
+    # 以前直接取 script.get("voice", "zh-CN-YunxiNeural")，series-film.json 不写 voice 时
+    # 顶层就落成默认 Yunxi，与 design/tts 实际用的声线不一致（独立评审 2026-12-28 指出）。
+    _pv = plan.get("voice") if isinstance(plan.get("voice"), dict) else {}
+    tl["voice"] = str(_pv.get("default") or script.get("voice") or _voice_arg(script))
     # 词级时间戳（句子时长仍是权威；词只用于字幕断行/锚点/门禁）
     tl["words"] = bool(script.get("words", True))
     wp = os.path.join(work, "words.json")
@@ -3300,15 +3304,31 @@ def _qa_deep(film, work, tl, script, theme=None, transition_windows=None):
     # 旧版 qa_frames 不认 transition_windows：盲传会抛 TypeError，被下面的通用 except
     # 记成 _failed，G9 就从"降级了 N 条"退化成"深检没执行"——比误报更糟。
     _tw_kw = {}
+    try:
+        _params = inspect.signature(qf.report).parameters
+    except (TypeError, ValueError):
+        _params = {}
     if transition_windows:
-        try:
-            _params = inspect.signature(qf.report).parameters
-        except (TypeError, ValueError):
-            _params = {}
         if "transition_windows" in _params:
             _tw_kw["transition_windows"] = transition_windows
         else:
             print("   [deep] qa_frames.py 不认 transition_windows（旧版），转场边界不参与降级")
+    # 镜头切点（硬切/过渡起点 = timeline 各场景 start）：切点前后两帧结构不同，
+    # 8x8 块的二阶差分必然产生孤立尖峰。素材线会把 shot_cuts.json 传给 --shots，
+    # 但 PIL 线此前没传，导致 15.005s 这类硬切边界被 G9 判成“单帧闪烁”而整集失败
+    # （2026-12-28 真实 3 集 bilibili 渲染 ep01 暴露）。这里把 timeline 切点交给
+    # qa_frames 的既有降级通道：只降级为 warning 并单独记 flicker_shot_cut，
+    # 不改阈值、不掩盖真正的单帧闪烁。
+    _shots = []
+    for _s in (tl or {}).get("scenes") or []:
+        try:
+            _st = float(_s.get("start") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(_st) and _st > 0.0:
+            _shots.append(round(_st, 3))
+    if _shots and "shots_json" in _params:
+        _tw_kw["shots_json"] = {"shots": sorted(set(_shots))}
     try:
         deep = qf.report(film, cues_json=cues_path if os.path.exists(cues_path) else None,
                          expect_duration=float(tl["total"]),
