@@ -173,8 +173,9 @@ python <SKILL_DIR>/scripts/series.py confirm --candidate A            # 冻结�
 python <SKILL_DIR>/scripts/series.py plan                             # 派生每集 design / 有效剧本 / proposal
 python <SKILL_DIR>/scripts/series.py render --full                    # 逐集出片；默认快速档
 python <SKILL_DIR>/scripts/series.py verify --strict --full-qa --review  # S1–S5 + 系列评审包
+python <SKILL_DIR>/scripts/series.py receipt                          # 生成终检回执模板并显示回执绑定状态（不代替评审）
 python <SKILL_DIR>/scripts/series.py publish                          # 系列封面/简介/分集索引/播放顺序
-python <SKILL_DIR>/scripts/series.py next                             # 只读：现在到哪一步 + 唯一该跑的命令
+python <SKILL_DIR>/scripts/series.py next                             # 只读：现在到哪一步 + 唯一该跑的命令（回执未完成时停在 review）
 ```
 
 合集当前只支持零素材自绘线（`design` + `scenes.py` + `film.json`）；素材线 / hybrid 集留待后续扩展。完整字段、三档白名单、S1–S5 判据与未验证边界见 [series.md](skills/video-studio/references/series.md)。
@@ -284,7 +285,7 @@ skills/video-studio/
   scripts/qavmaf.py          全片 VMAF/SSIM（参考帧由场景函数实时重渲，门禁 G11）
   scripts/qaasr.py           ASR 回读（成片音轨转文字对账，门禁 G12）
   scripts/make.py            一条命令推进整条产线（next/new/auto/verify[--delivery]/fix/cover/publish-kit/diff/report；低 token 编排器，转发给 intake/propose/render）
-  scripts/series.py          视频合集（系列）层（new/add/remove/reorder/propose/confirm/plan/render/verify/next/status/report/publish；锚点派生 + S1–S5 系列门禁 + 评审包/发布物料）
+  scripts/series.py          视频合集（系列）层（new/add/remove/reorder/propose/confirm/plan/render/verify/receipt/next/status/report/publish；锚点派生 + S1–S5 系列门禁 + 评审包/回执绑定 + 发布物料）
   scripts/stdio_setup.py     stdout/stderr 编码统一实现（非 tty 切 UTF-8；以前 21 个脚本各抄一份、口径还不一致）
   scripts/_bootstrap.py      入口前置：early_layout（--layout 必须在 import 前落到环境变量）+ stdio 唯一入口
   scripts/selfcheck.py       回归自检（144 条针对真实缺陷的断言）
@@ -330,7 +331,7 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   scripts/qa_metrics.py      成片阈值扩容（黑/白帧占比 / 闪烁交替 / 冻结 / 跳变 / ASL / 锐度；三档 ok=True/False/None）
   scripts/progress.py        渲染进度与取消（原子写 work/progress.json + CancelToken + 信号注册）
   scripts/lookrange.py       定向抽帧规划（按 timeline 把 [a,b] 秒换算成段内采样点，越界报错）
-  scripts/exec_locate.py     可执行文件定位（PATH -> 额外目录 -> 登录 shell 兜底，带缓存与版本回显）
+  scripts/exec_locate.py     可执行文件定位（FILMKIT_FFMPEG/FILMKIT_FFPROBE 覆盖 -> PATH -> 额外目录（含 Windows WinGet Links）-> 登录 shell 兜底，带缓存与版本回显）
   scripts/neglib.py          跨片近似重复检测（设计骨架 2-gram + Jaccard）+ 26 条负例库 -> R1 检查项
   scripts/refindex.py        references 索引自检（缺标题/坏链/重号/孤儿/死数字；check + inventory）
   scripts/ctxbudget.py       上下文预算分批（超限**不截断**，返回可恢复的范围指引）
@@ -445,8 +446,9 @@ pip install -r skills/video-studio/requirements.txt   # 必需 + 强烈建议；
 
 参考机器（Windows 11 + Ryzen AI 9 HX 370）的实测基准在 [`references/machine-facts.md`](skills/video-studio/references/machine-facts.md)（正文瘦身后不再常驻），**换机请先重测**：
 `ffmpeg -version`、`python -c "import numpy,PIL,cv2"`、中文字体文件、`edge-tts --list-voices`。
-ffmpeg 路径可用环境变量 `FILMKIT_FFMPEG` 覆盖，字体候选在 `filmkit.FONT_CANDIDATES`。
-ffprobe 路径可用 `FILMKIT_FFPROBE` 显式指定（否则依次找 ffmpeg 同目录、PATH）；`make.py` 的 preflight/selfcheck 会一开始就检查两者。
+ffmpeg 路径可用环境变量 `FILMKIT_FFMPEG` 覆盖（`ffprobe` 用 `FILMKIT_FFPROBE`；显式指定且文件存在时最优先），字体候选在 `filmkit.FONT_CANDIDATES`。
+未显式指定时依次按 PATH、额外目录、登录 shell 定位；Windows 下自动把 `%LOCALAPPDATA%\Microsoft\WinGet\Links` 纳入额外目录（winget 刚装完、旧终端 PATH 未刷新也能找到 ffmpeg/ffprobe）。`make.py` 的 preflight/selfcheck 会一开始就检查两者。
+`make.py` / `series.py` 的评审抽帧与 `render.py` 共用同一套定位（`exec_locate.py`）。
 
 **B 站发布物料（本地，不上传，默认生成）**：`render.py --stage all`（含 `make.py auto`）在成片与 QA 之后默认生成 `out/publish/`：1920×1080 与 1146×717 的 PNG/JPG 封面 + 标题/要点/章节简介（`bilibili-publish.json/.md`）。加 `--no-publish` 可关闭；也可单独跑 `make.py cover` / `make.py publish-kit`。封面优先使用工程随附的 Noto Serif/Sans SC 字体（缺字体回退默认字体链），标题按词边界折行。缺少发布物料时 `make.py next` 报 `publish` 步骤，不进入 `done`。`make.py verify --delivery` 会生成评审包并列签核清单；`make.py diff old.json new.json` 查看两版剧本改动。
 

@@ -102,6 +102,15 @@ OVERRIDE_BALANCED = ("structure.target_sec", "structure.target_mode", "audio.mus
 OVERRIDE_LOOSE = OVERRIDE_BALANCED + ("audio.music.bpm", "audio.music.mood", "visual.palette")
 
 ADVISORY_IDS = ("G16",)
+# S4 允许单集 skipped 且不视为"未完成"的门禁：这些项在真实单集里按设计就可能没执行，
+# 若一律算未完成，`verify --strict --full-qa` 在真实成片上永远过不了（2026-12-28 真实端到端暴露）。
+#   signoff : 人工签核/审片闭环属于单集交付流程（make.py verify --delivery / reviewloop），不在系列闸门
+#   G9      : pil 路线无 events 字段时帧级深检按设计 skipped（自带 deep 告警见单集 QC）
+#   G14     : 非卡点片无 beat/bar 锚点，没有判定对象
+#   G16     : LLM 成本 advisory
+#   G17     : 未指定平台时为 n/a（若系列声明了 platform，_gate_s4 会单独强制要求 G17）
+# G11/G12 在 --full-qa 下仍必须 pass；G4/G5 等硬门禁 skipped 仍按未完成阻断。
+S4_SKIPPABLE_IDS = ("signoff", "G9", "G14", "G16", "G17")
 
 
 class NeedUser(Exception):
@@ -2170,7 +2179,7 @@ def _gate_s4(series, root, anchor_state, strict=False, full_qa=False):
     for ep in eps:
         eid = ep["id"]
         pp = _episode_paths(root, ep)
-        issues, ep_missing, ep_skips = [], [], []
+        issues, ep_missing, ep_skips, ep_waived = [], [], [], []
         counts = {"pass": 0, "fail": 0, "skipped": 0}
         if not os.path.isfile(pp["out"]) or os.path.getsize(pp["out"]) <= 0:
             ep_missing.append("缺成片 %s" % _rel(root, pp["out"]))
@@ -2240,6 +2249,9 @@ def _gate_s4(series, root, anchor_state, strict=False, full_qa=False):
             for sid in item_skips:
                 if full_qa and sid in ("G11", "G12"):
                     continue
+                if sid in S4_SKIPPABLE_IDS:
+                    ep_waived.append(sid)
+                    continue
                 ep_skips.append(sid)
         if issues:
             status = "fail"
@@ -2256,7 +2268,7 @@ def _gate_s4(series, root, anchor_state, strict=False, full_qa=False):
                            "msg": "单集门禁 pass %d / fail 0 / skipped 0" % counts.get("pass", 0)})
         ep_rows[eid] = {"status": status, "counts": counts,
                         "fails": [c for c in checks if c.get("episode") == eid and c["level"] == "fail"],
-                        "skipped": ep_skips,
+                        "skipped": ep_skips, "waived": ep_waived,
                         "out": _rel(root, pp["out"]), "qc": _rel(root, pp["qc"])}
     if fails:
         status = "fail"
@@ -2269,6 +2281,9 @@ def _gate_s4(series, root, anchor_state, strict=False, full_qa=False):
         detail += " · 平台 %s" % fmt["platform"]
     if full_qa:
         detail += " · 全量档（G11/G12 必须 pass）"
+    waived = sorted({w for row in ep_rows.values() for w in (row.get("waived") or [])})
+    if waived:
+        detail += " · 已豁免 skipped：%s（按设计/非系列闸门，详见各集 QC）" % ",".join(waived)
     if missing:
         detail += "；未完成：%s" % "、".join(missing[:4])
     if fails:
@@ -2989,13 +3004,69 @@ def _review_checklist():
     ]
 
 
+def _clean_review_frames(root, revdir, frames_root):
+    """只删除本工具上次生成的评审帧，返回被保留的外来文件列表（相对 root）。
+
+    受控范围：旧 packet.json 的 episodes[].frames / generatedFrames 明确列出的文件；
+    旧包没有这些字段时，只删按本工具命名约定 `frames/<epId>/<epId>_NN_*.png` 的生成物。
+    用户手工放进 frames/ 的任意文件（含同名但不是本工具记录的）不会被删除。
+    """
+    preserved = []
+    if not os.path.isdir(frames_root):
+        return preserved
+    old_pk = _load_json_tolerant(os.path.join(revdir, "packet.json"))
+    owned = set()
+    if isinstance(old_pk, dict):
+        for rec in (old_pk.get("generatedFrames") or []):
+            if isinstance(rec, str):
+                owned.add(os.path.normcase(os.path.abspath(os.path.join(root, rec))))
+        for ep in (old_pk.get("episodes") or []):
+            if isinstance(ep, dict):
+                for rel in (ep.get("frames") or []):
+                    if isinstance(rel, str):
+                        owned.add(os.path.normcase(os.path.abspath(os.path.join(root, rel))))
+    # 本工具生成帧的命名约定（_extract_episode_frames 写入）：<epId>_<NN>_<src或秒数>.png
+    # 只删除落在 frames/<epId>/ 目录下且文件名以 `<epId>_NN_` 开头的 png（以及旧 packet 明确记录的帧）；
+    # 其余任何文件——包括用户自命名/自放置的——一律保留。
+    gen_re = re.compile(r"^([a-z0-9][a-z0-9._-]*)_\d{2}_.*\.png$", re.I)
+    for dirpath, _dirs, files in os.walk(frames_root):
+        for fn in files:
+            full = os.path.abspath(os.path.join(dirpath, fn))
+            rel = _rel(root, full)
+            nk = os.path.normcase(full)
+            try:
+                inside = os.path.commonpath([os.path.abspath(frames_root), full]) == os.path.abspath(frames_root)
+            except ValueError:
+                inside = False
+            m = gen_re.match(fn)
+            parent = os.path.basename(os.path.dirname(full))
+            by_pattern = bool(m and m.group(1).lower() == parent.lower())
+            if inside and (nk in owned or by_pattern):
+                try:
+                    os.remove(full)
+                except OSError:
+                    pass
+            else:
+                preserved.append(rel)
+    # 向上清理空目录（不删 frames_root 本身）
+    for dirpath, _dirs, _files in os.walk(frames_root, topdown=False):
+        if os.path.abspath(dirpath) == os.path.abspath(frames_root):
+            continue
+        try:
+            if not os.listdir(dirpath):
+                os.rmdir(dirpath)
+        except OSError:
+            pass
+    return sorted(preserved)
+
+
 def _build_review_packet(root, series, payload):
     """生成 series/review/{PACKET.md,packet.json,frames/,_sheet.png}；不代评审。"""
     revdir = os.path.join(root, SERIES_DIR, "review")
     frames_root = os.path.join(revdir, "frames")
     os.makedirs(revdir, exist_ok=True)
-    if os.path.isdir(frames_root):
-        shutil.rmtree(frames_root, ignore_errors=True)
+    # 只清理本工具上次生成的评审帧；用户自行放入 frames/ 的文件一律保留（见 _clean_review_frames）。
+    preserved = _clean_review_frames(root, revdir, frames_root)
     os.makedirs(frames_root, exist_ok=True)
     eps = _sorted_episodes(series)
     ep_info, all_frames, missing = [], [], []
@@ -3034,8 +3105,10 @@ def _build_review_packet(root, series, payload):
         "strict": bool(payload.get("strict")), "fullQa": bool(payload.get("fullQa")),
         "gates": {"counts": counts, "conclusion": conclusion, "items": gates_rows},
         "episodes": ep_info, "sheet": sheet, "checklist": _review_checklist(),
-        "reviewRule": "生成包 ≠ 评审完成；须由未参与制作的干净上下文评审者逐条给 ✓/✗/无法验证 并附证据，写入 series/review/REVIEW.md",
+        "reviewRule": "生成包 ≠ 评审完成；须由未参与制作的干净上下文评审者逐条给 ✓/✗/无法验证 并附证据，写入 series/review/REVIEW.md；回执须绑定当前 snapshotHash/anchorHash，旧回执会被判 stale",
         "framesMissing": missing,
+        "generatedFrames": [_rel(root, p) for p in all_frames],
+        "preservedFrames": preserved,
     }
     _write_json(os.path.join(revdir, "packet.json"), packet)
     L = []
@@ -3115,11 +3188,177 @@ def _build_review_packet(root, series, payload):
     L.append("")
     L.append("> 评审完成前，不得宣称系列已通过独立终检；`verify` 的门禁通过只代表机器检查通过。")
     L.append("")
+    if preserved:
+        L.append("")
+        L.append("> 保留了用户自行放入 `series/review/frames/` 的 %d 个文件（本工具未删除/未纳入机读证据）：%s" % (len(preserved), "、".join("`%s`" % p for p in preserved[:8])))
+        L.append("")
     _atomic_write(os.path.join(revdir, "PACKET.md"), "\n".join(L))
+    tpl = _review_template_text(series, payload)
+    tpath = os.path.join(revdir, "REVIEW.template.md")
+    _atomic_write(tpath, tpl)
+    packet["receiptTemplate"] = _rel(root, tpath)
+    _write_json(os.path.join(revdir, "packet.json"), packet)
     return {"ok": True, "packet": _rel(root, os.path.join(revdir, "PACKET.md")),
             "packetJson": _rel(root, os.path.join(revdir, "packet.json")),
-            "sheet": sheet, "frames": len(all_frames), "framesMissing": missing, "at": _now()}
+            "receiptTemplate": _rel(root, tpath),
+            "sheet": sheet, "frames": len(all_frames), "framesMissing": missing,
+            "preservedFrames": preserved, "at": _now()}
 
+
+def _review_template_text(series, payload):
+    """生成可填写的 REVIEW.template.md（不代替评审；不得由制作方代填/伪造）。"""
+    L = [
+        "# 系列终检回执 — %s" % series["title"],
+        "",
+        "- 评审者 / 上下文：<name or clean-context>",
+        "- 日期：<YYYY-MM-DD>",
+        "- 被审快照：%s" % (payload.get("snapshotHash") or ""),
+        "- 锚点：%s" % (payload.get("anchorHash") or ""),
+        "",
+        "## 逐条结论",
+        "",
+    ]
+    for item in _review_checklist():
+        code = item.split(" ", 1)[0]
+        L.append("- [ ] %s 结论：<✓/✗/无法验证> — 证据：<集 id + 帧文件名或报告行>" % code)
+    L += ["", "## 逐集画面亲眼看", ""]
+    for ep in _sorted_episodes(series):
+        L.append("- [ ] %s 结论：<✓/✗/无法验证> — 证据：<帧文件名或报告行>" % ep["id"])
+    L += [
+        "",
+        "## 阻断问题",
+        "",
+        "- <无 / 列出问题与证据>",
+        "",
+        "## 总结论",
+        "",
+        "- 结论：<通过交付 | 需修订后再审（原因：...）>",
+        "",
+        "> 填完后另存为 series/review/REVIEW.md（把方括号尖括号包住的占位内容全部替换成真实结论与证据），再跑 python series.py next。",
+        "",
+    ]
+    return "\n".join(L)
+
+
+_RECEIPT_SNAP_RE = re.compile(r"被审快照\s*[:：]\s*`?([0-9a-fA-F]{8,64})`?")
+_RECEIPT_ANCHOR_RE = re.compile(r"(?m)^.*锚点\s*[:：]\s*`?([0-9a-fA-F]{8,64})`?")
+_RECEIPT_PLACEHOLDER_RE = re.compile(r"<[^>\n]+>")
+
+
+def _review_receipt_state(series, root, current_snapshot=None, current_anchor=None):
+    """校验 series/review/REVIEW.md 是否与当前快照/锚点绑定并逐条给出结论。只读。
+
+    status ∈ missing / unbound / stale / incomplete / complete。
+    校验顺序：缺文件 -> 缺哈希（模板未填）-> 哈希不匹配（旧回执，stale）-> 占位符/缺清单结论 -> complete。
+    """
+    rvdir = os.path.join(root, SERIES_DIR, "review")
+    rpath = os.path.join(rvdir, "REVIEW.md")
+    exp_snap = current_snapshot or _snapshot_hash(series, root)
+    ast = _anchor_state(series, root)
+    exp_anchor = current_anchor or (ast.get("anchorHash") or "")
+    out = {"status": "missing", "path": _rel(root, rpath), "exists": os.path.isfile(rpath),
+           "snapshotHash": "", "anchorHash": "", "items": [], "expectedSnapshot": exp_snap,
+           "expectedAnchor": exp_anchor, "reason": ""}
+    if not os.path.isfile(rpath):
+        out["reason"] = "还没有独立终检回执 series/review/REVIEW.md（先跑 python series.py receipt 生成模板）"
+        return out
+    try:
+        with open(rpath, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError as e:
+        out["status"] = "unbound"
+        out["reason"] = "REVIEW.md 读不出来：%s" % e
+        return out
+    ms = _RECEIPT_SNAP_RE.search(text)
+    ma = _RECEIPT_ANCHOR_RE.search(text)
+    snap = ms.group(1).lower() if ms else ""
+    anchor = ma.group(1).lower() if ma else ""
+    out["snapshotHash"], out["anchorHash"] = snap, anchor
+    # 模板占位符未删 -> 视为尚未完成绑定（unbound）；优先于哈希/清单判断。
+    if _RECEIPT_PLACEHOLDER_RE.search(text):
+        out["status"] = "unbound"
+        out["reason"] = "回执里仍有未填写的 <...> 占位符（请从 REVIEW.template.md 填写后另存为 REVIEW.md）"
+        return out
+    if not snap or not anchor:
+        out["status"] = "unbound"
+        out["reason"] = "回执没有写明被审快照与锚点（未从 PACKET/template 填入当前 16 位哈希）"
+        return out
+    if snap != str(exp_snap).lower() or (exp_anchor and anchor != str(exp_anchor).lower()):
+        out["status"] = "stale"
+        out["reason"] = ("回执绑定的快照/锚点与当前不一致（回执 %s/%s，当前 %s/%s）：旧回执不算数，需按当前 PACKET 重新评审"
+                         % (snap, anchor, exp_snap, exp_anchor))
+        return out
+    items, bad = [], []
+    for n in range(1, 11):
+        code = "X%d" % n
+        line = next((ln.strip() for ln in text.splitlines() if re.search(r"(?:^|[^A-Za-z0-9])%s(?:[^0-9]|$)" % code, ln)), "")
+        if not line:
+            bad.append("缺 %s 结论行" % code)
+            items.append({"id": code, "verdict": "", "evidence": ""})
+            continue
+        verdict = ""
+        if re.search(r"<[^>]*✓|✓/✗", line):
+            verdict = ""
+        elif "无法验证" in line:
+            verdict = "无法验证"
+        elif "✗" in line or re.search(r"\bFAIL\b", line):
+            verdict = "✗"
+        elif "✓" in line or re.search(r"\bPASS\b", line):
+            verdict = "✓"
+        ev = ""
+        if "证据" in line:
+            ev = line.split("证据", 1)[1].lstrip("：: ")
+        if not verdict:
+            bad.append("%s 未给出 ✓/✗/无法验证" % code)
+        elif verdict in ("✗", "无法验证") and (not ev or ev.startswith("<") or ev.startswith("...")):
+            bad.append("%s 为 %s 但没写证据" % (code, verdict))
+        items.append({"id": code, "verdict": verdict, "evidence": _clip(ev, 120)})
+    out["items"] = items
+    if bad:
+        out["status"] = "incomplete"
+        out["reason"] = "回执未按清单逐条给结论/证据：%s" % "；".join(bad[:5])
+        return out
+    concl_lines = [ln for ln in text.splitlines() if ("通过交付" in ln or "需修订" in ln)]
+    verdict_line = concl_lines[-1] if concl_lines else ""
+    if (not verdict_line) or ("需修订" in verdict_line and "通过交付" not in verdict_line):
+        out["status"] = "incomplete"
+        out["reason"] = "总结论缺失或为需修订（必须由评审者明确写「结论：通过交付」）"
+        return out
+    if "通过交付" not in verdict_line:
+        out["status"] = "incomplete"
+        out["reason"] = "总结论未明确写「通过交付」"
+        return out
+    out["status"] = "complete"
+    out["reason"] = "回执已回收且与当前快照/锚点一致"
+    return out
+
+
+def cmd_receipt(a):
+    sp, root, series = _load_series(a.series)
+    ast = _anchor_state(series, root)
+    if not ast["ok"]:
+        raise NeedUser("系列锚点尚未就绪：%s" % ast.get("reason"))
+    rvdir = os.path.join(root, SERIES_DIR, "review")
+    os.makedirs(rvdir, exist_ok=True)
+    gates = _load_json_tolerant(os.path.join(root, SERIES_DIR, GATES_NAME)) or {}
+    snap = str(gates.get("snapshotHash") or _snapshot_hash(series, root))
+    payload = {"snapshotHash": snap, "anchorHash": ast["anchorHash"]}
+    tpl = _review_template_text(series, payload)
+    tpath = os.path.join(rvdir, "REVIEW.template.md")
+    _atomic_write(tpath, tpl)
+    st = _review_receipt_state(series, root, snap, ast["anchorHash"])
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": True, "template": _rel(root, tpath),
+                          "receipt": _rel(root, os.path.join(rvdir, "REVIEW.md")),
+                          "snapshotHash": snap, "anchorHash": ast["anchorHash"],
+                          "status": st["status"], "reason": st["reason"]}, ensure_ascii=False))
+        return 0
+    print("== 独立终检回执模板：%s" % tpath)
+    print("   被审快照：%s · 锚点：%s" % (snap, ast["anchorHash"]))
+    print("   当前回执状态：%s（%s）" % (st["status"], st["reason"]))
+    print("   请由未参与制作的干净上下文评审者按 PACKET.md 逐条填写并另存为 series/review/REVIEW.md；制作方不得代评")
+    print("   完成后：python series.py next")
+    return 0
 
 # ============================================================================
 # 十、verify / status / next / report / publish
@@ -3145,6 +3384,7 @@ def cmd_verify(a):
               and not (rv_failed and (strict or full_qa)))
     payload["reviewFailed"] = rv_failed
     payload["passed"] = passed
+    payload["reviewReceipt"] = _review_receipt_state(series, root, payload.get("snapshotHash"), payload.get("anchorHash"))
     payload["conclusion"] = _conclusion(payload, series)
     # 落盘：gates.json（去掉内部索引）、QC-REPORT.md、state.verify
     gout = dict(payload)
@@ -3186,6 +3426,9 @@ def cmd_verify(a):
                      "；缺抽帧：%s" % "、".join(rv.get("framesMissing") or []) if rv.get("framesMissing") else ""))
         else:
             print("   [WARN] 系列评审包生成失败：%s" % rv.get("error"))
+    if do_review:
+        rcpt = payload.get("reviewReceipt") or {}
+        print("   终检回执：%s（%s）" % (rcpt.get("status") or "?", rcpt.get("reason") or ""))
     return 0 if passed else 1
 
 
@@ -3339,9 +3582,21 @@ def _next_info(series, root):
         return {"step": "publish", "why": "系列发布物料未就绪/已过期：%s" % pub.get("reason"),
                 "cmd": "python series.py publish",
                 "detail": "生成系列封面、简介、分集索引、播放顺序与发布 JSON（带快照校验）", "episodes": episodes}
-    return {"step": "done", "why": "合集已出片、通过严格全量验收并生成发布物料（独立终检评审仍须真实完成才算交付）",
-            "cmd": "python series.py report", "detail": "交付摘要见 series/QC-REPORT.md；评审回执按需写 series/review/REVIEW.md",
-            "episodes": episodes}
+    rcpt = _review_receipt_state(series, root, snap, verify.get("anchorHash") or None)
+    if rcpt["status"] != "complete":
+        hint = {
+            "missing": "生成并填写 series/review/REVIEW.md",
+            "unbound": "把 PACKET/template 里的当前快照与锚点填入 REVIEW.md，并逐条写结论",
+            "stale": "旧回执绑定的是旧快照/锚点：按当前 PACKET 重新评审，勿沿用旧回执",
+            "incomplete": "补全 X1–X10 结论/证据与「结论：通过交付」，删除所有 <...> 占位符",
+        }.get(rcpt["status"], "补全独立终检回执")
+        return {"step": "review", "why": "独立终检回执未就绪（%s）：%s" % (rcpt["status"], rcpt.get("reason")),
+                "cmd": "python series.py receipt",
+                "detail": "%s；必须由未参与制作的干净上下文评审者按 series/review/PACKET.md 逐条给 ✓/✗/无法验证 并附证据后另存为 series/review/REVIEW.md（制作方不得代评/伪造）" % hint,
+                "episodes": episodes, "reviewReceipt": rcpt}
+    return {"step": "done", "why": "合集已出片、通过严格全量验收、生成发布物料，且独立终检回执已回收并与当前快照/锚点一致",
+            "cmd": "python series.py report", "detail": "交付摘要见 series/QC-REPORT.md；回执绑定校验见 series/review/REVIEW.md",
+            "episodes": episodes, "reviewReceipt": rcpt}
 
 
 def cmd_next(a):
@@ -3375,6 +3630,7 @@ def cmd_status(a):
         "episodes": info.get("episodes") or [],
         "verify": state.get("verify") if isinstance(state.get("verify"), dict) else None,
         "publish": {"status": pub["status"], "reason": pub.get("reason", "")},
+        "reviewReceipt": _review_receipt_state(series, root),
         "next": {k: info.get(k) for k in ("step", "why", "cmd", "detail")},
     }
     if getattr(a, "json", False):
@@ -3419,6 +3675,7 @@ def cmd_status(a):
     else:
         print("   验收：还没跑 series.py verify")
     print("   发布物料：%s%s" % (pub["status"], (" —— " + pub["reason"]) if pub.get("reason") else ""))
+    print("   终检回执：%s（%s）" % (payload["reviewReceipt"]["status"], payload["reviewReceipt"].get("reason") or ""))
     print("next: %s —— %s" % (info["step"], info["why"]))
     print("  " + info["cmd"])
     if info.get("detail"):
@@ -3446,6 +3703,7 @@ def cmd_report(a):
                "conclusion": gates.get("conclusion"), "episodes": rows,
                "gates": [{"id": it["id"], "status": it["status"], "detail": it.get("detail")} for it in gates.get("items") or []],
                "review": gates.get("review") if isinstance(gates.get("review"), dict) else None,
+               "reviewReceipt": _review_receipt_state(series, root),
                "publish": {"status": pub["status"], "reason": pub.get("reason", "")}}
     if getattr(a, "json", False):
         print(json.dumps(payload, ensure_ascii=False))
@@ -3465,6 +3723,9 @@ def cmd_report(a):
     if gates.get("review"):
         rv = gates["review"]
         print("   评审包：%s" % (rv.get("packet") or rv.get("error") or "-"))
+    rcpt = payload["reviewReceipt"]
+    tail = "" if rcpt["status"] == "complete" else " → python series.py receipt"
+    print("   终检回执：%s（%s）%s" % (rcpt["status"], rcpt.get("reason") or "", tail))
     print("   完整报告：%s" % os.path.join(root, SERIES_DIR, REPORT_NAME))
     return 0
 
@@ -3704,6 +3965,8 @@ def build_parser():
     p.set_defaults(func=cmd_verify)
     p = _common(sub.add_parser("next", help="只读：合集现在到哪一步 + 唯一该跑的命令"))
     p.set_defaults(func=cmd_next)
+    p = _common(sub.add_parser("receipt", help="生成独立终检回执模板 series/review/REVIEW.template.md 并显示回执绑定状态"))
+    p.set_defaults(func=cmd_receipt)
     p = _common(sub.add_parser("status", help="只读：合集/锚点/分集/验收/发布物料状态"))
     p.set_defaults(func=cmd_status)
     p = _common(sub.add_parser("report", help="只读：合集交付摘要（照抄 QC 报告数字）"))

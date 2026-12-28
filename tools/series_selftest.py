@@ -749,6 +749,28 @@ def main():
             data = parse_json_out(p.stdout) if p.stdout.strip() else {}
             return p.returncode, data, p
 
+        def _receipt_text(snapshot, anchor, x1=None, x1_evidence=None, conclusion="- 结论：通过交付", extra=""):
+            """仅用于测试回执状态机（不是真实独立评审）；x1=None 时用通过结论。"""
+            lines = ["# 系列终检回执 — 自测", "", "- 评审者 / 上下文：selftest-state-machine",
+                     "- 日期：2026-12-28", "- 被审快照：%s" % snapshot, "- 锚点：%s" % anchor, "",
+                     "## 逐条结论", ""]
+            for n in range(1, 11):
+                if n == 1 and x1 is not None:
+                    lines.append("- [x] X1 结论：%s — 证据：%s" % (x1, x1_evidence or ""))
+                else:
+                    lines.append("- [x] X%d 结论：✓ — 证据：自测占位（ep01/QC-REPORT.md）" % n)
+            lines += ["", "## 逐集画面亲眼看", "", "- [x] ep01 结论：✓ — 证据：自测占位", "",
+                      "## 阻断问题", "", "- 无", "", "## 总结论", "", conclusion, extra, ""]
+            return "\n".join(lines)
+
+        def _write_test_receipt(snapshot, anchor, **kw):
+            rv = os.path.join(main_dir, "series", "review")
+            os.makedirs(rv, exist_ok=True)
+            path = os.path.join(rv, "REVIEW.md")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(_receipt_text(snapshot, anchor, **kw))
+            return path
+
         with R.case("7.1", "合成证据下 verify --strict --full-qa 返回 0，S1–S5 全 pass") as c:
             rc, data, p = verify_cmd(["--strict", "--full-qa"])
             need(rc == 0, "verify 应返回 0，实际 %s；输出=%s stderr=%s"
@@ -982,6 +1004,47 @@ def main():
                 need("G11" in canon(gm.get("S4")), "S4 明细未提 G11（%s）" % mode)
             c.note("缺 G11 与 G11 skipped 均 S4 fail；已恢复 gates")
 
+        with R.case("7.10", "按设计 skipped（signoff/G9/G14）豁免不阻断 S4；非豁免 G5 与已声明平台的 G17 skipped 仍阻断") as c:
+            env_gp = os.path.join(main_dir, "episodes", "ep01", "work", "gates.json")
+            env_orig = read_bytes(env_gp)
+            try:
+                def _set_skip(g, ids):
+                    have = {it.get("id") for it in g["items"]}
+                    for sid in ids:
+                        if sid not in have:
+                            g["items"].append({"id": sid, "status": "skipped", "detail": "合成占位（按设计 skipped）"})
+                    for it in g["items"]:
+                        if it.get("id") in ids:
+                            it["status"] = "skipped"
+                gp, orig = mutate_gate_items("ep01", lambda g: _set_skip(g, {"signoff", "G9", "G14"}))
+                rc, data, p = verify_cmd(["--strict", "--full-qa", "--no-review"])
+                write_bytes(gp, orig)
+                gm = episodes_map(data)
+                s4 = gm.get("S4") or {}
+                need(rc == 0 and data.get("passed") is True, "豁免项 skipped 不应阻断交付档：rc=%s S4=%r" % (rc, s4))
+                need(s4.get("status") == "pass", "S4 应为 pass：%r" % (s4,))
+                need("已豁免" in canon(s4), "S4 明细未记录豁免：%s" % canon(s4)[:200])
+                gjson = load_json(os.path.join(main_dir, "series", "gates.json"))
+                s4_full = next(it for it in gjson.get("items") or [] if it.get("id") == "S4")
+                waived = ((s4_full.get("episodes") or {}).get("ep01") or {}).get("waived") or []
+                need(set(waived) >= {"signoff", "G9", "G14"}, "ep01.waived 不全：%r" % (waived,))
+                gp, orig = mutate_gate_items("ep01", lambda g: _set_skip(g, {"G5"}))
+                rc2, data2, p2 = verify_cmd(["--strict", "--full-qa", "--no-review"])
+                write_bytes(gp, orig)
+                gm2 = episodes_map(data2)
+                need(rc2 == 1 and gm2.get("S4", {}).get("status") in ("skipped", "fail"),
+                     "非豁免 G5 skipped 应阻断，实际 rc=%s S4=%r" % (rc2, gm2.get("S4")))
+                need("G5" in canon(gm2.get("S4")), "S4 明细未点名 G5")
+                gp, orig = mutate_gate_items("ep01", lambda g: _set_skip(g, {"G17"}))
+                rc3, data3, p3 = verify_cmd(["--strict", "--full-qa", "--no-review"])
+                write_bytes(gp, orig)
+                gm3 = episodes_map(data3)
+                need(rc3 == 1 and gm3.get("S4", {}).get("status") in ("skipped", "fail"),
+                     "已声明平台但 G17 skipped 应阻断，实际 rc=%s S4=%r" % (rc3, gm3.get("S4")))
+                c.note("signoff/G9/G14 skipped → S4 pass 且记录 waived；G5/G17 skipped → rc=1")
+            finally:
+                write_bytes(env_gp, env_orig)
+
         with R.case("7.6", "注入 gates.inputs 过期（design 指纹错）→ S4 fail") as c:
             gp = os.path.join(main_dir, "episodes", "ep01", "work", "gates.json")
             orig = read_bytes(gp)
@@ -1139,8 +1202,16 @@ def main():
             rc, st, p = run_json(["status", "--json", "--series", sp])
             need(rc == 0 and st.get("publish", {}).get("status") == "verified", "publish 后 status.publish 应为 verified：%r" % st.get("publish"))
             rc, nx, p = run_json(["next", "--json", "--series", sp])
-            need(rc == 0 and nx.get("step") == "done", "publish 后 next 应为 done，实际 %r（why=%s）" % (nx.get("step"), nx.get("why")))
-            c.note("4 份物料 + %d 封面；next=done" % len(covers))
+            need(rc == 0 and nx.get("step") == "review"
+                 and (nx.get("reviewReceipt") or {}).get("status") == "missing",
+                 "publish 后缺终检回执时 next 应停在 review/missing，实际 %r（receipt=%r）" % (nx.get("step"), (nx.get("reviewReceipt") or {}).get("status")))
+            rc, rcpt, p = run_json(["receipt", "--json", "--series", sp])
+            need(rc == 0 and os.path.isfile(os.path.join(main_dir, rcpt.get("template") or "")),
+                 "receipt 未生成模板：%s" % (p.stderr or "")[:200])
+            _write_test_receipt(gates["snapshotHash"], gates["anchorHash"])
+            rc, nx, p = run_json(["next", "--json", "--series", sp])
+            need(rc == 0 and nx.get("step") == "done", "写有效回执后 next 应为 done，实际 %r（why=%s）" % (nx.get("step"), nx.get("why")))
+            c.note("4 份物料 + %d 封面；缺回执→review/missing；写绑定当前快照的回执→done" % len(covers))
 
         with R.case("10.2", "status / report / next --json 只读（调用前后文件集合、内容与 mtime 不变）") as c:
             before = snapshot(main_dir, with_mtime=True)
@@ -1182,6 +1253,10 @@ def main():
             need(nx2.get("step") == "verify", "改 series.json 后 next 应先报 verify，实际 %r" % nx2.get("step"))
             rc, data, p = verify_cmd(["--strict", "--full-qa"])
             need(rc == 0, "改 description 后 verify 未通过：%s" % (p.stdout or "")[:300])
+            # 改 description 后快照变：旧回执必须判 stale，不能沿用
+            rc, stx, _ = run_json(["status", "--json", "--series", sp])
+            need((stx.get("reviewReceipt") or {}).get("status") == "stale",
+                 "快照变化后旧回执应 stale，实际 %r" % ((stx.get("reviewReceipt") or {}).get("status"),))
             rc, nx3, _ = run_json(["next", "--json", "--series", sp])
             need(nx3.get("step") == "publish", "verify 后 next 应报 publish（发布物料过期），实际 %r（why=%s）"
                  % (nx3.get("step"), nx3.get("why")))
@@ -1193,8 +1268,77 @@ def main():
                 rc, data, p = run_json(["publish", "--no-cover", "--json", "--series", sp])
             need(rc == 0, "重新 publish 失败：%s" % (p.stderr or "")[:200])
             rc, nx4, _ = run_json(["next", "--json", "--series", sp])
-            need(nx4.get("step") == "done", "刷新 publish 后 next 应为 done，实际 %r" % nx4.get("step"))
-            c.note("film 变更 → stale；description 变更 → next=verify → publish；刷新后 done")
+            need(nx4.get("step") == "review" and (nx4.get("reviewReceipt") or {}).get("status") == "stale",
+                 "刷新 publish 后旧回执应使 next 停在 review/stale，实际 %r" % nx4.get("step"))
+            gates103 = load_json(os.path.join(main_dir, "series", "gates.json"))
+            _write_test_receipt(gates103["snapshotHash"], gates103["anchorHash"])
+            rc, nx4b, _ = run_json(["next", "--json", "--series", sp])
+            need(nx4b.get("step") == "done", "写新快照回执后 next 应为 done，实际 %r" % nx4b.get("step"))
+            c.note("film 变更 → stale；description 变更 → next=verify → publish；旧回执 stale；重写当前快照回执后 done")
+
+        with R.case("9.4", "终检回执状态机：incomplete / stale / unbound / missing / complete 与 next/report 联动") as c:
+            gates94 = load_json(os.path.join(main_dir, "series", "gates.json"))
+            snap94, anch94 = gates94["snapshotHash"], gates94["anchorHash"]
+            # (a) X1 写「无法验证」但证据留空 -> incomplete
+            _write_test_receipt(snap94, anch94, x1="无法验证", x1_evidence="")
+            rc, st94, _ = run_json(["status", "--json", "--series", sp])
+            need((st94.get("reviewReceipt") or {}).get("status") == "incomplete",
+                 "X1 无法验证且无证据应为 incomplete：%r" % (st94.get("reviewReceipt") or {}).get("status"))
+            rc, nx94, _ = run_json(["next", "--json", "--series", sp])
+            need(nx94.get("step") == "review", "incomplete 回执时 next 应为 review，实际 %r" % nx94.get("step"))
+            rc, rep94, _ = run_json(["report", "--json", "--series", sp])
+            need(rep94.get("reviewReceipt", {}).get("status") == "incomplete", "report.reviewReceipt 应为 incomplete")
+            # (b) 结论写需修订 -> 不能 complete
+            _write_test_receipt(snap94, anch94, conclusion="- 结论：需修订后再审（原因：音画有瑕疵）")
+            rc, st94, _ = run_json(["status", "--json", "--series", sp])
+            need((st94.get("reviewReceipt") or {}).get("status") == "incomplete",
+                 "结论为需修订时应为 incomplete：%r" % (st94.get("reviewReceipt") or {}).get("status"))
+            # (c) 绑定错误快照 -> stale
+            _write_test_receipt("0000000000000000", anch94)
+            rc, st94, _ = run_json(["status", "--json", "--series", sp])
+            need((st94.get("reviewReceipt") or {}).get("status") == "stale",
+                 "快照哈希不符应为 stale：%r" % (st94.get("reviewReceipt") or {}).get("status"))
+            # (d) 占位符未删 -> unbound（视为模板尚未填写；优先于清单完整性）
+            rvp = os.path.join(main_dir, "series", "review", "REVIEW.md")
+            with open(rvp, "w", encoding="utf-8") as fh:
+                fh.write(_receipt_text(snap94, anch94, extra="\n- 备注：<未填写的占位符>"))
+            rc, st94, _ = run_json(["status", "--json", "--series", sp])
+            need((st94.get("reviewReceipt") or {}).get("status") == "unbound",
+                 "残留 <...> 占位符应为 unbound：%r" % (st94.get("reviewReceipt") or {}).get("status"))
+            # (e) 模板未填（无哈希）-> unbound；缺文件 -> missing
+            tplp = os.path.join(main_dir, "series", "review", "REVIEW.template.md")
+            need(os.path.isfile(tplp), "缺少 REVIEW.template.md")
+            shutil.copyfile(tplp, rvp)
+            rc, st94, _ = run_json(["status", "--json", "--series", sp])
+            need((st94.get("reviewReceipt") or {}).get("status") == "unbound",
+                 "未填写的模板应为 unbound：%r" % (st94.get("reviewReceipt") or {}).get("status"))
+            os.remove(rvp)
+            rc, st94, _ = run_json(["status", "--json", "--series", sp])
+            need((st94.get("reviewReceipt") or {}).get("status") == "missing",
+                 "缺 REVIEW.md 应为 missing：%r" % (st94.get("reviewReceipt") or {}).get("status"))
+            # (e2) 从真实模板原样填写（保留尾注）后必须能 complete（防尾注里的占位符字样误判 unbound）
+            tpl_txt = open(tplp, encoding="utf-8").read()
+            filled = (tpl_txt.replace("<name or clean-context>", "selftest")
+                            .replace("<YYYY-MM-DD>", "2026-12-28")
+                            .replace("<✓/✗/无法验证>", "✓")
+                            .replace("<集 id + 帧文件名或报告行>", "自测占位")
+                            .replace("<帧文件名或报告行>", "自测占位")
+                            .replace("<无 / 列出问题与证据>", "无（自测占位）")
+                            .replace("<通过交付 | 需修订后再审（原因：...）>", "通过交付")
+                            .replace("- [ ] ", "- [x] "))
+            with open(rvp, "w", encoding="utf-8") as fh:
+                fh.write(filled)
+            rc, st94, _ = run_json(["status", "--json", "--series", sp])
+            need((st94.get("reviewReceipt") or {}).get("status") == "complete",
+                 "按真实模板填写后应为 complete：%r（%s）"
+                 % ((st94.get("reviewReceipt") or {}).get("status"), (st94.get("reviewReceipt") or {}).get("reason")))
+            # (f) 写入完整有效回执 -> complete，next=done
+            _write_test_receipt(snap94, anch94)
+            rc, nx94, _ = run_json(["next", "--json", "--series", sp])
+            need(nx94.get("step") == "done" and (nx94.get("reviewReceipt") or {}).get("status") == "complete",
+                 "有效回执应为 complete 且 next=done：step=%r receipt=%r"
+                 % (nx94.get("step"), (nx94.get("reviewReceipt") or {}).get("status")))
+            c.note("incomplete（无证据/需修订/占位符）→ stale → unbound → missing → complete/done")
 
         # ------------------------------------------------------------ 9 review（带 stills）
         with R.case("9.2", "PIL 可用时放 work/stills 后 verify --review 生成评审包/帧/联系表") as c:
@@ -1364,6 +1508,47 @@ def main():
             c.note("ep02 文件仍在磁盘；剩余 ep03/ep01 连续，seed 重派生正确")
 
         # ------------------------------------------------------------ 12 常量 / 契约 / 文档
+        with R.case("9.5", "重跑 verify --review 只清理本工具生成的评审帧，用户自放帧/文件保留并记录在 packet.preservedFrames") as c:
+            rvdir = os.path.join(main_dir, "series", "review")
+            fdir = os.path.join(rvdir, "frames", "ep01")
+            os.makedirs(fdir, exist_ok=True)
+            user_png = os.path.join(fdir, "user-keep.png")
+            user_txt = os.path.join(rvdir, "frames", "notes.txt")
+            if os.path.isfile(user_png):
+                os.remove(user_png)
+            with open(user_png, "wb") as fh:
+                fh.write(b"USER-PNG-SENTINEL")
+            with open(user_txt, "w", encoding="utf-8") as fh:
+                fh.write("user notes")
+            vrc, vdata, vp = verify_cmd(["--strict", "--full-qa", "--review"])
+            need(vrc == 0, "重跑 verify --review 失败：%s" % (vp.stdout or "")[:300])
+            need(os.path.isfile(user_png) and os.path.isfile(user_txt), "用户自放文件被误删")
+            need(open(user_png, "rb").read() == b"USER-PNG-SENTINEL", "用户自放 PNG 内容被改写")
+            pk = load_json(os.path.join(rvdir, "packet.json"))
+            pres = pk.get("preservedFrames") or []
+            need(any(p.endswith("user-keep.png") for p in pres) and any(p.endswith("notes.txt") for p in pres),
+                 "preservedFrames 未列出用户文件：%r" % pres)
+            # 本工具生成的帧仍被纳入 generatedFrames，且产物中没有把用户文件混入机读证据
+            gen = pk.get("generatedFrames") or []
+            need(all("user-keep" not in g and "notes.txt" not in g for g in gen), "用户文件被混入 generatedFrames：%r" % gen)
+            # 再跑一次：上一次生成帧应被替换（不累积），用户文件继续保留
+            prev_gen = set(gen)
+            vrc, vdata, vp = verify_cmd(["--strict", "--full-qa", "--review"])
+            need(vrc == 0, "第二次 verify --review 失败：%s" % (vp.stdout or "")[:300])
+            pk2 = load_json(os.path.join(rvdir, "packet.json"))
+            gen2 = set(pk2.get("generatedFrames") or [])
+            for oldf in (prev_gen - gen2):
+                need(not os.path.isfile(os.path.join(main_dir, oldf)), "旧生成帧未被清理：%r" % oldf)
+            need(os.path.isfile(user_png) and os.path.isfile(user_txt), "第二次重跑误删用户文件")
+            # 清理测试用用户文件后恢复
+            os.remove(user_png)
+            os.remove(user_txt)
+            vrc, vdata, vp = verify_cmd(["--strict", "--full-qa", "--review"])
+            need(vrc == 0, "清理用户文件复验失败：%s" % (vp.stdout or "")[:300])
+            pk3 = load_json(os.path.join(rvdir, "packet.json"))
+            need(not (pk3.get("preservedFrames") or []), "清理后 preservedFrames 应为空：%r" % pk3.get("preservedFrames"))
+            c.note("用户 frames/ep01/user-keep.png 与 notes.txt 保留并记录；旧生成帧被清理")
+
         with R.case("12.1", "series.VIDEO_SIZES / FPSES 与 designkit.SIZES / FPSES 一致") as c:
             def _lit(path, names):
                 tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)

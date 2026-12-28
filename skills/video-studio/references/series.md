@@ -26,9 +26,12 @@ python series.py confirm --candidate A            # 确认并冻结 series/style
 python series.py plan                             # 派生每集 design / 有效剧本 / proposal
 python series.py render --full                    # 逐集出片；默认快速档，交付档 --full
 python series.py verify --strict --full-qa --review  # S1–S5 + 系列评审包 + 写 gates.json / QC-REPORT.md
+python series.py receipt                          # 生成 REVIEW.template.md 并显示回执绑定状态（不代替评审）
 python series.py publish                          # 系列封面/简介/分集索引/播放顺序
 python series.py report                           # 只读交付摘要（照抄 QC 报告数字）
 ```
+
+`next` 的终态是 `done` 只在「严格全量验收通过 + 发布物料就绪 + `series/review/REVIEW.md` 回执 `complete`」时出现；回执缺失/过期/未填完时 `next` 停在 `review` 并给出 `python series.py receipt`。
 
 任何时候卡住先跑 `python series.py next`（只读：现在到哪一步 + 唯一该跑的命令）；`status` 看全量状态；`report` 看交付摘要。在合集根目录跑 `make.py next` 也会转发到 `series.py next`；`make.py auto` 在合集目录会拒绝并提示改用 `series.py`（合集不是单集工程）。
 
@@ -60,7 +63,7 @@ my-series/
     logs/<id>-render.log         逐集 render 子进程日志
     state.json                   plan / render / verify / publish 的增量状态
     backup/                      旧锚点（style-*.json）与 new --force 备份
-    review/                      --review/--full-qa 生成的系列评审包（PACKET.md、packet.json、frames/、_sheet.png）
+    review/                      --review/--full-qa 生成的系列评审包（PACKET.md、packet.json、REVIEW.template.md、frames/、_sheet.png）与独立评审回执 REVIEW.md
   episodes/<id>/out/<id>.mp4     成片；QC 报告在同目录 episodes/<id>/out/QC-REPORT.md
   out/publish/                   系列发布物料（series-publish.json/.md、series-index.md、playlist.json、封面）
 ```
@@ -209,16 +212,16 @@ python series.py render [--episodes ep01,ep03] [--jobs 4] [--full | --qa-quick] 
 python series.py verify [--strict] [--full-qa] [--review] [--no-review]
 ```
 
-- 跑 S1–S5（见 §6），写 `series/gates.json`（含 `snapshotHash`、`anchorHash`、`strict`、`fullQa`、`counts`、`items`、`conclusion`、可选 `review`）与 `series/QC-REPORT.md`（门禁矩阵、分集指标、失败/未完成明细、结论、评审包指针），并更新 `series/state.json` 的 `verify` 块。
+- 跑 S1–S5（见 §6），写 `series/gates.json`（含 `snapshotHash`、`anchorHash`、`strict`、`fullQa`、`counts`、`items`、`conclusion`、可选 `review`、`reviewReceipt`）与 `series/QC-REPORT.md`（门禁矩阵、分集指标、失败/未完成明细、结论、评审包指针），并更新 `series/state.json` 的 `verify` 块。`reviewReceipt` 为回执状态快照（见 §8）；**回执缺失/过期/未填完不会让 `verify` 的 `passed` 变 false**——机器门禁与独立评审分开，`next` 会在回执未完成时把交付门禁停在 `review`。
 - `--strict`（别名 `--strict-gates`）：`skipped` 也视为失败；`--full-qa`：要求每集 G11 VMAF 与 G12 ASR 为 `pass`（S4），并**默认**生成系列评审包（`--no-review` 可关）。
 - 退出码：`0` = 无 fail 且（非 strict 或 无 skipped）且交付档未要求评审包或评审包生成成功；`1` = 有 fail、strict 下有 skipped，或交付档（`--strict`/`--full-qa`）下评审包生成失败（`review.ok=false` → `passed=false`、`reviewFailed=true`，结论写明原因）；`--json` 输出机读结果。
 - `snapshotHash` 覆盖 `series.json`、`series/style.json`、模板与每集的 `script/effective/design/gates/out` 文件内容：任一变化都会让上次验收/评审包/发布物料过期。
 
 ### 3.8 `next` / `status` / `report` — 只读排程与摘要
 
-- `next`：按状态给唯一下一步（`confirm` → `propose` → `script`（缺剧本或仍是 TODO）→ `plan` → `render` → `verify` → `fix` → `publish` → `done`），`--json` 机读（`step`/`why`/`cmd`/`detail`/`episodes`）。
-- `status`：合集/锚点/提案/逐集（缺剧本、TODO、设计、有效剧本、成片 fresh/missing/stale/blocked、override、QA 计数）/上次验收/发布物料/下一步；`--json` 机读。
-- `report`：读 `series/gates.json` 打印交付摘要（快照/锚点、门禁三档计数、结论、逐集指标、发布物料与评审包状态）；`--json` 机读；没有 `gates.json` 时提示先 `verify`。
+- `next`：按状态给唯一下一步（`confirm` → `propose` → `script`（缺剧本或仍是 TODO）→ `plan` → `render` → `verify` → `fix` → `publish` → `review` → `done`），`--json` 机读（`step`/`why`/`cmd`/`detail`/`episodes`，`review` 步骤另带 `reviewReceipt`）。`review` 步骤对应 §8 的回执状态机（missing/unbound/stale/incomplete）；回执 `complete` 才给 `done`。
+- `status`：合集/锚点/提案/逐集（缺剧本、TODO、设计、有效剧本、成片 fresh/missing/stale/blocked、override、QA 计数）/上次验收/发布物料/回执状态 `reviewReceipt`/下一步；`--json` 机读。
+- `report`：读 `series/gates.json` 打印交付摘要（快照/锚点、门禁三档计数、结论、逐集指标、发布物料与评审包状态、终检回执状态）；`--json` 机读；没有 `gates.json` 时提示先 `verify`。
 - 合集根执行 `make.py next` 会转发到 `series.py next`（只读）。
 
 ### 3.9 `publish` — 系列发布物料（本地，不上传）
@@ -232,6 +235,16 @@ python series.py publish [--no-cover]
   - `series-publish.md`：发布文案；`series-index.md`：分集索引表（成片/QC 相对链接）；`playlist.json`：播放顺序与总时长。
   - 封面（默认开启，`publish.cover=false` 或 `--no-cover` 跳过）：复用 `publishkit.render_cover` 与锚点调色板/字体，生成 1920×1080 与 1146×717 的 PNG+JPG（`series-cover-bilibili-*`）；封面渲染失败报 Failure（可关闭跳过）。
 - 未通过交付档验收时只给警告，不阻断生成；`next` 会先在验收不达标时要求补 `verify`。
+
+### 3.10 `receipt` — 终检回执模板与绑定状态
+
+```bash
+python series.py receipt [--json]
+```
+
+- 写 `series/review/REVIEW.template.md`（若已有 `PACKET.md`/`gates.json`，模板自动带上当前 `snapshotHash` 与 `anchorHash`），并**只读**校验 `series/review/REVIEW.md` 的回执状态（见 §8）。
+- 不代替评审：`receipt` 不写 `REVIEW.md`、不把状态改成 `complete`；`--json` 输出 `template` / `receipt` / `snapshotHash` / `anchorHash` / `status` / `reason`。
+- 退出码固定 0（生成模板成功即 0；回执状态只读展示，由 `next` 停在 `review` 提示继续）。
 
 ## 4. 三档一致性（strict / balanced / loose）
 
@@ -353,12 +366,23 @@ python series.py publish [--no-cover]
 ## 8. 系列评审包与独立评审回执
 
 - 生成时机：`verify --review`，或 `verify --full-qa`（默认开启，`--no-review` 关闭）；`--full-qa` 验收未通过也会生成，供评审对照。
-- 产物 `series/review/`：`PACKET.md`（这一版是什么、逐集证据表、门禁摘要、审查清单 X1–X10 + 逐集画面项、回执格式模板）、`packet.json`（机读）、`frames/<id>/`、`_sheet.png`（总联系表）。
-- 评审帧来源顺序：优先复用 `episodes/<id>/work/review/frames/*.png` 或 `work/stills/*.png`（最多 4 张）；否则用 ffmpeg 从成片按 12% / 50% / 88% 抽 3 帧；都拿不到则记入 `packet.json` 的 `framesMissing` 并在 PACKET 标明“无抽帧→无法验证”。**本机无 ffmpeg 时不会伪造抽帧**，缺帧项必须如实写无法验证或先出 stills。
+- 产物 `series/review/`：`PACKET.md`（这一版是什么、逐集证据表、门禁摘要、审查清单 X1–X10 + 逐集画面项、回执格式模板）、`packet.json`（机读，含 `snapshotHash`/`anchorHash`/`generatedFrames`/`preservedFrames`）、`REVIEW.template.md`（可直接填写的回执模板）、`frames/<id>/`、`_sheet.png`（总联系表）。
+- 评审帧来源顺序：优先复用 `episodes/<id>/work/review/frames/*.png` 或 `work/stills/*.png`（最多 4 张）；否则用 ffmpeg 从成片按 12% / 50% / 88% 抽 3 帧；都拿不到则记入 `packet.json` 的 `framesMissing` 并在 PACKET 标明“无抽帧→无法验证”。**找不到 ffmpeg 时不会伪造抽帧**，缺帧项必须如实写无法验证或先出 stills。
+- **重跑时保护用户帧**：重新生成评审包只清理本工具上次生成的帧（旧 `packet.json` 的 `generatedFrames` 与 `episodes[].frames` 中记录的，或符合 `frames/<epId>/<epId>_NN_*.png` 命名约定的），用户自行放入 `frames/` 的任何文件（自命名 PNG、笔记、截图等）一律保留，并登记到新 `packet.json` 的 `preservedFrames`（PACKET 会注明）。不再整目录 `rmtree`。
 - 审查清单 X1–X10：风格身份一致、声音身份一致、节奏统一、有变化不过界、开场与收尾识别（下集预告指向正确）、内容不重复、单集质量完整、每集画面亲眼看、发布物料一致、可复现与指纹一致。
-- **生成包 ≠ 评审完成**：必须由未参与制作的**干净上下文评审者**只读 `series/review/`（及其中引用的证据）逐条给「✓ / ✗ / 无法验证」+ 证据（集 id + 帧文件名 / 报告行 / 实测数值），写入 `series/review/REVIEW.md`；禁止只写整体感觉。
-- 回执格式见 `PACKET.md` 第五节（评审者/上下文、被审 `snapshotHash` 与 `anchorHash`、X1–X10 与逐集画面项结论、阻断问题、通过/需修订结论）。评审完成前不得宣称系列已通过独立终检；`verify` 通过只代表机器门禁通过。
-- 评审操作可参考单集独立终检的一般纪律：[final-review.md](final-review.md)。
+- **生成包 ≠ 评审完成**：必须由未参与制作的**干净上下文评审者**只读 `series/review/`（及其中引用的证据）逐条给「✓ / ✗ / 无法验证」+ 证据（集 id + 帧文件名 / 报告行 / 实测数值），写入 `series/review/REVIEW.md`；禁止只写整体感觉。回执格式见 `PACKET.md` 第五节与 `REVIEW.template.md`（评审者/上下文、被审 `snapshotHash` 与 `anchorHash`、X1–X10 与逐集画面项结论、阻断问题、通过/需修订结论）。评审操作可参考单集独立终检的一般纪律：[final-review.md](final-review.md)。
+- **回执绑定快照（不得拿旧回执冒充）**：`series/review/REVIEW.md` 必须写明**当前** 16 位 `snapshotHash` 与 `anchorHash`（从最新 `PACKET.md` / `REVIEW.template.md` 抄写）。`series.py` 的状态机（`_review_receipt_state`）：
+
+  | 状态 | 判定 |
+  |---|---|
+  | `missing` | 没有 `series/review/REVIEW.md` |
+  | `unbound` | 仍有未填写的 `<...>` 占位符，或没写明被审快照/锚点哈希 |
+  | `stale` | 回执写的快照/锚点与当前不一致（改过任何受快照覆盖的输入、重跑过 verify/publish 后旧回执不算数） |
+  | `incomplete` | X1–X10 缺结论、出现 `✗` 或 `无法验证` 但没写证据、缺总结论，或总结论为“需修订” |
+  | `complete` | 全部 X1–X10 有结论（`✓`；`✗`/`无法验证` 均附证据）、总结论明确“通过交付”且非“需修订” |
+
+- **状态与门禁的关系**：`verify` 把回执状态写入 `gates.json` 的 `reviewReceipt` 并打印，但回执未完成**不影响** `verify.passed`（机器门禁与独立评审分离）；`next` 在严格全量验收通过且发布物料就绪后，若回执不是 `complete` 则给 `step=review`（`cmd=python series.py receipt`，带 `reviewReceipt`），回执 `complete` 才给 `done`。`status`/`report` 同步显示 `reviewReceipt`。
+- 评审完成前不得宣称系列已通过独立终检；`verify` 通过只代表机器门禁通过，`done` 也不等于评审已被外部认可（回执是自证字段，需真实干净上下文评审者填写）。
 
 ## 9. 增量复用与改动影响
 
@@ -370,11 +394,19 @@ python series.py publish [--no-cover]
 - 改 `series-overrides.json` → 重新 `plan`（校验白名单）；S1 会比对派生结果与当前 design。
 - 改动后统一先跑 `python series.py next`，按它给的命令执行；交付前跑 `verify --strict --full-qa --review`。单集内部的阶段影响见 [change-impact.md](change-impact.md)。
 
-## 10. 已知边界与未验证项
+## 10. 已真实验证与已知边界
 
+- **真实 ffmpeg 端到端已验证（2026-12-28，Windows 11 + ffmpeg 9.1-full + edge-tts + faster-whisper small）**：2 集 1280×720@30 短样片《城市清晨》（`ep01` 30.09s / `ep02` 31.21s）完整跑通 `new → propose（真实预览）→ confirm A → plan → render --full → verify --strict --full-qa --review → receipt → publish`：
+  - `render --full`：2/2 成功（42.9s / 41.2s）；单集 G11 VMAF **97.09 / 97.11**（SSIM 0.9980）、G12 ASR 字符召回 **0.815 / 0.946**、G5 −16.0 LUFS / −2.7 dBTP，G4/G6/G7/G8/G10/G13 pass；每集 5 项 skipped（signoff/G9/G14/G16/G17）。
+  - `verify --strict --full-qa --review`：S1–S5 全 pass（pass 5 / fail 0 / skipped 0），从真实成片抽帧 6 张（12%/50%/88%，`framesMissing=[]`），生成 `_sheet.png`、`PACKET.md`、`packet.json`、`REVIEW.template.md`。
+  - 评审帧保护：真实目录放入 `user-shot.png` 与 `notes.txt` 后重跑 `verify --review`，用户文件原样保留并记入 `preservedFrames`，旧生成帧被替换。
+  - 回执状态机：空模板 → `unbound`；绑定当前快照并填完 → `complete`、`next=done`；真实项目最终保持**未评审**状态（`next=review/missing`），未把自测回执当独立评审。
+  - `publish`：真实生成 `out/publish/` 8 个文件（4 封面 PNG/JPG、`series-publish.json/.md`、`series-index.md`、`playlist.json`），`status.publish=verified`。
+- **真实端到端暴露并修复的缺陷**：① `_gate_s4` 曾把真实单集按设计 skipped 的 `signoff/G9/G14/G16/G17` 一律当未完成，导致 `--strict --full-qa` 永远失败 → 引入 `S4_SKIPPABLE_IDS` 豁免并在 S4 detail/`episodes[].waived` 记录（已声明平台时 G17 skipped 仍阻断，G11/G12/G5 等仍阻断；用例 7.10）；② `REVIEW.template.md` 尾注自带 `<...>` 字样，导致按模板填完仍判 `unbound` → 改尾注措辞并补真实模板填写回归（用例 9.4）。
 - **仅零素材自绘线**：素材线（footage）与 hybrid 集不纳入系列锚点；`intake` 模式为 `footage`/`hybrid` 或存在 `footage.json`/`overlay.json` 时 S1 fail（留待后续扩展）。
-- **本机无 ffmpeg 时的降级**：`series.py` 本身不编码；评审包抽帧会依次回退到复用 `work/review/frames`/`work/stills`，再回退到 ffmpeg；都不可用则 `framesMissing`，PACKET 写“无抽帧→无法验证”。真实端到端渲染与独立评审必须在带 ffmpeg/字体/依赖的机器上实际跑完才算数。
+- **无 ffmpeg 时的降级**：`series.py` 本身不编码；评审包抽帧会依次回退到复用 `work/review/frames`/`work/stills`，再回退到 ffmpeg；都不可用则 `framesMissing`，PACKET 写“无抽帧→无法验证”。本机 2026-12-28 已在带 ffmpeg/字体/依赖环境完成真实端到端（见上），换机仍需按本机条件重跑确认。
 - **竖屏为 experimental**：`format.layout=portrait` 支持 `1080x1920`/`720x1280`/`540x960` 与 24/25/30/50/60fps，但版式与节奏未按系列逐集复核（参见 [portrait-and-motion.md](portrait-and-motion.md)）。
 - `publish` 只生成本地物料，不自动上传、不调用平台 API；封面渲染依赖 `publishkit` 与可用字体，失败即报错（可 `publish.cover=false` 或 `--no-cover`）。
-- 未验证（截至 4.6.0）：真实多集成片端到端渲染、`--full-qa` 下 G11/G12 在系列内的实测、真实干净上下文评审回执、不同机器/字体下的视觉一致性；本仓库只验证了 `series.py` 逻辑与静态/离线用例（见 `tools/series_selftest.py`）。
+- 未验证（截至 4.6.0）：真实**干净上下文评审者**填写 `REVIEW.md`（本次只验证了回执状态机与模板填写）；3 集以上/竖屏/不同机器与字体的系列视觉一致性；平台指定（如 `--platform bilibili`）下真实 G17 的系列验收（本次端到端用 `--platform ""`）。
+- **ffmpeg 定位**：`exec_locate` 支持 `FILMKIT_FFMPEG` / `FILMKIT_FFPROBE` 显式覆盖，Windows 下自动加 `%LOCALAPPDATA%\Microsoft\WinGet\Links`（winget 新装、旧终端 PATH 未刷新时也能找到）；`series.py` 的评审抽帧与 `render.py` 同用此定位。
 - 契约文件 `schemas/series.schema.json` 与 `schemas/series-style.schema.json` 描述 `series.json` / `series/style.json` 字段，执行校验仍以 `series.py` 的 `validate_series` / `_anchor_state` 为准。

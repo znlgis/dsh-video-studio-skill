@@ -157,6 +157,7 @@ python <SKILL_DIR>/scripts/series.py confirm --candidate A
 python <SKILL_DIR>/scripts/series.py plan
 python <SKILL_DIR>/scripts/series.py render --full
 python <SKILL_DIR>/scripts/series.py verify --strict --full-qa --review
+python <SKILL_DIR>/scripts/series.py receipt        # terminal review receipt template + binding status (does not replace review)
 python <SKILL_DIR>/scripts/series.py publish
 ```
 
@@ -193,8 +194,8 @@ No moviepy / pydub / soundfile / librosa / manim — this skill does not import 
 pip install -r skills/video-studio/requirements.txt   # required + strongly recommended; optional lines are commented
 ```
 
-On Windows, `FILMKIT_FFMPEG` overrides the ffmpeg path; font candidates live in
-`filmkit.FONT_CANDIDATES`. Chinese font files are required for rendering.
+On Windows, `FILMKIT_FFMPEG` / `FILMKIT_FFPROBE` override ffmpeg / ffprobe paths (highest priority when the file exists); font candidates live in
+`filmkit.FONT_CANDIDATES`. When not set, executables are located via PATH, extra dirs (including `%LOCALAPPDATA%\Microsoft\WinGet\Links` on Windows, so a fresh winget install is found even if the current PATH is stale), then login shell. Chinese font files are required for rendering.
 
 ## Compatibility
 
