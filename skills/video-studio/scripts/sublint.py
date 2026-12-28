@@ -39,6 +39,10 @@ MAX_CHARS_PER_LINE_PORTRAIT = 12
 MAX_CPS = 17.0
 MIN_DUR_S = 0.83
 MAX_DUR_S = 7.0
+# 分语种阅读负载提示线（advisory warn，不阻断）：中文/日文 8 CPS、英文 12 CPS 是"开始读得急"
+# 的参考线；17 CPS 的硬上限（MAX_CPS）不变。不传 warn_cps / language 时**不产 warn 行**，
+# 既有输出与退出码逐字节不变（render.py 等调用方用默认参数不受影响）。
+CPS_WARN_BY_LANG = {"zh": 8.0, "ja": 8.0, "en": 12.0}
 
 # 句子级标点（优先在这些位置断开）
 _SENT_SEPS = "。！？；!?;"
@@ -171,13 +175,25 @@ def _hard_cut(text, limit):
 
 
 def lint_cues(cues, *, max_chars=MAX_CHARS_PER_LINE, max_cps=MAX_CPS,
-              min_dur=MIN_DUR_S, max_dur=MAX_DUR_S):
+              min_dur=MIN_DUR_S, max_dur=MAX_DUR_S, warn_cps=None, language=None):
     """逐条判可读性。返回 [{cue, code, level, message}]；code 是稳定字符串（可机读）。
 
     level: error = 必须改；warn = 建议改（例如两条之间只有 0.05s 空档）。
-    """
+
+    warn_cps / language（可选，默认都不给）：阅读负载提示档。显式 warn_cps 优先；只给
+    language（zh/ja/en）时查 CPS_WARN_BY_LANG。cps 落在 warn 线..max_cps 之间且未超硬上限时
+    追加 level='warn'、code='cps_warn_high' 的行；超过 max_cps 仍是 cps_too_high error（不重复报）。
+    默认不产 warn 行：既有调用方/既有测试期望的错误集与输出保持不变。"""
     rows = []
     prev = None
+    warn_thr = None
+    if warn_cps is not None:
+        warn_thr = float(warn_cps)
+    elif language:
+        warn_thr = CPS_WARN_BY_LANG.get(str(language).strip().lower())
+    if warn_thr is not None and warn_thr <= 0:
+        warn_thr = None
+    lang_label = str(language or "自定义").strip().lower() or "自定义"
     for c in cues:
         idx = c.get("index")
         dur = float(c.get("end", 0)) - float(c.get("start", 0))
@@ -205,6 +221,11 @@ def lint_cues(cues, *, max_chars=MAX_CHARS_PER_LINE, max_cps=MAX_CPS,
             if cps > float(max_cps):
                 rows.append(dict(cue=idx, code="cps_too_high", level="error",
                                  message="%.1f 字/秒 > %.0f：来不及读" % (cps, max_cps)))
+            elif warn_thr is not None and cps > warn_thr:
+                rows.append(dict(cue=idx, code="cps_warn_high", level="warn",
+                                 message="%.1f 字/秒 > %.1f（%s 阅读负载提示线；硬上限 %.0f）："
+                                         "读起来偏快，快节奏可保留"
+                                         % (cps, warn_thr, lang_label, max_cps)))
         if prev is not None:
             gap = float(c.get("start", 0)) - float(prev.get("end", 0))
             if gap < -1e-6:
@@ -356,6 +377,63 @@ def _selftest():
         rows = lint_cues([dict(index=1, start=0.0, end=2.0, text="一" * 14)], max_chars=12)
         assert any(r["code"] == "line_too_long" for r in rows), "竖屏 12 字必须生效"
 
+    def t_warn_default_unchanged():
+        # 16 字 / 1.6s = 10 CPS：默认（不传 warn_cps/language）不得多出 warn 行（历史输出不变）
+        cue = [dict(index=1, start=0.0, end=1.6, text="一" * 16)]
+        assert not lint_cues(cue), "默认参数不该产 warn 行：%r" % lint_cues(cue)
+        assert lint_cues(cue, language="zh") and all(
+            r["level"] == "warn" and r["code"] == "cps_warn_high"
+            for r in lint_cues(cue, language="zh")), lint_cues(cue, language="zh")
+        assert any(r["code"] == "cps_warn_high" for r in lint_cues(cue, warn_cps=8.0))
+        assert not lint_cues(cue, warn_cps=11.0), "10 CPS 不该过 11 CPS 提示线"
+        # 英文 12 CPS 提示线：32 个 ASCII = 16 显示字 / 1.3s = 12.3 CPS（>12 才提示）
+        en_cue = [dict(index=1, start=0.0, end=1.3, text="abcdefghijklmnopqrstuvwxyzabcdef")]
+        assert any(r["code"] == "cps_warn_high" for r in lint_cues(en_cue, language="en"))
+        assert lint_cues([dict(index=1, start=0.0, end=1.5, text="abcdefghijklmnopqrstuvwxyzabcdef")],
+                         language="en") == [], "16 显示字 / 1.5s = 10.7 CPS 低于 en 12 不该提示"
+
+    def t_warn_error_precedence():
+        # 16 字 / 0.9s = 17.8 CPS > 17：只报 error（cps_too_high），不重复报 warn
+        rows = lint_cues([dict(index=1, start=0.0, end=0.9, text="一" * 16)],
+                         language="zh", warn_cps=8.0)
+        codes = [r["code"] for r in rows]
+        assert "cps_too_high" in codes and "cps_warn_high" not in codes, rows
+
+    def t_warn_cli():
+        import os
+        import subprocess
+        import tempfile
+        srt = ("1\n00:00:00,000 --> 00:00:01,600\n" + "一" * 16 + "\n\n"
+               "2\n00:00:02,000 --> 00:00:05,000\n正常字幕\n")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        py = sys.executable
+        me = os.path.abspath(__file__)
+        with tempfile.TemporaryDirectory(prefix="sublint_") as td:
+            p = os.path.join(td, "a.srt")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(srt)
+            r0 = subprocess.run([py, me, "--srt", p], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", env=env)
+            assert r0.returncode == 0 and "cps_warn_high" not in r0.stdout, r0.stdout
+            r1 = subprocess.run([py, me, "--srt", p, "--warn-cps", "8"], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", env=env)
+            assert r1.returncode == 0, "只有 warn 不该让 CLI 失败：%r / %r" % (r1.stdout, r1.stderr)
+            assert "cps_warn_high" in r1.stdout and "0 error / 1 warn" in r1.stdout, r1.stdout
+            r2 = subprocess.run([py, me, "--srt", p, "--language", "zh", "--json"],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+            assert r2.returncode == 0, r2.stderr
+            import json as _json
+            rows = _json.loads(r2.stdout)
+            assert len(rows) == 1 and rows[0]["code"] == "cps_warn_high" and rows[0]["level"] == "warn", rows
+            # 有 error 时仍 exit 1（error 语义不变）
+            bad = "1\n00:00:00,000 --> 00:00:00,900\n" + "一" * 16 + "\n"
+            pb = os.path.join(td, "b.srt")
+            with open(pb, "w", encoding="utf-8") as fh:
+                fh.write(bad)
+            r3 = subprocess.run([py, me, "--srt", pb, "--warn-cps", "8"], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", env=env)
+            assert r3.returncode == 1 and "cps_too_high" in r3.stdout, r3.stdout
+
     for name, fn in [
         ("16 字不拆", t_split_16),
         ("17 字必须拆", t_split_17),
@@ -372,6 +450,9 @@ def _selftest():
         ("权重分配不产生负时长/重叠尾条", t_weighted_no_negative),
         ("总时长不足退回整句", t_weighted_too_short),
         ("竖屏 12 字阈值", t_portrait_limit),
+        ("阅读负载提示档默认不变/zh 8 CPS", t_warn_default_unchanged),
+        ("超硬上限只报 error 不重复 warn", t_warn_error_precedence),
+        ("CLI --warn-cps/--language 提示档与退出码", t_warn_cli),
     ]:
         check(name, fn)
     print("-" * 60)
@@ -388,6 +469,11 @@ def main(argv=None):
     ap.add_argument("--max-chars", type=int, default=MAX_CHARS_PER_LINE,
                     help="单行最大显示宽度（竖屏建议 12）")
     ap.add_argument("--cps", type=float, default=MAX_CPS, help="每秒最多几个字")
+    ap.add_argument("--warn-cps", type=float, default=None,
+                    help="阅读负载提示线（warn，不阻断；中文建议 8）；不给则不出 warn 行（默认输出不变）")
+    ap.add_argument("--language", "--lang", dest="language", default="",
+                    choices=("", "zh", "ja", "en"),
+                    help="按语种取提示线（zh/ja 8、en 12）；显式 --warn-cps 优先；单独该参数就会启用提示档")
     ap.add_argument("--json", action="store_true", help="机读输出")
     ap.add_argument("--selftest", action="store_true", help="跑内置用例")
     a = ap.parse_args(argv)
@@ -401,7 +487,8 @@ def main(argv=None):
     if a.srt:
         try:
             with open(a.srt, encoding="utf-8", errors="replace") as fh:
-                rows = lint_cues(parse_srt(fh.read()), max_chars=a.max_chars, max_cps=a.cps)
+                rows = lint_cues(parse_srt(fh.read()), max_chars=a.max_chars, max_cps=a.cps,
+                                 warn_cps=a.warn_cps, language=(a.language or None))
         except (OSError, ValueError) as e:
             print("[sublint] 读不了 %s：%s" % (a.srt, e))
             return 2

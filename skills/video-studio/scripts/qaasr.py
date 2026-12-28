@@ -1047,6 +1047,250 @@ def _span_of_words(words):
     return span if span > 1e-9 else None
 
 
+
+
+# ---------------------------------------------------------------- 切点丢词 advisory（P1-3/P1-4）
+# 为什么先只做 advisory：源片台词本来就不一定全进成片（素材线大量是 b-roll），
+# "没进保留区间"只能算信息；真正要盯的是"切点从词中间切过去"造成半截词丢失。
+# 本函数纯逻辑、不加载模型，输入词级时间戳（transcribe --asr-words）与保留区间/EDL。
+CUT_WORD_GUARD_S = 0.03        # 切点落进词内部超过它才算"切到词"（两侧各留 30 ms）
+
+
+def _word_rows(words):
+    """归一化词表：[{a,b,w}]（绝对秒）。兼容 {a,b,w} / {start,end,word|text} / (a,b,w)。"""
+    out = []
+    for x in words or []:
+        if isinstance(x, dict):
+            a = x.get("a", x.get("start"))
+            b = x.get("b", x.get("end"))
+            t = x.get("w", x.get("word", x.get("text", "")))
+        elif isinstance(x, (list, tuple)) and len(x) >= 3:
+            a, b, t = x[0], x[1], x[2]
+        else:
+            continue
+        try:
+            a_f, b_f = float(a), float(b)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(a_f) and math.isfinite(b_f) and b_f > a_f:
+            out.append({"a": round(a_f, 3), "b": round(b_f, 3), "w": str(t or "").strip()})
+    out.sort(key=lambda z: (z["a"], z["b"]))
+    return out
+
+
+def words_of_transcript(doc):
+    """从一份转写里取词级时间戳（源时间轴绝对秒）：优先顶层 words，其次 segs[].words。"""
+    if not isinstance(doc, dict):
+        return []
+    raw = doc.get("words")
+    if isinstance(raw, (list, tuple)) and raw:
+        return _word_rows(raw)
+    acc = []
+    for s in doc.get("segs") or []:
+        if isinstance(s, dict) and isinstance(s.get("words"), (list, tuple)):
+            acc.extend(s["words"])
+    return _word_rows(acc)
+
+
+def _merge_kept(intervals):
+    xs = sorted((float(a), float(b)) for a, b in intervals if float(b) - float(a) > 1e-9)
+    out = []
+    for a, b in xs:
+        if out and a <= out[-1][1] + 1e-6:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def cut_word_loss(words, *, keeps=None, shots=None, tolerance=0.03,
+                  boundary_guard=CUT_WORD_GUARD_S, source=None):
+    """切点丢词 / 切点切词 advisory（纯函数）。
+
+    words：源时间轴上的词级时间戳（见 _word_rows）。
+    keeps：[{a,b}] 或 [{orig_a,orig_b}]（roughcut.keeps/timemap 均可）；shots：[{at,len}]（EDL）。
+    两者可同时给（取并集）：keeps 按 a/b，shots 按 at..at+len。
+    返回 {checked, ok, advisory, words_total, words_kept, words_cut:[...], words_dropped:[...],
+        boundaries, detail}；ok=False 仅表示有词被切点从内部切开（> boundary_guard_s）；
+    丢词（完全不在保留区间）只作信息项，不判失败；没有词级时间戳时 checked=False、ok=None。"""
+    ws = _word_rows(words)
+    ranges = []
+    for k in keeps or []:
+        if not isinstance(k, dict):
+            continue
+        a = k.get("a", k.get("orig_a", k.get("start")))
+        b = k.get("b", k.get("orig_b", k.get("end")))
+        try:
+            ranges.append((float(a), float(b)))
+        except (TypeError, ValueError):
+            continue
+    for s in shots or []:
+        if not isinstance(s, dict):
+            continue
+        try:
+            at = float(s.get("at", s.get("a", 0.0)))
+            ln = float(s.get("len", s.get("dur", 0.0)))
+        except (TypeError, ValueError):
+            continue
+        if ln > 0:
+            ranges.append((at, at + ln))
+    kept = _merge_kept(ranges)
+    if not ws:
+        return {"checked": False, "ok": None, "advisory": True, "source": source,
+                "words_total": 0, "words_kept": 0, "words_cut": [], "words_dropped": [],
+                "boundaries": 0, "tolerance": tolerance, "boundary_guard_s": boundary_guard,
+                "detail": "没有词级时间戳（transcribe 加 --asr-words 重转后才可检查）"}
+    if not kept:
+        return {"checked": False, "ok": None, "advisory": True, "source": source,
+                "words_total": len(ws), "words_kept": 0, "words_cut": [], "words_dropped": [],
+                "boundaries": 0, "tolerance": tolerance, "boundary_guard_s": boundary_guard,
+                "detail": "没有保留区间/EDL 镜头，切点丢词未执行"}
+    cuts, dropped, n_kept = [], [], 0
+    for w in ws:
+        hit = False
+        for a, b in kept:
+            if min(b, w["b"]) - max(a, w["a"]) > 1e-6:
+                hit = True
+                break
+        if not hit:
+            dropped.append({"a": w["a"], "b": w["b"], "word": w["w"]})
+            continue
+        cut_bd = None
+        for a, b in kept:
+            for bd in (a, b):
+                if w["a"] + boundary_guard < bd < w["b"] - boundary_guard:
+                    cut_bd = bd
+                    break
+            if cut_bd is not None:
+                break
+        if cut_bd is not None:
+            # 只有在词被切到的同时仍有一部分在保留区，才算丢词风险（完全丢弃已归 dropped）
+            cuts.append({"word": w["w"], "a": w["a"], "b": w["b"],
+                         "cut_t": round(float(cut_bd), 3),
+                         "overlap_ms": round(min(cut_bd - w["a"], w["b"] - cut_bd) * 1000.0, 1)})
+            continue
+        n_kept += 1
+    boundaries = sum(2 for _ in kept)
+    detail = ("词 %d 个：保留 %d / 切点切词 %d / 未进保留区间 %d；切点 %d 个（advisory）"
+              % (len(ws), n_kept, len(cuts), len(dropped), boundaries))
+    return {"checked": True, "ok": not cuts, "advisory": True, "source": source,
+            "words_total": len(ws), "words_kept": n_kept, "words_cut": cuts,
+            "words_dropped": dropped, "boundaries": boundaries,
+            "tolerance": tolerance, "boundary_guard_s": boundary_guard, "detail": detail}
+
+
+def _load_transcript_docs(transcripts):
+    """transcripts 可以是目录（读 *.json，跳过 index.json）或已加载的 list[dict]。"""
+    if isinstance(transcripts, (list, tuple)):
+        return [d for d in transcripts if isinstance(d, dict)]
+    out = []
+    if transcripts and os.path.isdir(str(transcripts)):
+        for name in sorted(os.listdir(str(transcripts))):
+            if not name.endswith(".json") or name == "index.json":
+                continue
+            try:
+                with open(os.path.join(str(transcripts), name), encoding="utf-8") as fh:
+                    d = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if isinstance(d, dict) and d.get("enabled") is not False:
+                out.append(d)
+    return out
+
+
+def cut_word_loss_from_edl(edl=None, transcripts=None, *, roughcut=None, source=None):
+    """按 EDL 镜头（或 roughcut keeps）汇总每个源的切点丢词 advisory。
+
+    给了 roughcut 时按 roughcut.keeps/timemap 的**原片坐标**核对（与 words 同一坐标系）；
+    否则按 EDL 的 shots（at..at+len 视为保留区间）。返回 {advisory, checked, sources, ...}。"""
+    docs = _load_transcript_docs(transcripts)
+    by_src = {}
+    for d in docs:
+        ws = words_of_transcript(d)
+        if not ws:
+            continue
+        sid = str(d.get("source_id") or "")
+        if not sid and d.get("src"):
+            sid = os.path.splitext(os.path.basename(str(d["src"])))[0]
+        if sid:
+            by_src.setdefault(sid, ws)
+    out_sources = {}
+    if isinstance(roughcut, dict) and (roughcut.get("sources") or roughcut.get("keeps")):
+        keep_by = {}
+        for k in roughcut.get("keeps") or []:
+            if isinstance(k, dict) and k.get("source") is not None:
+                keep_by.setdefault(str(k["source"]), []).append(k)
+        for sid in (roughcut.get("sources") or {}):
+            if source and str(sid) != str(source):
+                continue
+            ws = by_src.get(str(sid)) or []
+            out_sources[str(sid)] = cut_word_loss(ws, keeps=keep_by.get(str(sid)) or [], source=str(sid))
+    else:
+        shots_by = {}
+        for s in ((edl or {}).get("shots") or []):
+            if isinstance(s, dict) and s.get("source") is not None:
+                shots_by.setdefault(str(s["source"]), []).append(s)
+        for sid in sorted(shots_by):
+            if source and str(sid) != str(source):
+                continue
+            out_sources[sid] = cut_word_loss(by_src.get(sid) or [], shots=shots_by[sid], source=sid)
+    checked_any = any(r.get("checked") for r in out_sources.values())
+    total_cut = sum(len(r.get("words_cut") or []) for r in out_sources.values())
+    total_words = sum(int(r.get("words_total") or 0) for r in out_sources.values())
+    total_dropped = sum(len(r.get("words_dropped") or []) for r in out_sources.values())
+    detail = ("%d 个源有词级时间戳：词 %d 个 / 切点切词 %d 处 / 未进保留区间 %d 个（advisory）"
+              % (sum(1 for r in out_sources.values() if r.get("checked")), total_words,
+                 total_cut, total_dropped))
+    return {"advisory": True, "checked": checked_any, "ok": (total_cut == 0) if checked_any else None,
+            "sources": out_sources, "words_total": total_words, "cut_words": total_cut,
+            "words_dropped": total_dropped, "detail": detail}
+
+
+def _run_cut_word_loss(a, ap):
+    """CLI：--cut-word-loss 模式（不跑 ASR；读 --edl/--roughcut + --transcripts）。"""
+    if not a.transcripts or not os.path.isdir(str(a.transcripts)):
+        print("[FAIL] --cut-word-loss 需要 --transcripts <work/transcripts 目录>", file=sys.stderr)
+        return 2
+    edl = None
+    if a.edl:
+        if not os.path.exists(str(a.edl)):
+            print("[FAIL] EDL 不存在：%s" % a.edl, file=sys.stderr)
+            return 2
+        with open(str(a.edl), encoding="utf-8") as fh:
+            edl = json.load(fh)
+    rc = None
+    if a.roughcut:
+        if not os.path.exists(str(a.roughcut)):
+            print("[FAIL] roughcut 不存在：%s" % a.roughcut, file=sys.stderr)
+            return 2
+        with open(str(a.roughcut), encoding="utf-8") as fh:
+            rc = json.load(fh)
+    if edl is None and rc is None:
+        print("[FAIL] --cut-word-loss 需要 --edl（或 --roughcut）之一", file=sys.stderr)
+        return 2
+    res = cut_word_loss_from_edl(edl, a.transcripts, roughcut=rc, source=a.source)
+    if a.out:
+        od = os.path.dirname(os.path.abspath(a.out))
+        if od:
+            os.makedirs(od, exist_ok=True)
+        with open(str(a.out), "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1)
+    print("[cut-word-loss] %s" % res["detail"])
+    for sid, r in res["sources"].items():
+        if not r.get("checked"):
+            continue
+        for c in r.get("words_cut") or []:
+            print("  [ADVISORY] %s 切点 %.2fs 切进词「%s」[%.2f,%.2f]（%.0f ms）"
+                  % (sid, c["cut_t"], c["word"], c["a"], c["b"], c["overlap_ms"]))
+        print("  %s：%s" % (sid, r["detail"]))
+    if not res["checked"]:
+        print("  （没有可检查的词级时间戳：先 --stage transcribe --asr-words 重转；未检查 != 通过）")
+    print("  结论：%s（advisory 默认不阻断；--strict 下切点切词才返回 1）"
+          % ("PASS" if res["ok"] else ("WARN 切点切词 %d 处" % res["cut_words"] if res["checked"] else "SKIP")))
+    if a.strict and res["checked"] and res["cut_words"] > 0:
+        return 1
+    return 0
+
 def _duration_of_line(sc, got) -> dict:
     """单行旁白的"实测时长"：返回 {"s": 秒|None, "source": 来源|None, "reason": 原因}。
 
@@ -2316,12 +2560,22 @@ def main(argv=None) -> int:
                     help="faster-whisper 开 VAD（会多要一个模型）")
     ap.add_argument("--strict", action="store_true",
                     help="skipped 也算失败（与 render.py 的 --strict-gates 同义）")
+    ap.add_argument("--cut-word-loss", action="store_true",
+                    help="切点丢词/切词 advisory（不跑 ASR）：读 --edl/--roughcut + --transcripts")
+    ap.add_argument("--edl", default=None, help="work/edl.json（配合 --cut-word-loss）")
+    ap.add_argument("--transcripts", default=None,
+                    help="work/transcripts 目录（配合 --cut-word-loss）")
+    ap.add_argument("--roughcut", default=None,
+                    help="work/roughcut.json（配合 --cut-word-loss：按 keeps 的原片坐标核对）")
+    ap.add_argument("--source", default=None, help="只查某个源 id（可选）")
     ap.add_argument("--selftest", action="store_true", help="跑内置自检（不联网，≤60 s）")
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
+    if a.cut_word_loss:
+        return _run_cut_word_loss(a, ap)
     if not a.film or not a.timeline:
-        ap.error("需要成片路径与 --timeline（或用 --selftest）")
+        ap.error("需要成片路径与 --timeline（或用 --selftest / --cut-word-loss）")
     # 用法级错误单独判（exit 2）：路径打错和"环境缺件导致没查"不是一回事。
     # 后者由 report() 记 skipped + errors，默认 exit 0，--strict 才升级成失败，
     # 与 render.py 的 --strict-gates 语义保持同一口径。
