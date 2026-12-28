@@ -390,7 +390,7 @@ def t_e2e():
         md = open(os.path.join(ref_dir, "REFERENCE.md"), encoding="utf-8").read()
         assert "## L0 卡片" in md and "## L1 概览" in md and "## L2 镜头时间线" in md and \
             "## L3 逐镜明细" in md, "REFERENCE.md 分层不全"
-        assert "~" in md.split("## L1 概览")[1] and "heuristic" not in md.lower() or True
+        assert "~" in md.split("## L1 概览")[1], "L1 概览缺 ~ 推断标记"
         tl = json.load(open(os.path.join(ref_dir, "timeline.json"), encoding="utf-8"))
         assert tl["source"]["duration_s"] == 4.0 and tl["source"]["width"] == 960, \
             "timeline 源信息不对：%r" % tl["source"]

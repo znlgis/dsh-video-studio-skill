@@ -989,12 +989,10 @@ def check(script, *, work=None, engine="pil", timeline=None) -> dict:
     # 字体体检（P1-7）：只新增字段，不改变既有 checks/ok 语义；没有字体加载时也给出
     # 回退映射与许可提示（bundled=False：本仓库不打包任何字体）。
     try:
-        fonts_full = font_report(script_obj, engine=eng)
-        if isinstance(fonts_rep, dict) and fonts_rep.get("resolved"):
-            fonts_full["resolved"] = fonts_rep["resolved"]
-        # web 页面字体引用按实际声明的引擎决定
-        if eng != "web":
-            fonts_full["web"] = None
+        if isinstance(fonts_rep, dict) and fonts_rep.get("policy"):
+            fonts_full = fonts_rep                           # 复用 _check_fonts 已算好的报告（不重复哈希字体）
+        else:
+            fonts_full = font_report(script_obj, engine=eng)
     except Exception as exc:                                # noqa: BLE001 —— 报告失败不影响闸门结论
         fonts_full = {"error": "%s: %s" % (type(exc).__name__, exc), "bundled": False}
     return dict(ok=not errors, errors=errors, warnings=warnings, checks=checks,

@@ -714,7 +714,6 @@ def analyze_frames(ffmpeg, video, shots, out_frames_dir, *, analysis_fps=6.0,
             agg[k] = _round(_mean(vals), 4)
         agg["color_count"] = int(round(_mean([m.get("color_count") for m in fr]) or 0))
         # 运动只统计"前一帧也在本镜内"的帧（避免把切镜跳变算成运动）
-        t_prev = (st - 1.0 / afps) - 1e-6
         mvals = [m["motion"] for m in fr if m.get("motion") is not None and m["t"] > st + 0.5 / afps]
         cvals = [m["changed_frac"] for m in fr if m.get("changed_frac") is not None
                  and m["t"] > st + 0.5 / afps]
@@ -772,8 +771,6 @@ def cadence_scan(ffmpeg, video, duration, fps, *, windows=3, win_s=4.0, timeout=
     out = {"ok": False, "fps": _round(fps, 3), "update_fps": None, "repeated_frames": None,
            "repeated_ratio": None, "median_run": None, "frames": 0, "analyzed_s": 0.0,
            "windows": 0, "reason": ""}
-    if os.name == "nt":
-        pass
     try:
         dur = float(duration)
         fps = float(fps)
