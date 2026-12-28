@@ -2820,8 +2820,17 @@ def _qa_text_layout_gate(lg, tl, work, scenes_mod, script, engine="pil"):
     try:
         if callable(getattr(qx, "audit_scan", None)):
             _brief = _read_json_quiet(os.path.join(str(work), "intake.json")) or None
+            # 没有 design/style 的调用方（故障注入、旧脚本、自写渲染器）会让 _theme_for 抛
+            # SystemExit（BaseException 子类）；G21 是 advisory 体检，不能把 G13 一起拖崩。
+            # 拿不到主题时退化为 theme=None（按默认墨色/黑背板判对比度），或由 audit 标 skipped。
+            try:
+                _theme = _theme_for(script, work)
+            except SystemExit:
+                _theme = None
+            except Exception:                                   # noqa: BLE001
+                _theme = None
             _a = qx.audit_scan(tl, scenes_mod, script, safe=K.SAFE, sub_band=K.SUB_BAND,
-                               work=str(work), brief=_brief, theme=_theme_for(script, work))
+                               work=str(work), brief=_brief, theme=_theme)
             _ag = _a.get("gate") or {}
             _ast = str(_ag.get("status") or "skipped")
             _adetail = str(_ag.get("detail") or "")
