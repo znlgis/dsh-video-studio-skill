@@ -1405,7 +1405,8 @@ def cut_word_loss_at_seams(scenes, segments, *, seams=None, pad=0.35, tol=0.08, 
             rep["warnings"].append(
                 "切缝 %.2fs ±%.2fs 内 TTS 词与 ASR 文本召回 %.2f < %.2f（疑似切缝丢词，"
                 "请人工试听该切点）" % (seam, float(pad), recall, float(min_recall)))
-  return rep
+    return rep
+
 
 def _duration_of_line(sc, got) -> dict:
     """单行旁白的"实测时长"：返回 {"s": 秒|None, "source": 来源|None, "reason": 原因}。
