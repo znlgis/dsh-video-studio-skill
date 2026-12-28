@@ -24,6 +24,31 @@
    "target": "sc:86",
    "reason": "t_cut_frame_alignment 在用例内部用局部循环复刻了 cut_shots 的帧分配算法（shots/cum 都是本函数自造），全程不 import 也不调用任何生产渲染函数；只改生产代码的 mutant 不可能让它变红，改 selfcheck.py 又违反契约。",
    "evidence": "skills/video-studio/scripts/selfcheck.py:3466-3486"
+  },
+  {
+   "target": "ledger:G18",
+   "reason": "G18 判据在 render._qa_change_gate 的显式声明路径（需真实两版视频 + changecheck 报告）才走到 fail；现有 selfcheck #145 只验证注册/报告/接线文本，不驱动该 fail 分支，改判据没有用例变红。按既有 G4/G6 同口径记 benched，不冒充已证伪。",
+   "evidence": "skills/video-studio/scripts/render.py:3984-4028；skills/video-studio/scripts/selfcheck.py:6511-6535"
+  },
+  {
+   "target": "ledger:G19",
+   "reason": "G19 判据在 render._qa_motion_gates 的首帧/钩子 fail 分支（需带 first_frame/hook 的 deep 报告）；#145 只验证缺 deep 时 skipped 与接线文本，不驱动 fail 分支；无法在离线单点注入后让既有用例红。",
+   "evidence": "skills/video-studio/scripts/render.py:3894-3917；skills/video-studio/scripts/selfcheck.py:6511-6535"
+  },
+  {
+   "target": "ledger:G20",
+   "reason": "G20 判据在 render._qa_motion_gates 的运动健康/冻结×有声 fail 分支；#145 只构造了 GateLedger.fail 的合成记账验证 advisory 语义，未调用 _qa_motion_gates 的 fail 路径；无既有 selfcheck 断言可被单点变异打红。",
+   "evidence": "skills/video-studio/scripts/render.py:3918-3942；skills/video-studio/scripts/selfcheck.py:6511-6535"
+  },
+  {
+   "target": "ledger:G21",
+   "reason": "G21 判据在 render._qa_text_layout_gate 的 qatext.audit_scan→gate.status fail 路径；#145 只验证注册/报告/接线，未驱动真实版式体检 fail（需要可渲染坏样例或真实 scenes 注入）。离线单点变异 ledger 报告文案不会让任何既有用例红。",
+   "evidence": "skills/video-studio/scripts/render.py:2812-2839；skills/video-studio/scripts/selfcheck.py:6511-6535"
+  },
+  {
+   "target": "ledger:G22",
+   "reason": "G22 判据在 render._qa_seam_word_gate，需要 work/qa/asr.json 的 asr_segments 与 timeline words_abs 才被判；#145 未构造该产物，仅验证接线文本；无既有用例驱动 G22 的 fail/pass 分支，故按契约 benched。",
+   "evidence": "skills/video-studio/scripts/render.py:3945-3978；skills/video-studio/scripts/selfcheck.py:6511-6535"
   }
  ]
 }

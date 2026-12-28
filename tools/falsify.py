@@ -296,8 +296,13 @@ def probe_for(mutant, target_index):
 def _run(cmd, cwd, timeout):
     t0 = time.time()
     try:
+        # 子进程一律禁止写 .pyc：--env-skip 流程会"还原原文件跑基线 -> 重新写回同长度的变异"，
+        # 若基线跑出了 __pycache__，同秒 mtime + 同尺寸会让注入后的探针命中旧字节码（实测
+        # --self-test 的 env-skip 真实变异被误记为 SURVIVED）。显式设置后任何宿主环境都不再复现。
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           timeout=timeout, text=True, encoding="utf-8", errors="replace")
+                           timeout=timeout, text=True, encoding="utf-8", errors="replace", env=env)
         return {"rc": p.returncode, "out": p.stdout or "", "s": time.time() - t0}
     except subprocess.TimeoutExpired:
         return {"rc": -9, "out": "<timeout>", "s": time.time() - t0}

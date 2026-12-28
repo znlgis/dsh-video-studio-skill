@@ -233,8 +233,8 @@
     "ci:14"
    ],
    "file": "README.md",
-   "find": "144 条断言",
-   "replace": "140 条断言",
+   "find": "150 条断言",
+   "replace": "146 条断言",
    "why": "文档写的断言条数与 CASES 实际条数漂移",
    "probe": {
     "kind": "ci",
@@ -263,8 +263,8 @@
     "ci:16"
    ],
    "file": "skills/video-studio/scripts/footageqa.py",
-   "find": "         f9_subtitle_fit]",
-   "replace": "         ]",
+   "find": "         f9_subtitle_fit, f10_footage_ledger, f11_seam_silence]",
+   "replace": "         f10_footage_ledger, f11_seam_silence]",
    "why": "F9 函数写了但没注册进 GATES：门禁等于没执行",
    "probe": {
     "kind": "ci",

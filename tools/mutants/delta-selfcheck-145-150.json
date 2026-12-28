@@ -1,0 +1,77 @@
+{
+ "group": "delta",
+ "mutants": [
+  {
+   "id": "m-sc145-g18-advisory-missing",
+   "group": "delta",
+   "targets": [
+    "sc:145"
+   ],
+   "file": "skills/video-studio/scripts/gates.py",
+   "find": "ADVISORY_GATES = (\"G16\", \"G18\", \"G19\", \"G20\", \"G21\", \"G22\")",
+   "replace": "ADVISORY_GATES = (\"G16\", \"G19\", \"G20\", \"G21\", \"G22\")",
+   "why": "G18 被从 ADVISORY_GATES 摘掉：声明式变更校验 fail 会升级成阻断（或 #145 契约断言失败）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc146-cn-number-off",
+   "group": "delta",
+   "targets": [
+    "sc:146"
+   ],
+   "file": "skills/video-studio/scripts/qatext.py",
+   "find": "    return None if iv is None else float(iv)",
+   "replace": "    return None if iv is None else float(iv) + 1.0",
+   "why": "中文数字换算整体 +1：屏幕数字↔口播数值可追溯判定失真（#146 数字换算断言必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc147-pad-range-check-gone",
+   "group": "delta",
+   "targets": [
+    "sc:147"
+   ],
+   "file": "skills/video-studio/scripts/footagekit.py",
+   "find": "    if not (ROUGHCUT_SEAM_SENTENCE[0] - 1e-9 <= seam_s <= ROUGHCUT_SEAM_SENTENCE[1] + 1e-9):",
+   "replace": "    if False:  # 变异：句间气口区间校验失效",
+   "why": "句间 pad_in+pad_out 越界不再抛错：粗剪气口保护被静默放宽（#147 越界必须报错断言必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc148-request-key-order",
+   "group": "delta",
+   "targets": [
+    "sc:148"
+   ],
+   "file": "skills/video-studio/scripts/callledger.py",
+   "find": "        text = canonical_json(request)",
+   "replace": "        text = 'constant'",
+   "why": "请求指纹不再随内容变化（常量）：不同请求得到同一 key，精确匹配复用与缓存隔离失效（#148 断言必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc149-override-noop",
+   "group": "delta",
+   "targets": [
+    "sc:149"
+   ],
+   "file": "skills/video-studio/scripts/overrides.py",
+   "find": "def apply_to_design(design, entries):\n    return apply_target(design, entries, \"design\")",
+   "replace": "def apply_to_design(design, entries):\n    return copy.deepcopy(design) if design is not None else {}",
+   "why": "人工覆盖层对 design 静默失效：apply_to_design 直接返回未应用任何覆盖的深拷贝（#149 覆盖生效断言必须红）",
+   "equivalent": false
+  },
+  {
+   "id": "m-sc150-scriptjudge-three-dims",
+   "group": "delta",
+   "targets": [
+    "sc:150"
+   ],
+   "file": "skills/video-studio/scripts/scriptjudge.py",
+   "find": "DIMENSIONS = (\"rhythm\", \"colloquial\", \"freshness\", \"structure\")",
+   "replace": "DIMENSIONS = (\"rhythm\", \"colloquial\", \"freshness\")",
+   "why": "剧本前置评审从四维退化成三维：新鲜度维度在汇总中消失（#150 四维断言必须红）",
+   "equivalent": false
+  }
+ ]
+}

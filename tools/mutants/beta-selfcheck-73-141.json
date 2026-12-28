@@ -584,8 +584,8 @@
     "sc:122"
    ],
    "file": "skills/video-studio/scripts/gates.py",
-   "find": "ADVISORY_GATES = (\"G16\",)",
-   "replace": "ADVISORY_GATES = ()",
+   "find": "ADVISORY_GATES = (\"G16\", \"G18\", \"G19\", \"G20\", \"G21\", \"G22\")",
+   "replace": "ADVISORY_GATES = (\"G18\", \"G19\", \"G20\", \"G21\", \"G22\")",
    "why": "G16 不再是 advisory：成本超支会阻断成片交付（与「不改变退出码」的承诺相反）",
    "equivalent": false
   },
