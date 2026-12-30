@@ -1800,8 +1800,10 @@ def _bg_cycle_warnings(bg):
         return []
     return [
         "背景周期闪动（扫光/呼吸）：%s；反复叠加的整屏扫光层会被读成背景在闪，"
-        "建议去掉点阵/扫描线/高频分量、把强度降到 10%% 量级并错开各光带周期，"
-        "或改为静止预烘焙背景（见 references/aesthetic-rules.md Q4）"
+        "首选把光带做时间平均后静止预烘焙（配方见 references/scene-authoring.md §12；"
+        "去点阵/扫描线/高频分量只是缓解，实测十几级摆幅仍被读成呼吸）。"
+        "静态化后 motion_health 的 flatFilm/低活动度告警属预期权衡：不要为过 G20 把扫光加回来，"
+        "运动感改由内容动效承担，并在签核 note 显式接受（见 references/aesthetic-rules.md Q4）"
         % (bg.get("detail") or "")
     ]
 

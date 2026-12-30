@@ -253,6 +253,33 @@ main(argv=None) -> int
 - Windows 下 JSON 输出用 UTF-8；重定向/管道时脚本会切 stdout/stderr 编码（与仓库其它脚本同口径）；终端显示乱码时加 `-X utf8`。路径用 `os.path.join` 与正斜杠输出。
 - Python 3.9 语法（用 `from __future__ import annotations`，未用 3.10+ 语法）。
 
+## 8.5 签核与闭环终态（防自伤 stale，2026-12-30 课程线实测）
+
+签核（accept）会写 gates.json 的 `signoff` 行并刷新 QC 报告文本——而当前回执绑定里的
+`gatesStateSha256` / `qcReportSha256` 恰好哈希这些内容。顺序没排好会让刚通过的回执
+立刻 `GATES_STATE_CHANGED` / `QC_REPORT_CHANGED` stale。两条被实测验证的纪律：
+
+- **收口序**：完整 QA → `--stage review` 发包 → `prepare` 发模板 → 独立评审填回执 →
+  `score` → **accept 五闸** → `status` 终态核对。签核放在 score 之后（与 §3.1.3 第 4/6 步一致）。
+  如果先签了核再评分，QC 报告的 G2 静帧目检行会从 skipped 翻 pass → 回执过期。
+- **已 stale 的正规收口（不重评、不改分数）**：status 显示 `state=stale`、codes 只有
+  `QC_REPORT_CHANGED`（且 contentHash 没变、gates 结论没变，纯签核回声）时——
+  `prepare --reset-loop` 重发绑定**终态**的模板 → 把旧轮已评回执 body 原样回填
+  （dimensions/issues/claimed/threeQuestions/budget/unverified 逐字不动；`loop` 块用新模板的）→
+  `score` 复算 → `status` 应见 `scored-pass / matches=True / verifiedAfterMutation=True`。
+  回填只是把同一份独立结论绑到新发放记录上，不是制作方自证：评审内容一个字节没改；
+  旧模板/旧回执会归档到 `history/`，审计链完整。
+- **封装脚本的 `score --refresh-r1` 陷阱**：refresh 内部用**裸默认参数**重跑
+  `render.py --stage review`（不带 `--scenes/--script/--layout/--platform`）。项目线这些参数
+  是硬口径（见课程 DELIVERY_SOP 的 1-02 教训：漏 `--scenes` 会把内容指纹和账本整体打翻）。
+  所以**封装层默认不要开 refresh_r1**；需要刷新 R1 时显式跑带全参数的 `--stage review`
+  再按上一条回填。同理，reviewloop 的 `film` 路径要与发放时同源（默认解析
+  `<root>/film.json`，派生剧本在 `work/` 下时封装必须显式传，否则 `_mutation_state`
+  与 prepare 算出的不是同一文件 → 假报 `INPUTS_CHANGED_AFTER_REVIEW`）。
+- **内容真变了就全部重来**：改过剧本/场景/设计（contentHash 变）后旧结论一律作废——重跑 QA →
+  review → prepare → **派新的干净评审员**（或原样回收其书面结论到新轮次，若评审员本人复核确认
+  改动不影响其结论），再 score → accept。不要复用旧轮 VERIFIED 状态跳步。
+
 ## 9. `schemas/review.schema.json`
 
 draft-07（http 方言）；`examples` 内含模板态与最小已填回执两个用例（后者 `claimed.weighted_score=87.41` 与 reviewscore 复算一致）。schema 只写结构硬约束与字段说明，加权/阈值/自证一致性/台账迁移仍分别以 `reviewscore.py` 与 `reviewloop.py` 为准。

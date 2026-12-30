@@ -759,7 +759,9 @@ S.event(0.62, 'ring',   {});           // 纯装饰事件：用通用名，不�
   `motion_health` 只量平均活动度——两者都会放过“整屏背景按 2–10 s 周期缓慢明暗起伏”的
   多层扫光带/点阵/扫描线叠加。`bg_cycle_check()` 对逐帧均值做去趋势 rFFT，命中只写 warning、
   不产生 error、不改退出码；它是启发式告警（正常内容自身的低频明暗变化也可能命中），
-  人工复核后可按设计接受或改掉全屏扫光层（见 aesthetic-rules.md Q4）。
+  人工复核后可按设计接受或改掉全屏扫光层（见 aesthetic-rules.md Q4）。注意 `bg_cycle` 与
+  `motion_health` 是同一现象的两面：全屏扫光既让 `bg_cycle` 命中、又虚高“运动健康”；静态化后
+  以前者为 `ok`、后者转 flatFilm 告警为**预期终态**，以 §12 配方与签核显式接受收口（scene-authoring.md §12）。
 - **`--no-motion`**：跳过全部新增判据（对应字段记 `skipped`）；旧字段/退出码完全不变。
 - **`report(..., motion_scan=False)`**：模块 API 同义开关。
 

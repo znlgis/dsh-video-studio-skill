@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.8.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.8.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -258,9 +258,9 @@ cordis.patch.yml             组合包 patch（insert: video-studio）
 icon.svg / locale/*.json     插件页展示元数据
 skills/video-studio/
   SKILL.md                   主线：零拷贝上手 / 提案 / 设计 DSL / 八阶段 / 引擎 / 画质 / 声音 / 提示点 / 质检 / 升级
-  references/                （34 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
+  references/                （35 篇，按需加载）proposal · scene-grammar · pipeline · scene-authoring · appearance
                              footage · hybrid-overlay · audio · audio-variation · sfx-design
-                             web-engine · frame-qa · quality-gates · delivery-gates · word-timeline · change-impact
+                             web-engine · frame-qa · quality-gates · delivery-gates · word-timeline · narration-anchors · change-impact
                              portrait-and-motion · machine-facts · pitfalls · script-index
                              precheck（Tier 0 静态预检：出片前拦截断/重复/暗底 wipe）
                              aesthetic-rules（判例式审美准则）· final-review（独立终检回执）

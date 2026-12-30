@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.8.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.8.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -169,7 +169,7 @@ The series layer currently supports the zero-footage code-drawn pipeline only (f
 index.js                      Plugin entry: mounts skills/ as a bundled skill root
 cordis.patch.yml              Composition patch (insert: video-studio)
 icon.svg / locale/*.json      Plugin page metadata (en / zh)
-skills/video-studio/          SKILL.md + references/ (30 docs) + scripts/ (incl. series.py) + assets/
+skills/video-studio/          SKILL.md + references/ (35 docs) + scripts/ (incl. series.py) + assets/
 schemas/*.json                design / proposal / film / footage / review / series / series-style contracts
 providers/*.js                Capability-tier routing and the optional native Host tools
 tools/                        Repo-level checks: ci_check, estimate, golden_frames, refscan, asset_license

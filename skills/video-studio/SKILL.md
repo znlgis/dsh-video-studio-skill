@@ -14,11 +14,11 @@ description: 做中文视频的两条生产线：(A) 素材剪辑 footage——�
 ## 铁律（违反任意一条，成片一定出问题）
 
 1. **先分诊**：给了素材/链接 → footage 线（`footage.py`，契约 `footage.json`）；都没有且题材不该用现成画面 → 零素材线（`render.py` + `work/design.json`）；两边都占 → 默认 hybrid 形态 3（`compose.py`），按段拼必须显式 `--hybrid-form 1`。
-2. **先问诊**：`intake.py` 固定 8 题**一次问完**（别一句一轮）；没答完 `propose.py` 会拦。
+2. **先问诊**：`intake.py` 固定 8 题**一次问完**；没答完 `propose.py` 会拦。
 3. **先提案再出片**（不论用户是否要求）：`propose.py` 采样候选 → 用户挑 → `--confirm` 冻结 `work/design.json` → 才允许渲染。纯修复/重渲可跳过并说明原因。
 4. **音频先做**：时间轴由 TTS **实测时长**反推，**绝不按字数估算**。
 5. **每帧是纯函数**：禁 `random`/`time()`，要随机用 `filmkit.hash2/hash3/vnoise`；同一帧号永远同一张图。
-6. **文字落在安全区**：正文 `y ∈ [58, 974]`，字幕带 `y ∈ [872, 1030]`，永不超过 1030。
+6. **文字落在安全区**：正文 `y ∈ [58, 974]`，字幕带 `y ∈ [872, 1030]`。
 7. **原始帧直通**：PIL 帧 → `rawvideo` → libx264（CRF18）；**不要**用 `cv2.VideoWriter` 做中间文件。
 8. **混音用 numpy 采样级叠加**，别用一条 ffmpeg 命令喂上百个输入（Windows 上会非确定性静音）；母带两遍 `loudnorm` 到 -16 LUFS / 真峰 ≤ -1 dBTP。
 9. **声音跟着画面走**：提示点写在 `scenes.py` 的 `cues()` 或 `film.json` 的 `sfx.cues`，画面改了提示点自动跟。
@@ -31,14 +31,14 @@ description: 做中文视频的两条生产线：(A) 素材剪辑 footage——�
 ## 一条命令（推荐主路径）
 
 ```bash
-python <SKILL_DIR>/scripts/make.py next      # 只读：现在到哪一步 + 只该跑的那条命令（省掉自己判断）
+python <SKILL_DIR>/scripts/make.py next      # 只读：现在到哪一步 + 只该跑的那条命令（免判断）
 python <SKILL_DIR>/scripts/make.py new --title "一句话说清这条片子" --lines 6
 #   → 只填 film.json 的 lines[].text（口语旁白 12–40 字）/ sub（字幕 ≤14 字）/ kind
 python <SKILL_DIR>/scripts/make.py auto --brief "题材，时长下限，气质" \
   --set topic:"..." --set duration:at_least_3m --set tone:bright-lively \
   --set voice:female-bright --set music:upbeat     # 一次给全，省往返
 #   → 问答→提案→停（exit 2，打印唯一下一步）；看一眼候选并排图，再：
-python <SKILL_DIR>/scripts/make.py auto --candidate A     # 确认+出片+质检（默认快速档，只回 5~10 行）
+python <SKILL_DIR>/scripts/make.py auto --candidate A     # 确认+出片+质检（默认快速档）
 python <SKILL_DIR>/scripts/make.py verify --review        # 交付前：质检 + 评审包
 #   交付档：加 --full（出片时算 VMAF+ASR，约 +45s）或 verify --strict --full-qa（skipped 也算失败）
 python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照抄 QC 报告的数字）
@@ -84,7 +84,7 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 | 交给人在剪映里改 / 用了外部素材 | [export-handoff.md](references/export-handoff.md) |
 | 音乐卡点 / 动作语言不统一 | [beat-sync.md](references/beat-sync.md) |
 | 终检/回执/原生入口/受控修改 | [final-review.md](references/final-review.md) · [review-loop.md](references/review-loop.md) · [native-entry.md](references/native-entry.md) · [change-experiment.md](references/change-experiment.md) |
-| 字幕按词折行 / cue 打到某个词 / 词级异常 | [word-timeline.md](references/word-timeline.md) |
+| 词级折行 / cue 打词 / words=false 的旁白锚点 | [word-timeline.md](references/word-timeline.md) · [narration-anchors.md](references/narration-anchors.md) |
 | 改了字段不知道要重跑什么 | [change-impact.md](references/change-impact.md) |
 | 怪问题（抖动/音轨断/字幕丢/越跑越慢） | [pitfalls.md](references/pitfalls.md) |
 | 确认这台机器能不能跑 / 换机 / 排期估算 | [machine-facts.md](references/machine-facts.md) |

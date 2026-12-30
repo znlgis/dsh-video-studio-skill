@@ -1,3 +1,32 @@
+## 4.8.1 — 背景静态环境光配方与课程线工作流沉淀（2026-12-30）
+
+> 来源：课程仓 learn-gis-with-ai 1-03 单集交付会话（30 分钟长片、15 镜、55,274 帧）的两轮实测反馈沉淀。判据/阈值零改动，唯一代码变更是 G20 `bg_cycle` 告警文案的处置建议升级。
+
+### 修复（背景闪动专题，承接 4.8.0 检测侧）
+
+- **`qa_frames._bg_cycle_warnings` 处置建议升级（判据不动）**：4.8.0 只报“背景在闪”，修复配方留在项目侧摸索。课程线实测确认：命中 `bg_cycle` 后“错开周期/降幅度”不可靠（实测整屏亮度摆幅 23.55 级、帧步进峰值 2.79、`(t*f)%1.0` 取模回绕处单帧瞬跳 22.47 级，仍被读成呼吸），**静止预烘焙**是唯一干净解法。告警文案改为首选“时间平均后静止预烘焙”，并写明静态化后 flatFilm/低活动度告警属预期权衡、不要为过 G20 把扫光加回来。
+- **scene-authoring.md 新增 §12「背景环境光：静态预烘焙」**：症状签名（量化三特征表）、可复制配方（`_static_glow()`：光带按相位时间平均 Σ amp/N·exp(…)、低分辨率烘一次缓存、`ImageChops.add` 恒定叠加；保均值亮度与色调、纯函数不变）、局部脉冲收敛口径（`16+3*pulse(t,1.8)`）、成片级验收法（ffmpeg 抽纯背景条逐帧亮度：范围 ≤0.05 级 / 帧步进 ≤0.01 级判“已消除”；对照旧版 1.08/2.79/22.47 分层）、**权衡条款**（静态化后 `motion_health` flatFilm/死时间/冻结×有声转 advisory 是“删掉假运动”的正确结果——旧版 G20 达标本就靠背景呼吸；正确收口=内容动效承担运动感+签核 note 显式接受+独立评审实测像素差 0 为证）。
+- **aesthetic-rules.md Q4 处置口径**：`bg_cycle` 命中后首选静止预烘焙（指向 §12 配方）；G20 flatFilm 属预期权衡，不是把扫光加回来的理由。
+- **pitfalls.md 反模式 #18**（17→18 条）：靠给整屏背景叠逐帧扫光带“制造运动感”——`flicker`/`motion_health` 全绿而人眼看着闪，附修复与验收路径。
+- **frame-qa.md §7.2 边界**：`bg_cycle` 与 `motion_health` 是同一现象两面；静态化后以前者 `ok`、后者 flatFilm 告警为预期终态。
+- **machine-facts.md 实测行**：背景静态化收益——55,274 帧 ×8 jobs 墙钟 520s→282s、成片码率 2.94→0.61 Mbps（静态暗底熵低，VMAF 仍 97+）。
+
+### 新增（课程线会话验证的工作流）
+
+- **references/narration-anchors.md**：`words=false`（复用逐句 TTS 缓存、无词级时间戳）时让自写渲染器阶段切换/音效 cue 逐短语贴嘴的一次性 ASR 对齐工作流——faster-whisper 词级时间戳（含 `transcribe(路径)` 在新版 PyAV 下 `metadata_errors` TypeError 的 ffmpeg→float32 数组绕法，与 qaasr.py 同源）、短语模糊匹配（数字/专名时间戳缺失的滑窗兜底+人工手填口径）、锚点表内嵌 scenes.py 保持纯函数、`_CUE_SPEC` 按锚点键声明使“画面改了提示点自动跟”（铁律 9；实测 G9 同步实判 233/233）。SKILL.md 目录与 README 清单同步登记（references 34→35 篇）。
+- **review-loop.md §8.5「签核与闭环终态」**：accept 写 gates/QC → 回执 `GATES_STATE_CHANGED`/`QC_REPORT_CHANGED` 自伤 stale 的收口序（QA→review→prepare→评审→score→accept→status）；已 stale 的正规收口（`prepare --reset-loop` 重发终态模板+旧结论原样回填 body、loop 块用新模板，不重评不改分数，审计链进 history/）；封装脚本两个实测陷阱——`score --refresh-r1` 内部裸参数重跑 review（漏 `--scenes` 打翻指纹/账本，封装层默认别开）、reviewloop `film` 路径必须与发放时同源（派生剧本在 work/ 下时不传会假报 `INPUTS_CHANGED_AFTER_REVIEW`）。
+- **quality-gates.md G0 探针纪律**：机制/因果类断言（“缓冲会自相交”“点判断会矛盾”）先对真实数据跑只读探针（记录 shapely/GEOS/pyproj/GDAL 本机版本），复现到的数字与现象才允许上屏；未复现的断言不得写成“实测”，改等价演示或注明“通用风险+环境版本”。附反例（本机未复现缓冲自交 → 改为 buffer(0) vs make_valid 差异演示后评审放行）。
+
+### 工程
+
+- SKILL.md 常驻预算（4200 token）通过目录行合并与措辞压缩腾出空间，未调预算上限；README.en.md 的 references 计数顺带修正（30→35，此前已漂移）。
+
+### 验证结果
+
+- `python tools/ci_check.py -v`：**18/18 PASS**；`python -m ruff check .`：All checks passed!
+- `python skills/video-studio/scripts/qa_frames.py --selftest`：28 PASS / 0 FAIL（bg_cycle 判据未动，仅文案）；`python skills/video-studio/scripts/selfcheck.py`：150 条不变。
+- 课程线实证：1-03 成片重渲（静态背景版）7 个区段纯背景条逐帧亮度范围 0.00 级、帧步进 ≤0.0064 级；完整 QA pass 19/fail 2（G20、G21 均 advisory）/skipped 5；独立终检两轮（加权 86.41→静态版重评 84.41）0 阻断；五闸签核、reviewloop `scored-pass/matches=True`。
+
 ## 4.8.0 — 背景周期扫光/呼吸闪动检测（2026-12-30）
 
 ### 修复
