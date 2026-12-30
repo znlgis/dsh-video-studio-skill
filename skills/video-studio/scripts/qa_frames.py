@@ -1465,6 +1465,18 @@ PRE_FREEZE_FRACS = (0.25, 0.50, 0.75)
 PRE_FREEZE_GAP_S = 0.8         # 两帧相隔：过短会被入场动画误判成"在动"，过长会跨过整段入场
 PRE_FREEZE_EPS = 1.5           # 两帧最活跃 8x8 块平均变化 <= 此值 -> 静止候选（与 FLAT_DRIFT_EPS 同源）
 
+# 背景扫光/呼吸（整屏周期明暗）：单帧闪烁判据（flicker）只看孤立尖峰，运动健康只看
+# 平均活动度，两者都会放过「整片背景随 2~10 s 周期缓慢起伏」的扫光/呼吸层。
+# 判据：160x90 灰度每帧均值去趋势后，周期 0.8~10 s 内最强谱峰能量占比 >= 0.35，
+# 且该分量引起的亮度摆幅 >= 0.035（约 9/255 灰度），持续片段 >= 2 个周期。
+# 只做 advisory warning（不改 errors/退出码）；短于 2 个周期的片子直接跳过。
+BG_CYCLE_MIN_S = 0.8
+BG_CYCLE_MAX_S = 10.0
+BG_CYCLE_PEAK_FRAC = 0.35
+BG_CYCLE_AMP = 0.035
+BG_CYCLE_MIN_SAMPLES = 60
+BG_CYCLE_SPLIT_S = 20.0        # 长片按 20 s 窗滑检，只报最差窗，避免转场/静默拉低全局谱
+
 
 def _scan_motion(path, w=SAMPLE_W, h=SAMPLE_H, fps=None, block=FLICKER_BLOCK):
     """一次流式解码量"运动"：返回 dict（steps / bsteps / backs / means / stds / drift / align / fps）。
@@ -1687,6 +1699,111 @@ def motion_health(steps, drift, means, fps, *, duration=None, cuts=None, blacks=
         out["flat_reason"] = ("全片平均活动度 %.2f < %.1f 且硬切密度 %.1f/min < %.1f"
                               % (mean_act, flat_mean, density, flat_cut_rate))
     return out
+
+
+def bg_cycle_check(means, fps, *, min_s=BG_CYCLE_MIN_S, max_s=BG_CYCLE_MAX_S,
+                   peak_frac=BG_CYCLE_PEAK_FRAC, amp_min=BG_CYCLE_AMP,
+                   min_samples=BG_CYCLE_MIN_SAMPLES, split_s=BG_CYCLE_SPLIT_S):
+    """纯函数：整屏背景周期性扫光/呼吸闪动检测（advisory）。
+
+    只看 160x90 逐帧平均亮度 means（0..1）：先线性去趋势，再在 [min_s, max_s] 周期内
+    找最强 rFFT 谱峰。命中条件（全部满足）：
+      * 样本数 >= min_samples（至少 2 个最长周期，短片不判）；
+      * 主峰能量占去趋势后总能量（排除 DC）>= peak_frac；
+      * 该频率重构分量的峰峰值 >= amp_min（0..1 归一化亮度，0.035 ≈ 9/255）。
+    长片按 split_s 秒滑窗（50% 重叠）取幅度最大的窗，避免片头转场/静音段稀释。
+
+    返回 {judged, status: ok|warn|skipped, period_s, amplitude, peak_frac,
+          t0, t1, detail}。只是启发式告警：正常内容本身的低频明暗变化也会命中，
+    人工复核后可按设计接受；不产生 error、不改退出码。
+    """
+    m = np.asarray(means, dtype=np.float64)
+    n = int(len(m))
+    use_fps = float(fps) if fps and math.isfinite(float(fps)) and float(fps) > 0 else FPS_FALLBACK
+    if n < int(min_samples) or n < int(round(float(min_s) * use_fps * 2.0)):
+        return dict(judged=False, status="skipped", period_s=None, amplitude=None,
+                    peak_frac=None, t0=None, t1=None,
+                    detail="片长 %.2fs 不足 2 个检测周期（%.1f–%.1fs），不做背景周期判定"
+                           % (n / use_fps, float(min_s), float(max_s)))
+    # 滑窗：按 split_s 秒、50% 重叠；短片一个窗
+    win = max(1, int(round(float(split_s) * use_fps)))
+    if n <= win:
+        windows = [(0, n)]
+    else:
+        step = max(1, win // 2)
+        starts = list(range(0, max(1, n - win + 1), step))
+        if starts[-1] != n - win:
+            starts.append(n - win)
+        windows = [(s, min(n, s + win)) for s in starts]
+    best = None
+    for a, b in windows:
+        seg = m[a:b]
+        k = int(len(seg))
+        if k < int(min_samples):
+            continue
+        t = np.arange(k, dtype=np.float64) / use_fps
+        # 线性去趋势：消掉缓慢单调漂移（不是周期性扫光）
+        A = np.column_stack([t, np.ones(k)])
+        coef, *_ = np.linalg.lstsq(A, seg, rcond=None)
+        det = seg - A @ coef
+        if not np.any(np.isfinite(det)):
+            continue
+        spec = np.fft.rfft(det)
+        freqs = np.fft.rfftfreq(k, d=1.0 / use_fps)
+        power = np.abs(spec) ** 2
+        lo = 1.0 / float(max_s)
+        hi = 1.0 / float(min_s)
+        band = (freqs >= lo) & (freqs <= hi)
+        tot = float(power[1:].sum())
+        if tot <= 1e-12:
+            # 完全线性/恒定：去趋势后无能量 = 无周期波动（ok，不是 skipped）
+            if best is None:
+                best = dict(judged=True, period_s=None, amplitude=0.0, peak_frac=0.0,
+                            t0=round(a / use_fps, 2), t1=round(b / use_fps, 2))
+            continue
+        idxs = np.where(band)[0]
+        if idxs.size == 0:
+            continue
+        ip = int(idxs[int(np.argmax(power[idxs]))])
+        pf = float(power[ip] / tot)
+        # 用该频率的正弦分量幅度估摆幅：2*|X[k]|/N，正弦峰峰 = 2*amp = 4*|X[k]|/N
+        seg_bin = float(2.0 * np.abs(spec[ip]) / k)
+        amp = seg_bin * 2.0
+        cand = dict(judged=True, period_s=round(float(1.0 / freqs[ip]), 3),
+                    amplitude=round(float(amp), 4), peak_frac=round(pf, 3),
+                    t0=round(a / use_fps, 2), t1=round(b / use_fps, 2))
+        if best is None or cand["amplitude"] > best["amplitude"]:
+            best = cand
+    if best is None:
+        return dict(judged=False, status="skipped", period_s=None, amplitude=None,
+                    peak_frac=None, t0=None, t1=None, detail="没有可判定的亮度窗")
+    if best.get("period_s") is None:
+        best.update(status="ok", period_s=None, amplitude=0.0, peak_frac=0.0,
+                    detail="去趋势后无周期亮度能量（线性漂移/恒定画面不判背景闪动）")
+        return best
+    hit = bool(best["peak_frac"] >= float(peak_frac) and best["amplitude"] >= float(amp_min))
+    best["status"] = "warn" if hit else "ok"
+    best["detail"] = ("最可疑窗 %.2f–%.2fs：主周期 %.2fs，亮度摆幅 %.3f（≈%.1f/255），"
+                      "主峰能量占比 %.2f（阈值：周期 %.1f–%.1fs / 幅度 %.3f / 占比 %.2f）"
+                      % (best["t0"], best["t1"], best["period_s"], best["amplitude"],
+                         best["amplitude"] * 255.0, best["peak_frac"],
+                         float(min_s), float(max_s), float(amp_min), float(peak_frac)))
+    if hit:
+        best["detail"] = ("疑似背景扫光/呼吸闪动：" + best["detail"]
+                           + "——整屏亮度按周期起伏；检查是否叠加了全屏多层扫光带/点阵/扫描线")
+    return best
+
+
+def _bg_cycle_warnings(bg):
+    """把 bg_cycle_check 结果翻成一条 advisory warning（不产生 error）。"""
+    if not isinstance(bg, dict) or bg.get("status") != "warn":
+        return []
+    return [
+        "背景周期闪动（扫光/呼吸）：%s；反复叠加的整屏扫光层会被读成背景在闪，"
+        "建议去掉点阵/扫描线/高频分量、把强度降到 10%% 量级并错开各光带周期，"
+        "或改为静止预烘焙背景（见 references/aesthetic-rules.md Q4）"
+        % (bg.get("detail") or "")
+    ]
 
 
 def _motion_warnings(mh, *, static_max_s=MOTION_STATIC_MAX_S):
@@ -2259,7 +2376,10 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
                                      transition_windows=transition_windows)
             _fr = freeze_runs(_sm["steps"], fps, blacks=blacks)
             _fz = classify_freeze(_fr, loud)
+            _bg = bg_cycle_check(_sm["means"], fps)
             for _w in _motion_warnings(_mh):
+                warnings.append(_w)
+            for _w in _bg_cycle_warnings(_bg):
                 warnings.append(_w)
             if _ff.get("status") == "empty":
                 warnings.append("首帧空窗：%s" % _ff.get("detail"))
@@ -2295,6 +2415,7 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
                                                     if not c.get("expected")
                                                     and not c.get("at_transition"))},
                 "freeze_audio": _fz,
+                "bg_cycle": _bg,
             }
         except Exception as e:                  # noqa: BLE001 —— 新增判据不能拖垮既有深检
             warnings.append("新增运动/首帧/冻结判据执行失败（本次没查，不影响既有结论）：%s" % e)
@@ -2306,6 +2427,7 @@ def report(film, *, cues_json=None, shots_json=None, expect_duration=None,
             "first_frame": _skip("本次关闭（motion_scan=False）"),
             "flash_colors": dict(_skip("本次关闭（motion_scan=False）"), candidates=[], count=0),
             "freeze_audio": dict(_skip("本次关闭（motion_scan=False）"), runs=[], strong=[]),
+            "bg_cycle": _skip("本次关闭（motion_scan=False）"),
         }
 
     rep = {"flicker": flicker, "flicker_shot_cut": cut_downgraded,
@@ -3362,8 +3484,19 @@ def selftest() -> int:
                 return False, "无声冻结应为 warning/silent：%r" % cf_s
             if cf_u["runs"][0]["audio"] != "unknown" or cf_u["strong"]:
                 return False, "无响度曲线应记 unknown 且不升级：%r" % cf_u
+            # 背景周期扫光/呼吸：注入 5 s 周期正弦 -> warn；平缓无周期片 -> ok；短片 -> skipped
+            tt = np.arange(n) / fps
+            m_bg = 0.35 + 0.06 * np.sin(2.0 * math.pi * tt / 5.0)
+            bg = bg_cycle_check(m_bg, fps)
+            if bg.get("status") != "warn" or abs(float(bg.get("period_s") or 0) - 5.0) > 0.4:
+                return False, "5 s 周期背景扫光未命中：%r" % (bg,)
+            m_ok = 0.35 + 0.05 * np.linspace(0.0, 1.0, n)
+            if bg_cycle_check(m_ok, fps).get("status") != "ok":
+                return False, "无周期线性漂移被误判成扫光：%r" % (bg_cycle_check(m_ok, fps),)
+            if bg_cycle_check(m_bg[:30], fps).get("status") != "skipped":
+                return False, "短片没有 skipped：%r" % (bg_cycle_check(m_bg[:30], fps),)
             return True, ("正常/静止/死区/硬切/冻结起点区分；首帧 4 档；纯色闪 1 处、硬切不误报；"
-                          "冻结有声=error、无声=warning、未知=unknown")
+                          "冻结有声=error、无声=warning、未知=unknown；背景 5s 扫光命中/线性不误报/短片 skipped")
 
         def c_motion_probe():
             """pre_freeze_probe 纯函数：移动镜不报、静止镜报候选、缺 draw_frame -> skipped。"""

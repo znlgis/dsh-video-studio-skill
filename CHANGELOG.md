@@ -1,3 +1,16 @@
+## 4.8.0 — 背景周期扫光/呼吸闪动检测（2026-12-30）
+
+### 修复
+
+- **整屏背景扫光/呼吸型闪动漏检（`qa_frames.py` → G20 advisory）**：`flicker_scan` 只抓孤立单帧尖峰、`motion_health` 只量平均活动度，两层都放过“多条全屏扫光带/漂移点阵/扫描线按 2–10 s 周期叠加”造成的背景明暗起伏。新增纯函数 `bg_cycle_check(means, fps)`：160×90 逐帧均值去趋势后做 rFFT，周期 0.8–10 s 内主峰能量占比 ≥0.35 且摆幅 ≥0.035（≈9/255）判 `warn`；20 s 滑窗取最差窗，长片不被转场稀释；结果写入 `deep.json` 的 `bg_cycle` 字段并生成 advisory warning，接入 G20 汇总（不产生 error、不改退出码；`--no-motion`/`motion_scan=False` 记 skipped）。`aesthetic-rules.md` Q4 增补“不要给整屏背景叠逐帧扫光层、背景保持静态预烘焙”的硬约束；`frame-qa.md` §7.1/7.2/7.4 与 `delivery-gates.md` §8.3 同步。自检并入既有 #146 与 `qa_frames --selftest`（5 s 周期命中 / 线性漂移不误报 / 短片 skipped），条数口径仍为 selfcheck 150 条、qa_frames selftest 28 项。实测 1-02 旧成片 `deep.json` luma：周期 6.67 s、摆幅 0.106（27.1/255）、主峰占比 0.71 → `warn`；正常片：周期 10 s、摆幅 0.009、占比 0.07 → `ok`。
+
+### 验证结果
+
+- `python tools/ci_check.py -v`：**18/18 PASS**；`python -m ruff check .`：**All checks passed!**
+- `python skills/video-studio/scripts/qa_frames.py --selftest`：**28 PASS / 0 FAIL / 0 SKIP**；`python skills/video-studio/scripts/selfcheck.py --case 146`：**PASS**
+- 远程 CI（repo Ubuntu/Windows、skill、web、py39、skill-windows）以 GitHub Actions 实跑为准。
+
+
 ## 4.7.0 — 开源对标 P0/P1 全量落地：参考逆向、素材粗剪、门禁补强、审片真实性、发布矩阵与剧本评审（2026-12-28）
 
 > 依据 2026-12 对标调研（22 个 2026 H2 同类项目，报告见 work/benchmark-2026-12/；落地清单见 docs/OPEN-SOURCE-BENCHMARK-2026-12.md）。全部为借鉴机制后的独立实现，未引入任何外部运行期依赖；新增门禁一律 advisory、不改既有退出码；既有默认路径保持向后兼容。

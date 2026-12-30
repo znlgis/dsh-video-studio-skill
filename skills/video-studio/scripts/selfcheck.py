@@ -6542,12 +6542,17 @@ def t_new_detectors_pure():
     import qatext as QT
     import changecheck as CC
     fps = 30.0
-    n = 180
+    n = 300
     steps = np.full(n, 3.0)
     drift = np.full(n, 3.0)
     means = np.linspace(0.1, 0.6, n)
     mh = QF.motion_health(steps, drift, means, fps, duration=n / fps)
     assert mh.get("judged") and not mh.get("flat_film"), mh
+    tt = np.arange(n) / fps
+    bg = QF.bg_cycle_check(0.35 + 0.06 * np.sin(2.0 * np.pi * tt / 5.0), fps)
+    assert bg.get("status") == "warn" and abs(float(bg.get("period_s") or 0) - 5.0) < 0.4, bg
+    bg_ok = QF.bg_cycle_check(0.35 + 0.05 * np.linspace(0.0, 1.0, n), fps)
+    assert bg_ok.get("status") == "ok", bg_ok
     ff = QF.first_frame_check(means, fps)
     assert ff.get("judged") and ff.get("status") == "pass", ff
     dark = QF.first_frame_check(np.zeros(n), fps)

@@ -3928,7 +3928,8 @@ def _qa_motion_gates(lg, deep, tl):
     if isinstance(mh, dict) and mh.get("judged"):
         _strong = (fa or {}).get("strong") if isinstance(fa, dict) else None
         _allw = [str(x) for x in (deep.get("warnings") or [])]
-        _mw = [w for w in _allw if ("运动健康" in w or "冻结" in w or "纯色闪" in w)]
+        _mw = [w for w in _allw if ("运动健康" in w or "冻结" in w or "纯色闪" in w
+                                    or "背景周期闪动" in w)]
         _md = ("均值 %.3f / 前5s峰 %.2f / 最长静止 %.2fs / 死时间 %.2fs / 硬切 %.1f/min%s"
                % (float(mh.get("mean_activity") or 0), float(mh.get("first_5s_peak") or 0),
                   float(mh.get("max_static_s") or 0), float(mh.get("dead_time_s") or 0),
@@ -3939,7 +3940,8 @@ def _qa_motion_gates(lg, deep, tl):
             if _mw:
                 _md += "；" + "；".join(_mw[:3])
             lg.fail("G20", "运动健康 / 冻结×有声", _md,
-                    extra={"remedy": "按 work/qa/deep.json 的 motion_health / freeze_audio 补运动或调 hold；advisory 不阻断成片"})
+                    extra={"remedy": "按 work/qa/deep.json 的 motion_health / freeze_audio / bg_cycle "
+                                     "补运动、调 hold 或收敛整屏扫光层；advisory 不阻断成片"})
             for _w in _mw[:6]:
                 print("   [WARN][G20]", _w)
             for _s in (_strong or [])[:4]:

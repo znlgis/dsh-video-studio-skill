@@ -744,6 +744,7 @@ S.event(0.62, 'ring',   {});           // 纯装饰事件：用通用名，不�
 | `first_frame` | `{judged, status: pass|fade_in|dark_open|empty, t0_luma, dark_run_s, near_black, fade_in_likely, empty, detail}` | 近黑 `<0.045`；≤0.7 s 判淡入（项目片头 0.5 s 淡入不误报）；0.7–1.0 s `dark_open`；>1.0 s `empty`（warning） |
 | `flash_colors` | `{judged, candidates: [{t, step, back, std, luma, kind, expected, at_transition}], count, unexplained}` | 单帧近纯色：块峰值差≥20、`backs`≤10（回到原位）、帧内 std≤12、亮度不在近黑/近白。已登记视觉事件/转场窗口内标 `expected`/`at_transition` |
 | `freeze_audio` | `{judged, runs: [{t0,t1,dur,audio: active|silent|unknown,severity: error|warning,active_windows,...,note}], strong, warnings}` | 冻结 = 平均帧差≤0.25 连续≥1.2 s；与响度曲线（0.1 s 窗，> -45 近似 LUFS 算有声）求交：有声 → `severity=error`（warning 文案带 **【强】** 前缀），无声 → warning；无响度曲线 → `unknown`+warning |
+| `bg_cycle` | `{judged, status: ok|warn|skipped, period_s, amplitude, peak_frac, t0, t1, detail}` | 背景扫光/呼吸：160×90 逐帧均值线性去趋势后，周期 0.8–10 s 内最强谱峰占比 ≥0.35 且重构摆幅 ≥0.035（≈9/255）；`warn` 只进 warnings 并被 G20 汇总 |
 
 ### 7.2 判据口径与已知边界
 
@@ -754,6 +755,11 @@ S.event(0.62, 'ring',   {});           // 纯装饰事件：用通用名，不�
 - **冻结×有声不进 errors**：新增判据保持 advisory（G20 记账，见 delivery-gates.md）。`freeze_audio.strong`
   给出 `severity=error` 的强信号；上层要阻断时读它。
 - **冻结/死区与近黑空窗重叠的段不计**：空窗已由 G8/G9 的 error 覆盖，避免重复告警。
+- **背景周期闪动（`bg_cycle`）与单帧闪烁/运动健康的边界**：`flicker` 只抓孤立单帧尖峰，
+  `motion_health` 只量平均活动度——两者都会放过“整屏背景按 2–10 s 周期缓慢明暗起伏”的
+  多层扫光带/点阵/扫描线叠加。`bg_cycle_check()` 对逐帧均值做去趋势 rFFT，命中只写 warning、
+  不产生 error、不改退出码；它是启发式告警（正常内容自身的低频明暗变化也可能命中），
+  人工复核后可按设计接受或改掉全屏扫光层（见 aesthetic-rules.md Q4）。
 - **`--no-motion`**：跳过全部新增判据（对应字段记 `skipped`）；旧字段/退出码完全不变。
 - **`report(..., motion_scan=False)`**：模块 API 同义开关。
 
@@ -785,5 +791,5 @@ for w in rep.get("warnings") or []:
 
 `python qa_frames.py --selftest` 现为 28 项（新增：运动健康/首帧/纯色闪/冻结联判纯函数、母版前静止
 探针、运动/首帧/冻结×有声/纯色闪端到端），含冻结+有声 → strong 且不进 errors、全静止片 flatFilm+weak、
-纯色闪 1 条进去重归因 warning、`motion_scan=False` 记 skipped 等断言。
-
+纯色闪 1 条进去重归因 warning、`motion_scan=False` 记 skipped，以及背景 5 s 周期扫光命中 /
+线性漂移不误报 / 短片 skipped 等断言。

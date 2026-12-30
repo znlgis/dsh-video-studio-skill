@@ -624,9 +624,9 @@ python scripts/changecheck.py --before work/src.mp4 --after out/film.mp4 \
 
 ### 8.3 G20 运动健康 / 纯色闪 / 冻结×有声（`qa_frames.report` 新字段）
 
-读 `deep.json` 的 `motion_health` / `flash_colors` / `freeze_audio`：`motion_health.flat_film`、
-`flash_colors.unexplained>0`、`freeze_audio.strong` 非空 → advisory fail；纯 warning 的 `hook`/`dead_runs`
-等只进 detail。`--no-motion` 时这些字段为 `skipped`，G20 必须记 skipped（不能当 pass）。
+读 `deep.json` 的 `motion_health` / `flash_colors` / `freeze_audio` / `bg_cycle`：`motion_health.flat_film`、
+`flash_colors.unexplained>0`、`freeze_audio.strong` 非空、`bg_cycle.status=warn`（或 warnings 含
+「背景周期闪动」）→ advisory fail；纯 warning 的 `hook`/`dead_runs` 等只进 detail。`--no-motion` 时这些字段为 `skipped`，G20 必须记 skipped（不能当 pass）。
 
 ### 8.4 G21 屏幕文字真实性与可读性（`qatext.audit_scan`，P0-4）
 
@@ -672,4 +672,3 @@ python scripts/qavmaf.py --film out/film.mp4 --timeline work/timeline.json \
 - 逐帧最差与分位：`vmaf.worst_frames`（升序最多 8 条，含 `i/t/frame/vmaf`）、`vmaf.p1/p5/p10`。
 - **非有限指标拒绝**：`_read_vmaf` 把 NaN/inf 逐帧分数记 `nonfinite_frames/nonfinite_at`，`report`
   直接判 fail 并写 errors（不再可能出现"NaN 比较恒 False → pass"）。
-
