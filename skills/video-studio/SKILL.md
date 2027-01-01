@@ -68,8 +68,8 @@ python <SKILL_DIR>/scripts/make.py report                 # 交付摘要（照�
 | 有素材要剪 / 分诊拿不准 / 素材太少或下载失败 | [footage.md](references/footage.md) |
 | 素材+图文混合 / 要不要调色 / 叠加占比 | [hybrid-overlay.md](references/hybrid-overlay.md) |
 | 出提案 / 换方向 / 手改 design 重绑 / 候选怎么选 | [proposal.md](references/proposal.md) |
-| 定外观（配色/字体/母题/转场/字幕/版式轮换） | [appearance.md](references/appearance.md) |
-| 场景类型怎么选 / 改 scenes.py / 要不要 web 引擎 | [scene-grammar.md](references/scene-grammar.md) |
+| 定外观（rich 默认/环境光/章节色/配色/母题/转场/字幕/版式） | [appearance.md](references/appearance.md) |
+| 场景类型怎么选（15 类含 5 富场景）/ 改 scenes.py / 要不要 web | [scene-grammar.md](references/scene-grammar.md) |
 | 写自己的渲染器 / 构图 / 超采样 / Canvas | [scene-authoring.md](references/scene-authoring.md) |
 | 八阶段细节 / 契约 JSON / 批量·预览·run-id | [pipeline.md](references/pipeline.md) |
 | 声音设计 / 混音链 / 提示点 / 配乐 / 音效 | [audio.md](references/audio.md) |

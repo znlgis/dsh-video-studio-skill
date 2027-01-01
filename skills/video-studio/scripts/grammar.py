@@ -28,7 +28,8 @@ import re
 # ============================================================================
 
 SCENE_TYPES = ("hero", "chapter", "stat", "chart", "compare",
-               "process", "quote", "list", "statement", "outro")
+               "process", "quote", "list", "statement", "outro",
+               "showcase", "gallery", "ui_mock", "node_graph", "timeline")
 
 SCENE_LABELS = {
     "hero": "封面",
@@ -41,6 +42,11 @@ SCENE_LABELS = {
     "list": "要点列表",
     "statement": "金句",
     "outro": "收尾",
+    "showcase": "主视觉图文",
+    "gallery": "多图画廊",
+    "ui_mock": "界面演示",
+    "node_graph": "节点关系",
+    "timeline": "时间轴",
 }
 
 # 最短段长（秒）：低于它动画演不完，必须按 DOWNGRADE 降级。
@@ -57,6 +63,11 @@ MIN_DUR = {
     "list": 3.0,
     "statement": 2.6,
     "outro": 2.4,
+    "showcase": 3.4,
+    "gallery": 3.8,
+    "ui_mock": 3.8,
+    "node_graph": 4.0,
+    "timeline": 4.0,
 }
 
 # 段太短时的降级目标（键必须都在 SCENE_TYPES 里）
@@ -71,6 +82,11 @@ DOWNGRADE = {
     "list": "statement",
     "statement": "statement",
     "outro": "statement",
+    "showcase": "list",
+    "gallery": "list",
+    "ui_mock": "list",
+    "node_graph": "list",
+    "timeline": "list",
 }
 
 # 连续同类型最多几段（超出换下一个候选，防三连 list 的"复制粘贴感"）
@@ -257,6 +273,23 @@ def score_types(line, idx, total, dur, chapter, prev_chapter, prev_types):
     if n_items >= 3:
         add("list", 5.0, "items>=3")
 
+    _media = line.get("media") or line.get("image") or line.get("images")
+    _item_media = [x for x in (line.get("items") or [])
+                   if isinstance(x, dict) and (x.get("media") or x.get("image") or x.get("images"))]
+    if _media or _item_media:
+        _mcount = max(len(_media) if isinstance(_media, (list, tuple)) else (1 if _media else 0),
+                      len(_item_media))
+        if _mcount >= 2:
+            add("gallery", 6.0, "媒体素材 >=2")
+        else:
+            add("showcase", 6.0, "有 media / image 素材")
+    if line.get("ui") or line.get("mock") or line.get("panel"):
+        add("ui_mock", 6.0, "有 ui/mock 界面描述")
+    if line.get("nodes") or line.get("edges") or line.get("graph"):
+        add("node_graph", 6.0, "有 nodes/edges 关系数据")
+    if line.get("timeline") or line.get("milestones"):
+        add("timeline", 6.0, "有 timeline/milestones 时间轴数据")
+
     # ---- 关键词 / 内容形态（比字段弱，且互相竞争） ----
     # 关键：关键词命中的类型，必须真的能承载这段内容。比如"含对比词"但只有 2 条 items，
     # 画成左右双栏就是空栏；所以 compare/process/chart 都要求条目数够。
@@ -374,7 +407,9 @@ def derive_stats(line, limit=3):
     for s in (line.get("stats") or []):
         if isinstance(s, dict) and s.get("value") is not None:
             got.append({"value": s.get("value"), "unit": str(s.get("unit") or ""),
-                        "label": str(s.get("label") or ""), "note": str(s.get("note") or "")})
+                        "label": str(s.get("label") or ""), "note": str(s.get("note") or ""),
+                        "delta": str(s.get("delta") or ""),
+                        "trend": str(s.get("trend") or "")})
     if got:
         return got[:limit]
     hit = extract_number(_text_of(line))
@@ -467,6 +502,56 @@ def derive_quote(line):
     return txt, by
 
 
+def _downgrade_items(scene):
+    """Derive list items when a rich/compare scene is downgraded to list (short segment)."""
+    out = []
+    sides = scene.get("sides")
+    if isinstance(sides, dict):
+        for side in ("left", "right"):
+            blk = sides.get(side) or {}
+            head = str(blk.get("head") or "").strip()
+            for it in (blk.get("items") or []):
+                txt = str(it.get("text") if isinstance(it, dict) else it).strip()
+                if txt:
+                    out.append({"text": (head + "：" + txt) if head else txt})
+    if not out:
+        for key in ("timeline", "milestones"):
+            for it in (scene.get(key) or []):
+                if isinstance(it, dict):
+                    label = str(it.get("label") or it.get("text") or "").strip()
+                    when = str(it.get("time") or "").strip()
+                    if label:
+                        out.append({"text": ((when + " · ") if when else "") + label})
+                elif str(it).strip():
+                    out.append({"text": str(it).strip()})
+            if out:
+                break
+    if not out:
+        for it in (scene.get("nodes") or []):
+            if isinstance(it, dict):
+                txt = str(it.get("label") or it.get("text") or it.get("id") or "").strip()
+                if txt:
+                    out.append({"text": txt})
+            elif str(it).strip():
+                out.append({"text": str(it).strip()})
+    if not out:
+        ui = scene.get("ui") or scene.get("mock") or scene.get("panel")
+        if isinstance(ui, dict):
+            for row in (ui.get("lines") or ui.get("rows") or ui.get("tabs") or []):
+                txt = str(row.get("text") if isinstance(row, dict) else row).strip()
+                if txt:
+                    out.append({"text": txt})
+    if not out:
+        for it in (scene.get("media") or scene.get("images") or []):
+            if isinstance(it, dict):
+                txt = str(it.get("caption") or it.get("label") or it.get("alt") or it.get("path") or "").strip()
+            else:
+                txt = str(it).strip()
+            if txt:
+                out.append({"text": txt})
+    return out[:6]
+
+
 # ============================================================================
 # 七、分镜表（timeline 的 scenes 上就地补字段）
 # ============================================================================
@@ -526,6 +611,14 @@ def plan_scenes(scenes, script=None, plan=None):
         if downgraded:
             why = list(why) + ["段长 %.2fs < %.1fs，降级 %s -> %s"
                                % (dur, float(MIN_DUR.get(raw_type, 2.6)), raw_type, stype)]
+            # 2027-01: rich scenes downgrade to list, but their payload (sides/timeline/
+            # nodes/media/ui) is not in items[]; without this the list drawer shows a
+            # title and an empty body. Derive items[] from the original payload once.
+            if stype == "list" and not (s.get("items") or []):
+                _derived = _downgrade_items(s)
+                if _derived:
+                    s["items"] = _derived
+                    why.append("降级时把原 %s 素材转成 %d 条 items" % (raw_type, len(_derived)))
         k = counter.get(stype, 0)
         counter[stype] = k + 1
         variant = variant_of(stype, chapter, k, prev_variant.get(stype))

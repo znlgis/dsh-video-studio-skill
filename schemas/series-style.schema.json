@@ -763,6 +763,44 @@
         "none"
        ]
       },
+      "scene_style": {
+       "type": "string",
+       "enum": [
+        "calm",
+        "rich"
+       ],
+       "description": "场景风格（可选，缺省 calm 以兼容旧设计；采样器默认 rich）。rich = 环境柔光 + 5 类富场景 + 章节配色；默认 motif 仍是 plain（不画装饰细线）。"
+      },
+      "ambient": {
+       "type": "object",
+       "additionalProperties": false,
+       "description": "环境光（仅 scene_style=rich 时生效）。",
+       "properties": {
+        "enabled": {
+         "type": "boolean"
+        },
+        "strength": {
+         "type": "string",
+         "enum": [
+          "off",
+          "low",
+          "medium",
+          "high"
+         ]
+        },
+        "chapter_hue_shift": {
+         "type": "number",
+         "minimum": -40,
+         "maximum": 40
+        }
+       }
+      },
+      "chapter_accents": {
+       "anyOf": [
+        {"type": "null"},
+        {"type": "array", "items": {"type": "string", "pattern": "^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$"}}
+       ]
+      },
       "layout_cycle": {
        "type": "array",
        "minItems": 2,

@@ -30,7 +30,11 @@
 （实测过 11 个静默失效的旋钮：`voice` 写字符串时 map/jitter 全失效、`pan` 对立体声配方无效……
 每个都"配置生效、画面不动"，且不报错。设计层改成一律报错，这类问题在 `--lint` 就暴露。）
 
-## 1.5 默认长什么样（素净 / 无细线 / 不抖）
+## 1.5 默认长什么样（4.9.0 起：rich 富视觉 / 无细线 / 不抖）
+
+> **4.9.0 默认 `visual.scene_style = "rich"`**：低干扰环境柔光（`visual.ambient.enabled` / `strength` 取 off/low/medium/high（默认 low）/ `chapter_hue_shift` 每章旋转柔光色相 -40..40）+ 5 类富场景 + 章节配色（`visual.chapter_accents`）。默认母题仍是 `plain`（不画装饰细线）；`stat` 增加 `delta`/`trend` 涨跌胶囊，`compare` 双卡片，`list` 行卡/图标/标签/注脚。**回退旧版**：手写 `"scene_style": "calm"`（或 brief 含素净/极简/克制/留白/安静/calm/plain/minimal 时采样器自动回退）即可逐像素沿用旧渲染。
+
+> 以下「素净」条目仍然成立：默认 `motif.kind = plain`、`hud = none`、不推镜（push=0）。
 
 **默认设计不带任何装饰细线，画面也不跟着镜头漂。** 这三条是产品约束，不是审美建议：
 

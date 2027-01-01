@@ -183,6 +183,8 @@ def _scene_chunk_stamp(tl, script, scenes_path, idx, f0, f1, crf, preset, engine
     keep = ("id", "start", "end", "dur", "text", "sub", "midcap", "big", "subtitle",
             "chapter", "kicker", "kind", "type", "tone", "items", "stats", "series",
             "sides", "steps", "quote", "by", "voice", "words_abs",
+            "media", "image", "images", "ui", "mock", "panel", "nodes", "edges",
+            "graph", "timeline", "milestones",
             # ---- 构图字段：draw_frame 按它们选绘制器 / 版式 / 装饰密度 / 相位 ----
             "scene_type", "scene_variant", "scene_decor", "scene_layout", "scene_phase",
             # ---- draw_frame 直接读的其余 scene 字段 ----

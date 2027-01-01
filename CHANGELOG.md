@@ -1,3 +1,41 @@
+## 4.9.0 — 富视觉默认：环境柔光 + 5 类富场景 + 章节配色（2027-01-01）
+
+> 来源：本会话对 376s 五插件宣传片的风格验收（低干扰柔光背景、富场景、章节色变化）。默认从「素净/calm」切到「rich」，旧设计/素净 brief 走 calm 逐像素兼容。
+
+### 默认与设计 DSL
+
+- **`visual.scene_style` 默认 `rich`**：环境柔光 + 5 类富场景 + 章节配色增强；`calm` 回退旧渲染。采样器默认 rich（brief 含「素净/极简/克制/留白/安静/calm/plain/minimal」时自动回落 calm）。默认母题仍是 `plain`（不画装饰细线），富的丰富感不靠细线。
+- **`visual.ambient`**：`enabled` / `strength`（off/low/medium/high，默认 low）/ `chapter_hue_shift`（-40..40，每章旋转柔光色相）。两团很慢的柔光 + 稀疏微尘；letterbox 遮幅保持纯黑（先环境光后贴遮幅）。
+- **`visual.chapter_accents`**：章节强调色轮换列表（hex 字符串数组或 null）；用于章节卡、compare 左栏与富场景强调色，按章节号取模。
+- **5 类新场景 type**：`showcase` 图文主视觉 / `gallery` 多图画廊 / `ui_mock` 界面演示 / `node_graph` 节点关系 / `timeline` 时间轴（`SCENE_TYPES` 10→15，grammar/filmcheck/scenes/schema 四处同步）。字段驱动自动选型：`media/image/images/items[].media` → showcase/gallery；`ui/mock/panel` → ui_mock；`nodes/edges/graph` → node_graph；`timeline/milestones` → timeline。`items[].media` 现也会被识别。
+- **素材槽与字段**：`media: [{path, caption}]`、`items[]` 支持 `media/image/images/path/caption/tag/icon/note/alt` 等；`stats[]` 新增 `delta`/`trend`（up/down/flat）；`ui`/`nodes`/`edges`/`timeline`/`milestones` 行级字段（`schemas/film.schema.json`、`filmcheck` 契约同步）。
+
+### 富风格的旧场景增强（仅 rich；calm/旧设计逐像素不变）
+
+- `stat`：数字上方 `delta`/`trend` 涨跌胶囊（▲绿 / ▼红 / ●强调色）；主统计 `note` 作为口径小字；次要统计追加 delta。
+- `compare`：双栏圆角卡片；左栏章节强调色、右栏用 `accent2`；竖屏上下双卡。
+- `list`：行卡 + 焦点条、`icon` 图标字符、`tag` 胶囊与 `note` 注脚；非 full 版式 `panel_x` 增加 SAFE 夹紧（修复竖屏 bias 推出版心）。
+- `chapter`：大号编号 / kicker / 光带使用章节强调色；环境光色调随 `chapter_hue_shift` 旋转。
+
+### 修复
+
+- **降级丢正文**：`compare/timeline/node_graph/ui_mock/showcase/gallery` 因段长 < `MIN_DUR` 降级为 `list` 时，原字段不在 `items[]`，画面只剩标题。`grammar.plan_scenes` 现调用 `_downgrade_items` 把原 payload 派生为 `items`（并记入 `scene_reason`）。
+- **环境光盖住遮幅**：`_ambient_blend` 移到 letterbox 之前，遮幅保持纯黑、高度恒 40px（selfcheck #71 守住）。
+- **selfcheck #72**：固定 foreground 回归用例显式切回 calm（rich 环境光按设计会缓慢移动）。
+- **schema 排版**：两 schema 按原排版最小增补（diff 仅真实字段，无整文件重排）。
+
+### 文档与版本
+
+- 版本号 4.8.1 → 4.9.0（package.json、README 徽章、docs/compatibility.md）；README.md / README.en.md / marketplace-entry.json 补 rich 默认、calm 回退、新字段与素材槽说明。
+- `references/appearance.md`、`references/scene-grammar.md`、`SKILL.md` 同步 15 类场景与 `visual.scene_style/ambient/chapter_accents` 用法。
+
+### 验证结果
+
+- `python skills/video-studio/scripts/selfcheck.py`：**PASS 148 / FAIL 0 / SKIP 2**（150 条口径不变；#56 追加 rich 默认、calm 回退、新字段 fail-closed 与 5 类场景渲染断言）；#53/#71 重新通过。
+- `python tools/ci_check.py -v`：**18/18 PASS**（含单文件体积、断言条数、文档路径与开关）。
+- `python tools/golden_frames.py --check`：本机 numpy 2.5.5 与基线 2.5.4 不同被工具 skipped（**skipped ≠ 通过**）；calm 路径按代码分支保持逐像素不变。
+- 多题材静帧：`work/demo_rich`（五插件链路 5 段）、`work/demo_launch`（产品发布 7 段，含 showcase/gallery/ui_mock/node_graph/timeline）、`work/demo_data`（数据科普 7 段，含 stat/compare/chart/showcase/timeline）均产出联系表并目检通过。
+
 ## 4.8.1 — 背景静态环境光配方与课程线工作流沉淀（2026-12-30）
 
 > 来源：课程仓 learn-gis-with-ai 1-03 单集交付会话（30 分钟长片、15 镜、55,274 帧）的两轮实测反馈沉淀。判据/阈值零改动，唯一代码变更是 G20 `bg_cycle` 告警文案的处置建议升级。

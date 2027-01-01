@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.8.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.9.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **English | [中文](README.md)**
 
@@ -67,10 +67,20 @@ python <SKILL_DIR>/scripts/propose.py --brief "Three years of LLMs, 30s explaine
 > whose `design_fingerprint` values were **all pairwise distinct**; each batch used 2-3 layouts in
 > `layout_cycle`, with different subtitle size / alignment / plate alpha / radius / family.
 
-What the picture looks like is decided by the **design**, not by which template: 10 composition
-types (hero / statement / list / stat / compare / process / quote / chapter / chart / outro) x
-9 decorative motifs (plain by default, no hairline decoration) x 6 transitions x continuous-hue
-palettes x subtitle styling x per-chapter layout rotation — and every candidate must pass `theme_lint`.
+What the picture looks like is decided by the **design**, not by which template: 15 composition
+types (10 base: hero / statement / list / stat / compare / process / quote / chapter / chart / outro;
+5 rich: showcase / gallery / ui_mock / node_graph / timeline) x 9 decorative motifs (plain by default,
+no hairline decoration) x 6 transitions x continuous-hue palettes x subtitle styling x per-chapter
+layout rotation — and every candidate must pass `theme_lint`.
+
+**Since 4.9.0 the default scene style is rich**: `visual.scene_style` defaults to `rich` — a low-
+interference ambient light (`visual.ambient.enabled / strength / chapter_hue_shift`, default `low`),
+the 5 rich scenes (showcase key visual, gallery, ui_mock, node_graph, timeline) and per-chapter
+accents (`visual.chapter_accents`); `stat` gets delta/trend pills, `compare` gets rounded cards,
+`list` gets row cards/icons/tags/notes. The default motif stays `plain` (no decorative hairlines).
+Set `"scene_style": "calm"` (or use a minimal/plain brief) to fall back to the old renderer.
+Image slots use `media: [{"path": "img/shot.png", "caption": "..."}]`; `ui` / `nodes`+`edges` /
+`timeline` are documented in the film schema and `scene-grammar.md`.
 
 ## Install
 

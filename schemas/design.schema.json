@@ -483,6 +483,48 @@
       "none"
      ]
     },
+    "scene_style": {
+     "type": "string",
+     "enum": [
+      "calm",
+      "rich"
+     ],
+     "description": "场景风格（可选，缺省按 calm 处理以保持旧设计逐像素不变；采样器默认产出 rich）。rich = 环境柔光 + 5 类富场景（showcase/gallery/ui_mock/node_graph/timeline）+ 章节配色增强；calm = 旧版素净渲染，逐像素兼容。默认 motif 仍是 plain（不画装饰细线），rich 的丰富感不靠细线。"
+    },
+    "ambient": {
+     "type": "object",
+     "additionalProperties": false,
+     "description": "环境光（仅在 scene_style=rich 时生效）。两团缓慢移动的柔光 + 稀疏微尘；强度低、无扫描线，黑边（letterbox）不受影响。",
+     "properties": {
+      "enabled": {
+       "type": "boolean",
+       "description": "是否启用环境光（默认 rich 采样启用）"
+      },
+      "strength": {
+       "type": "string",
+       "enum": [
+        "off",
+        "low",
+        "medium",
+        "high"
+       ],
+       "description": "强度档位：off=关，low=默认，medium=更明显，high=发布会氛围"
+      },
+      "chapter_hue_shift": {
+       "type": "number",
+       "minimum": -40,
+       "maximum": 40,
+       "description": "每章把环境光色相旋转多少度（0 = 全片同色）"
+      }
+     }
+    },
+    "chapter_accents": {
+     "anyOf": [
+      {"type": "null"},
+      {"type": "array", "items": {"type": "string", "pattern": "^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$"}}
+     ],
+     "description": "章节强调色轮换列表（可选，如 [\"#39e6ac\",\"#38d6ff\"]）；按章节号取模，用于章节卡、compare 左栏与 rich 场景强调色。不写或 null = 沿用主题 accent。"
+    },
     "layout_cycle": {
      "type": "array",
      "minItems": 2,

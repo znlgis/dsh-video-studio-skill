@@ -436,6 +436,7 @@ def _family_ok():
 # 纯按 0.5625 缩完只剩 ~26px，小于舒适阅读尺寸。档位定义与理由都在 layoutkit 的 profile
 # 注释里（单一真源），这里只读值；横屏 type_scale=1.0，因此对既有画面零影响。
 _TYPE_SCALE = float(getattr(K, "TYPE_SCALE", 1.0))
+_CURRENT_TG = 0.0
 
 # 每次"文字被钳进安全区"都记一笔（文本片段/字号/宽度）。竖屏下它是**诊断表**：
 # 条目多说明该段版式在小画布上挤不下，该改的是版式，不是把字号再调小。
@@ -588,6 +589,21 @@ _PLAIN_LINE = 6
 def _plain(lang):
     """本片是否是「素净」设计（默认）：不画任何装饰细线。"""
     return str(((lang or {}).get("motif") or {}).get("kind") or "") == "plain"
+
+
+def _is_rich(lang):
+    """2027-01 富视觉风格开关（默认：环境柔光 + 富场景 + 章节配色，但默认母题仍是 plain 不画细线）。"""
+    return str((lang or {}).get("scene_style") or "calm") == "rich"
+
+
+def _rich_accent(scene, th, lang):
+    """Rich 风格的章节强调色；calm/旧设计恒为 th['accent']（逐像素兼容）。"""
+    if not _is_rich(lang):
+        return th.get("accent")
+    try:
+        return _rich_chapter_color(scene, th, lang)
+    except Exception:                                    # noqa: BLE001
+        return th.get("accent")
 
 
 def _lw(width, lang):
@@ -1332,6 +1348,73 @@ def _motif_layer(th, lang):
 _PLATE_ORDER = []
 
 
+
+_AMBIENT_SCALE = {"off": 0.0, "low": 0.55, "medium": 0.8, "high": 1.0}
+
+def _ambient_blend(out, th, lang, accent=None, chapter=None):
+    """Rich style only: two huge, very slow colour pools + sparse dust (no stripes/scanlines).
+
+    Deliberately low-amplitude (luma swing <= ~10/255); returns a new image unchanged for calm style.
+    """
+    if str((lang or {}).get("scene_style") or "calm") != "rich":
+        return out
+    am = (lang or {}).get("ambient") or {}
+    if not isinstance(am, dict) or not am.get("enabled"):
+        return out
+    k = _AMBIENT_SCALE.get(str(am.get("strength") or "low"), 0.55)
+    if k <= 0.0:
+        return out
+    tg = float(globals().get("_CURRENT_TG", 0.0) or 0.0)
+    col = accent or th.get("accent") or th.get("accent2") or (56, 214, 255)
+    if isinstance(col, str):
+        try:
+            col = ST._color_of(col, "accent")
+        except Exception:                                # noqa: BLE001
+            col = th.get("accent") or (56, 214, 255)
+    # 2027-01: visual.ambient.chapter_hue_shift -- rotate the light hue per chapter.
+    try:
+        shift = float(am.get("chapter_hue_shift") or 0.0)
+    except (TypeError, ValueError):
+        shift = 0.0
+    if shift:
+        try:
+            import colorsys
+            ch = 0 if chapter is None else int(chapter)
+            hh, ll, ss = colorsys.rgb_to_hls(col[0] / 255.0, col[1] / 255.0, col[2] / 255.0)
+            rr, gg, bb = colorsys.hls_to_rgb((hh + shift * ch / 360.0) % 1.0, ll, ss)
+            col = (int(round(rr * 255)), int(round(gg * 255)), int(round(bb * 255)))
+        except Exception:                                # noqa: BLE001
+            pass
+    lw, lh = 160, 90
+    yy = np.arange(lh, dtype=np.float32)[:, None] * (H / float(lh))
+    xx = np.arange(lw, dtype=np.float32)[None, :] * (W / float(lw))
+    a = np.zeros((lh, lw), dtype=np.float32)
+    for j in range(2):
+        cx = W * (0.28 + 0.55 * ((tg * 26.0 / 2400.0 + 0.31 * j + 0.12) % 1.0))
+        cy = H * (0.32 + 0.30 * j) + 44.0 * math.sin(tg * 0.15 + j * 1.9)
+        sx, sy = 760.0 * (1.0 + 0.14 * j), 320.0 * (1.0 + 0.12 * j)
+        a += np.exp(-(((xx - cx) / sx) ** 2 + ((yy - cy) / sy) ** 2)) * (1.0 if j == 0 else 0.7)
+    layer = np.zeros((lh, lw, 4), dtype=np.uint8)
+    layer[:, :, 0] = col[0]
+    layer[:, :, 1] = col[1]
+    layer[:, :, 2] = col[2]
+    layer[:, :, 3] = np.clip(a * (58.0 * k), 0, 255).astype(np.uint8)
+    amb = Image.fromarray(layer, "RGBA").resize((W, H), Image.BILINEAR)
+    base = out.convert("RGBA")
+    base.alpha_composite(amb)
+    out2 = base.convert("RGB")
+    # sparse dust: tiny, very low alpha, slow horizontal drift
+    dust = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(dust)
+    for i in range(38):
+        x = (K.hash2(i * 7 + 3, W) + tg * (5.0 + 7.0 * K.hash2(i, 5))) % W
+        y = (K.hash2(i * 7 + 4, H) + 5.0 * math.sin(tg * 0.3 + i)) % H
+        r = 1 + int(K.hash2(i, 9) * 1.6)
+        aa = int((18 + 20 * K.hash2(i, 11)) * k)
+        dd.ellipse([x - r, y - r, x + r, y + r], fill=(col[0], col[1], col[2], aa))
+    out2.paste(dust.filter(ImageFilter.GaussianBlur(1.0)), (0, 0), dust.filter(ImageFilter.GaussianBlur(1.0)))
+    return out2
+
 def _plate(th, lang, scene, s_bg):
     """背景板 + 装饰母题合成后的整帧底版。
 
@@ -1344,8 +1427,13 @@ def _plate(th, lang, scene, s_bg):
     用 LRU 限 4 张，防多片/多主题同进程时无限增长。
     """
     base = _bg(th)
+    _plate_accent = _rich_accent(scene, th, lang)
+    _plate_chapter = _chapter_index(scene.get("chapter") or "")
     if _decor_scale(scene, lang) <= 0.02:
         out = base.copy() if s_bg <= 1.0008 else _bg_plate(th, s_bg)
+        # 2027-01: ambient light is part of the scene background, so apply it BEFORE the
+        # letterbox bars -- the bars are the frame and must stay pure black under rich style.
+        out = _ambient_blend(out, th, lang, accent=_plate_accent, chapter=_plate_chapter)
         bar = _letterbox_overlay(th, lang, scene)   # 遮幅与装饰密度无关：画幅永远在
         if bar is not None:
             out.paste(bar, (0, 0), bar)
@@ -1363,6 +1451,8 @@ def _plate(th, lang, scene, s_bg):
             if old != key:
                 _CACHE.pop(old, None)
     out = _plate_zoom(got, s_bg, th, _zoom_tag(th, key))
+    # 2027-01: ambient light before the fixed letterbox bars (bars stay pure black).
+    out = _ambient_blend(out, th, lang, accent=_plate_accent, chapter=_plate_chapter)
     # 遮幅（letterbox）的黑边是"画幅"，不随镜头缩放：缩放后再贴一层固定 overlay。
     # 否则 push=0.12 时 40px 黑边会被放大成 0px，画幅直接失效（实测）。
     bar = _letterbox_overlay(th, lang, scene)
@@ -1772,6 +1862,8 @@ def _draw_list(scene, t, dur, tg, script, frame, plan, th):
     gap = _gap(th, lang)
     ph = _phase(scene)
 
+    rich = _is_rich(lang)
+    accent = _rich_accent(scene, th, lang)
     items = list(scene.get("items") or [])
     stagger = float((plan.get("pacing") or {}).get("item_stagger") or 0.32)
     nstyle = str(_typo(lang).get("number") or "dim")
@@ -1800,7 +1892,10 @@ def _draw_list(scene, t, dur, tg, script, frame, plan, th):
         ax, align = _title_anchor(lay)
         ax += bdx + (bins if align == "left" else 0.0)
         title_w = float(lay["title_w"])
-        panel_x, panel_w = _panel_x(lay) + bdx, float(lay["panel_w"])
+        # bias.x can push the item column past the right safe edge (portrait 920 + 60 + 34 > 1015);
+        # clamp the panel origin to the safe area so rich tags/cards stay inside the frame.
+        panel_w = float(lay["panel_w"])
+        panel_x = max(float(SAFE[0]), min(_panel_x(lay) + bdx, float(SAFE[2]) - panel_w))
         panel_y = max(float(lay["panel_y"]) + bdy, 210.0)
 
     # 标题：**不再**回退到正文前 18 字。实测那样会把半句旁白画成大标题，与 kicker
@@ -1873,17 +1968,37 @@ def _draw_list(scene, t, dur, tg, script, frame, plan, th):
         # 焦点行：每 2.2s 换一条高亮（左侧竖条 + 行底微亮），保证画面不静止
         focus = int((t / 2.2) + ph) % max(1, min(len(items), 6))
         is_focus = (i == focus)
+        if rich:
+            rx0 = max(float(SAFE[0]), panel_x - 40.0)
+            rx1 = min(float(SAFE[2]), panel_x + panel_w + 16.0)
+            _rich_panel(img, rx0, yy + 2.0, rx1, yy + row_h - 10.0, th,
+                        line=accent if is_focus else None,
+                        alpha=(0.66 if is_focus else 0.34) * alpha, r=18)
         d = ImageDraw.Draw(img, "RGBA")
         if is_focus:
-            d.rectangle([v.x(panel_x - 26), v.y(yy + 8), v.x(panel_x - 20), v.y(yy + row_h - 18)],
-                        fill=_rgba(th["accent"], int(190 * alpha)))
+            if rich:
+                d.rounded_rectangle(
+                    [v.x(panel_x - 30), v.y(yy + 14), v.x(panel_x - 22), v.y(yy + row_h - 22)],
+                    radius=4, fill=_rgba(accent, int(210 * alpha)))
+            else:
+                d.rectangle([v.x(panel_x - 26), v.y(yy + 8), v.x(panel_x - 20), v.y(yy + row_h - 18)],
+                            fill=_rgba(th["accent"], int(190 * alpha)))
             if not _plain(lang):
                 d.rectangle([v.x(panel_x - 14), v.y(yy + row_h - 14), v.x(panel_x + panel_w),
                              v.y(yy + row_h - 12)],
                             fill=_rgba(th["rule"], int(26 * alpha)))
         col = th["good"] if ok else th["bad"]
-        img = _soft_dot(img, v.x(panel_x + 12), v.y(yy + row_h * 0.5),
-                        7.0 + 1.4 * math.sin(2.0 * t + i + ph), col, 0.95 * alpha)
+        icon = str(it.get("icon") or "").strip() if (rich and isinstance(it, dict)) else ""
+        if icon:
+            isz = max(22, int(body * 0.82))
+            icon_draw = icon[:2]
+            iw = _text_w(icon_draw, isz, "bold", th)
+            _draw_text(img, th, v, icon_draw, panel_x + 12.0 - iw * 0.5,
+                       yy + (row_h - isz * 1.2) * 0.5, isz, "bold", accent if ok else col,
+                       "left", alpha)
+        else:
+            img = _soft_dot(img, v.x(panel_x + 12), v.y(yy + row_h * 0.5),
+                            7.0 + 1.4 * math.sin(2.0 * t + i + ph), col, 0.95 * alpha)
         d = ImageDraw.Draw(img, "RGBA")
         num = _number_text(nstyle, i + 1)
         nsize = int(body * 0.78)
@@ -1894,10 +2009,39 @@ def _draw_list(scene, t, dur, tg, script, frame, plan, th):
         _draw_text(img, th, v, num, nx, yy + (row_h - nsize * 1.25) * 0.5,
                    nsize, nweight, th["dim"], "left", alpha * 0.9)
         tx = nx + max(70.0, _text_w(num, nsize, nweight, th) + 26.0)
-        max_w = panel_x + panel_w - tx
+        extra_tag = ""
+        extra_txt = ""
+        reserve = 0.0
+        if rich and isinstance(it, dict):
+            extra_tag = str(it.get("tag") or "").strip()[:8]
+            extra_txt = str(it.get("note") or "").strip()[:18]
+            if extra_tag:
+                reserve = _text_w(extra_tag, 24, "bold", th) + 52.0
+            elif extra_txt:
+                reserve = _text_w(extra_txt, max(20, body - 8), "reg", th) + 32.0
+        max_w = max(160.0, panel_x + panel_w - tx - reserve)
         tsize = _fit_size(txt, max_w, body, "reg", th, 18)
         _draw_text(img, th, v, txt, tx, yy + (row_h - tsize * 1.2) * 0.5,
                    tsize, "reg", th["ink"], "left", alpha)
+        if rich and (extra_tag or extra_txt):
+            ex = panel_x + panel_w - 14.0
+            if extra_tag:
+                tsz = 24
+                tw_tag = _text_w(extra_tag, tsz, "bold", th)
+                px0 = ex - tw_tag - 26.0
+                py0 = yy + (row_h - 38.0) * 0.5
+                ImageDraw.Draw(img, "RGBA").rounded_rectangle(
+                    [v.x(px0), v.y(py0), v.x(ex), v.y(py0 + 38.0)], radius=19,
+                    fill=_rgba(accent, int(46 * alpha)),
+                    outline=_rgba(accent, int(165 * alpha)), width=2)
+                _draw_text(img, th, v, extra_tag, px0 + 13.0, py0 + 5.0, tsz,
+                           "bold", accent, "left", alpha)
+            elif extra_txt:
+                nsz = max(20, body - 8)
+                tw_note = _text_w(extra_txt, nsz, "reg", th)
+                _draw_text(img, th, v, extra_txt, ex - tw_note,
+                           yy + (row_h - nsz * 1.2) * 0.5, nsz, "reg", th["muted"],
+                           "left", alpha)
 
     img = _apply_veil(img, th, lang, scene, t, s_bg)
     return _hud(img, th, scene.get("chapter") or "02 · 正文", _progress(tg, script),
@@ -1961,6 +2105,7 @@ def _draw_stat(scene, t, dur, tg, script, frame, plan, th):
     cy = 400.0
     total_w = _text_w(shown_txt, size, _NUM_WEIGHT, th) + _text_w(unit, int(size * 0.42), "reg", th)
     x0 = cx - total_w * 0.5
+    _rich_stat_badge(img, th, v, main, cx, cy - size * 0.62 - 48.0, ease, t, lang)
     _draw_num(img, th, v, shown_txt, x0, cy - size * 0.62, size, th["accent"], "left",
               0.25 + 0.75 * p)
     if unit:
@@ -1968,12 +2113,23 @@ def _draw_stat(scene, t, dur, tg, script, frame, plan, th):
         _draw_text(img, th, v, unit, x0 + _text_w(shown_txt, size, _NUM_WEIGHT, th) + 10,
                    cy + size * 0.22, int(size * 0.42), "reg", th["muted"], "left", pu)
 
+    lbl_lines = []
     if label:
         pl = ease(rng(t, 0.45, 1.10))
-        for j, ln in enumerate(_wrap(label, int(th["scale"]["sub"][0]), 1200, "light", th)[:2]):
+        lbl_lines = _wrap(label, int(th["scale"]["sub"][0]), 1200, "light", th)[:2]
+        for j, ln in enumerate(lbl_lines):
             _draw_text(img, th, v, ln, W * 0.5,
                        660.0 + j * int(th["scale"]["sub"][0] * 1.3),
                        int(th["scale"]["sub"][0]), "light", th["ink"], "center", pl)
+    # 2027-01 rich: show stats[0].note as a small caption under a one-line label.
+    note_main = str(main.get("note") or "").strip()
+    if _is_rich(lang) and note_main and len(lbl_lines) <= 1:
+        pnn = ease(rng(t, 0.55, 1.15))
+        sub_sz = int(th["scale"]["sub"][0])
+        nsz = max(20, int(sub_sz * 0.66))
+        ny_note = 660.0 + len(lbl_lines) * int(sub_sz * 1.3) + 2.0
+        _draw_text(img, th, v, note_main[:44], W * 0.5, ny_note, nsz,
+                   "reg", th["muted"], "center", pnn)
 
     # 持续动态：底部 12 格刻度逐格点亮（0.55s/格，循环）
     bars = 12
@@ -2001,6 +2157,12 @@ def _draw_stat(scene, t, dur, tg, script, frame, plan, th):
         lbl = str(s.get("label") or "").strip()
         head = val + ((" " + unit) if unit else "")
         txt = (head + "  " + lbl) if head else lbl
+        if _is_rich(lang):
+            dl = str(s.get("delta") or "").strip()
+            tr = str(s.get("trend") or "").strip().lower()
+            if dl:
+                ar = {"up": "▲ ", "down": "▼ ", "flat": "● "}.get(tr, "")
+                txt = (txt + "  " + ar + dl).strip() if txt else (ar + dl).strip()
         if not txt:
             continue
         _draw_text(img, th, v, txt, W * 0.5, 796.0 + j * step, nsize,
@@ -2022,6 +2184,10 @@ def _draw_compare(scene, t, dur, tg, script, frame, plan, th):
     trk = _tracking(th, lang)
     ph = _phase(scene)
 
+    rich = _is_rich(lang)
+    a_left = _rich_accent(scene, th, lang)
+    a_right = (th.get("accent2") or th.get("accent")) if rich else th.get("accent")
+    a_of = {"left": a_left, "right": a_right}
     sides = scene.get("_sides")
     if not sides:
         try:
@@ -2067,7 +2233,14 @@ def _draw_compare(scene, t, dur, tg, script, frame, plan, th):
     y_start = max(380.0, 620.0 - rows_h * 0.5)
     heads = [str((sides.get(s) or {}).get("head") or "") for s, _, _, _ in cols]
     has_head = any(heads)
+    card_top, card_bot = y_start - 126.0, y_start + rows_h + 26.0
     for side, x0, ww, sgn in cols:
+        accent = a_of[side] if rich else th["accent"]
+        if rich:
+            pc = ease(rng(t, 0.06, 0.62))
+            _rich_panel(img, max(float(SAFE[0]), x0 - 40.0), card_top,
+                        min(float(SAFE[2]), x0 + ww + 28.0), card_bot, th,
+                        line=accent, alpha=0.55 * pc, r=28)
         blk = sides.get(side) or {}
         head = str(blk.get("head") or "")
         its = [str(x) for x in (blk.get("items") or [])]
@@ -2075,10 +2248,10 @@ def _draw_compare(scene, t, dur, tg, script, frame, plan, th):
         if head:
             hx = x0 + 40 * (1 - ph2) * sgn
             _draw_text(img, th, v, head, hx, y_start - 92.0, int(th["scale"]["body"][0]),
-                       "bold", th["accent"], "left", ph2)
+                       "bold", accent, "left", ph2)
             ImageDraw.Draw(img, "RGBA").line(
                 [v.x(x0), v.y(y_start - 48.0), v.x(x0 + ww * ph2), v.y(y_start - 48.0)],
-                fill=_rgba(th["accent"], 130), width=_lw(2, lang))
+                fill=_rgba(accent, 130), width=_lw(2, lang))
         for i, txt in enumerate(its[:3]):
             pi = ease(rng(t, 0.42 + 0.22 * i, 1.05 + 0.22 * i))
             if pi <= 0:
@@ -2091,7 +2264,7 @@ def _draw_compare(scene, t, dur, tg, script, frame, plan, th):
             _draw_text(img, th, v, txt, x0 + 40 * (1 - pi) * sgn, yy, tsize, "reg",
                        th["ink"], "left", pi * alpha)
             img = _soft_dot(img, v.x(x0 - 8), v.y(yy + tsize * 0.6), 6.0,
-                            th["accent"], 0.7 * pi)
+                            accent, 0.7 * pi)
 
     if not has_head:
         # 中缝 VS 徽标：对比这件事的"视觉锚点"，也让画面重心落在中轴上
@@ -2102,9 +2275,9 @@ def _draw_compare(scene, t, dur, tg, script, frame, plan, th):
         ImageDraw.Draw(img, "RGBA").rectangle(
             [v.x(mid_x - vw * 0.5 - 22), v.y(cyv - 8), v.x(mid_x + vw * 0.5 + 22), v.y(cyv + 44)],
             fill=_rgba(th["surface"], int(220 * pv)),
-            outline=None if _plain(lang) else _rgba(th["accent"], int(180 * pv)))
+            outline=None if _plain(lang) else _rgba(a_left, int(180 * pv)))
         _draw_text(img, th, v, "VS", mid_x - vw * 0.5, cyv, vs_size, "bold",
-                   th["accent"], "left", pv)
+                   a_left, "left", pv)
 
     img = _apply_veil(img, th, lang, scene, t, s_bg)
     return _hud(img, th, scene.get("chapter") or "02 · 正文", _progress(tg, script),
@@ -2128,6 +2301,10 @@ def _draw_compare_portrait(scene, t, dur, tg, script, frame, plan, th, sides):
     trk = _tracking(th, lang)
     ph = _phase(scene)
 
+    rich = _is_rich(lang)
+    a_left = _rich_accent(scene, th, lang)
+    a_right = (th.get("accent2") or th.get("accent")) if rich else th.get("accent")
+    a_of = {"left": a_left, "right": a_right}
     big = str(scene.get("big") or "")
     pb = ease(rng(t, 0.0, 0.7))
     if big:
@@ -2154,16 +2331,22 @@ def _draw_compare_portrait(scene, t, dur, tg, script, frame, plan, th, sides):
     heads = [str((sides.get(s) or {}).get("head") or "") for s, _, _ in blocks]
     has_head = any(heads)
     for side, dy, sgn in blocks:
+        accent = a_of[side] if rich else th["accent"]
+        if rich:
+            pc = ease(rng(t, 0.06, 0.62))
+            _rich_panel(img, max(float(SAFE[0]), x0 - 16.0), dy - 120.0,
+                        min(float(SAFE[2]), x0 + ww + 16.0), dy + rows_h + 20.0, th,
+                        line=accent, alpha=0.55 * pc, r=24)
         blk = sides.get(side) or {}
         head = str(blk.get("head") or "")
         its = [str(x) for x in (blk.get("items") or [])]
         ph2 = ease(rng(t, 0.10, 0.70))
         if head:
             _draw_text(img, th, v, head, x0, dy - 74.0 + 18 * (1 - ph2) * sgn,
-                       int(th["scale"]["body"][0]), "bold", th["accent"], "left", ph2)
+                       int(th["scale"]["body"][0]), "bold", accent, "left", ph2)
             ImageDraw.Draw(img, "RGBA").line(
                 [v.x(x0), v.y(dy - 34.0), v.x(x0 + 320 * ph2), v.y(dy - 34.0)],
-                fill=_rgba(th["accent"], 130), width=_lw(2, lang))
+                fill=_rgba(accent, 130), width=_lw(2, lang))
         for i, txt in enumerate(its[:3]):
             pi = ease(rng(t, 0.42 + 0.22 * i, 1.05 + 0.22 * i))
             if pi <= 0:
@@ -2175,7 +2358,7 @@ def _draw_compare_portrait(scene, t, dur, tg, script, frame, plan, th, sides):
             tsize = _fit_size(txt, ww - 90, int(th["scale"]["body"][0] - 2), "reg", th, 18)
             _draw_text(img, th, v, txt, x0 + 46, yy, tsize, "reg", th["ink"], "left", pi * alpha)
             img = _soft_dot(img, v.x(x0 + 16), v.y(yy + tsize * 0.6), 6.0,
-                            th["accent"], 0.7 * pi)
+                            accent, 0.7 * pi)
 
     if not has_head:
         # 没有栏头时画 VS 徽标：放在横中缝左侧，充当两栏的「对撞点」。
@@ -2185,9 +2368,9 @@ def _draw_compare_portrait(scene, t, dur, tg, script, frame, plan, th, sides):
         ImageDraw.Draw(img, "RGBA").rectangle(
             [v.x(x0 - 6), v.y(mid_y - vw * 0.58), v.x(x0 + 56), v.y(mid_y + vw * 0.58)],
             fill=_rgba(th["surface"], int(220 * pv)),
-            outline=None if _plain(lang) else _rgba(th["accent"], int(180 * pv)))
+            outline=None if _plain(lang) else _rgba(a_left, int(180 * pv)))
         _draw_text(img, th, v, "VS", x0 + 8, mid_y - vs_size * 0.62, vs_size, "bold",
-                   th["accent"], "left", pv)
+                   a_left, "left", pv)
 
     img = _apply_veil(img, th, lang, scene, t, s_bg)
     return _hud(img, th, scene.get("chapter") or "02 · 正文", _progress(tg, script),
@@ -2464,6 +2647,7 @@ def _draw_chapter(scene, t, dur, tg, script, frame, plan, th):
     trk = _tracking(th, lang)
     ph = _phase(scene)
 
+    accent = _rich_accent(scene, th, lang)
     chapter = str(scene.get("chapter") or "")
     n = _chapter_index(chapter)
     nstyle = str(_typo(lang).get("number") or "dim")
@@ -2477,7 +2661,7 @@ def _draw_chapter(scene, t, dur, tg, script, frame, plan, th):
     # 巨型编号：用矩形"裁剪揭示"（先画字，再用两块背景板盖住未揭示部分），比 mask 便宜
     nsize = 240
     nx, ny = 96.0, 130.0
-    _draw_num(img, th, v, num, nx, ny, nsize, th["accent"], "left", 0.30)
+    _draw_num(img, th, v, num, nx, ny, nsize, accent, "left", 0.30)
     p = ease(clamp(t / 0.7))
     cut = int(nx + _text_w(num, nsize, _NUM_WEIGHT, th) * p)
     if cut < nx + _text_w(num, nsize, _NUM_WEIGHT, th):
@@ -2501,7 +2685,7 @@ def _draw_chapter(scene, t, dur, tg, script, frame, plan, th):
         # chapter 的标题字号是 68（固定），kicker 顶到它上面
         ky = min(410.0, 470.0 - 68 * 1.05 - ksize * 0.35)
         _draw_text(img, th, v, kicker, 150.0, ky, ksize,
-                   "bold", th["accent"], "left", pk, trk * 0.5)
+                   "bold", accent, "left", pk, trk * 0.5)
 
     # 横线由中点向两侧生长 + 持续动态（端点微呼吸）
     pl = ease(rng(t, 0.35, 1.1))
@@ -2517,7 +2701,7 @@ def _draw_chapter(scene, t, dur, tg, script, frame, plan, th):
     # 细光带只在编号上缘 6px 高，既有运动又不动主体。
     sx = 96.0 + (W - 400.0) * ((t / 2.8 + ph / 6.28) % 1.0)
     ImageDraw.Draw(img, "RGBA").rectangle(
-        [v.x(sx), v.y(118), v.x(sx + 180), v.y(124)], fill=_rgba(th["accent"], 60))
+        [v.x(sx), v.y(118), v.x(sx + 180), v.y(124)], fill=_rgba(accent, 60))
 
     img = _apply_veil(img, th, lang, scene, t, s_bg)
     return _hud(img, th, chapter or "02 · 正文", _progress(tg, script),
@@ -2738,6 +2922,7 @@ def _draw_stat_portrait(scene, t, dur, tg, script, frame, plan, th, stats):
     if unit:
         total_w += _text_w(unit, int(size * 0.42), "reg", th)
     x0 = W * 0.5 - total_w * 0.5
+    _rich_stat_badge(img, th, v, main, W * 0.5, cy - size * 0.62 - 48.0, ease, t, lang)
     _draw_num(img, th, v, shown_txt, x0, cy - size * 0.62, size, th["accent"], "left",
               0.25 + 0.75 * p)
     if unit:
@@ -2745,12 +2930,22 @@ def _draw_stat_portrait(scene, t, dur, tg, script, frame, plan, th, stats):
         _draw_text(img, th, v, unit, x0 + _text_w(shown_txt, size, _NUM_WEIGHT, th) + 12,
                    cy + size * 0.22, int(size * 0.42), "reg", th["muted"], "left", pu)
 
+    lbl_lines = []
     if label:
         pl = ease(rng(t, 0.45, 1.10))
         lsize = int(th["scale"]["sub"][0])
-        for j, ln in enumerate(_wrap(label, lsize, max_w, "light", th)[:2]):
+        lbl_lines = _wrap(label, lsize, max_w, "light", th)[:2]
+        for j, ln in enumerate(lbl_lines):
             _draw_text(img, th, v, ln, W * 0.5, 1060.0 + j * int(lsize * 1.3), lsize,
                        "light", th["ink"], "center", pl)
+    note_main = str(main.get("note") or "").strip()
+    if _is_rich(lang) and note_main:
+        pnn = ease(rng(t, 0.55, 1.15))
+        lsub = int(th["scale"]["sub"][0])
+        nsz = max(20, int(lsub * 0.66))
+        ny_note = 1060.0 + max(1, len(lbl_lines)) * int(lsub * 1.3) + 2.0
+        _draw_text(img, th, v, note_main[:44], W * 0.5, ny_note, nsz,
+                   "reg", th["muted"], "center", pnn)
 
     # 持续动态：12 格刻度逐格点亮（横屏横排、竖屏竖排：与画面主要方向同向）
     bars = 12
@@ -2776,6 +2971,12 @@ def _draw_stat_portrait(scene, t, dur, tg, script, frame, plan, th, stats):
         lbl = str(s.get("label") or "").strip()
         head = val + ((" " + un) if un else "")
         txt = (head + "  " + lbl) if head else lbl
+        if _is_rich(lang):
+            dl = str(s.get("delta") or "").strip()
+            tr = str(s.get("trend") or "").strip().lower()
+            if dl:
+                ar = {"up": "▲ ", "down": "▼ ", "flat": "● "}.get(tr, "")
+                txt = (txt + "  " + ar + dl).strip() if txt else (ar + dl).strip()
         if not txt:
             continue
         # _fit_size 返回的是**字号**，不是文本：早先这里写成 `txt = _fit_size(...)`，
@@ -2873,9 +3074,10 @@ def _draw_chapter_portrait(scene, t, dur, tg, script, frame, plan, th, num, name
     trk = _tracking(th, lang)
     ph = _phase(scene)
 
+    accent = _rich_accent(scene, th, lang)
     nsize = 300
     nx, ny = float(SAFE[0] + 20), 420.0
-    _draw_num(img, th, v, num, nx, ny, nsize, th["accent"], "left", 0.30)
+    _draw_num(img, th, v, num, nx, ny, nsize, accent, "left", 0.30)
     p = ease(clamp(t / 0.7))
     nw_full = _text_w(num, nsize, _NUM_WEIGHT, th)
     cut = int(nx + nw_full * p)
@@ -2897,7 +3099,7 @@ def _draw_chapter_portrait(scene, t, dur, tg, script, frame, plan, th, num, name
     if kicker:
         pk = ease(rng(t, 0.15, 0.8))
         _draw_text(img, th, v, kicker, W * 0.5, 910.0, int(th["scale"]["kicker"][0]),
-                   "bold", th["accent"], "center", pk, trk * 0.5)
+                   "bold", accent, "center", pk, trk * 0.5)
 
     pl = ease(rng(t, 0.35, 1.1))
     bre = 0.9 + 0.1 * math.sin(1.0 * t + ph)
@@ -2913,7 +3115,7 @@ def _draw_chapter_portrait(scene, t, dur, tg, script, frame, plan, th, num, name
     sx = float(SAFE[0]) + span * ((t / 2.8 + ph / 6.28) % 1.0)
     ImageDraw.Draw(img, "RGBA").rectangle(
         [v.x(sx), v.y(ny - 14), v.x(sx + 170), v.y(ny - 8)],
-        fill=_rgba(th["accent"], 60))
+        fill=_rgba(accent, 60))
 
     img = _apply_veil(img, th, lang, scene, t, s_bg)
     return _hud(img, th, scene.get("chapter") or "02 · 正文", _progress(tg, script),
@@ -2996,6 +3198,563 @@ def _draw_outro(scene, t, dur, tg, script, frame, plan, th):
     return _hud(img, th, scene.get("chapter") or "99 · 收尾", 1.0, script.get("title", ""), lang)
 
 
+# ============================================================================
+# 2027-01 rich scenes: showcase / gallery / ui_mock / node_graph / timeline
+# ============================================================================
+
+_RICH_MEDIA_CACHE = {}
+
+def _rich_media_items(scene):
+    """Normalize media/image/images/items[*].media into [{path, caption, label, tag}]."""
+    raw = None
+    for key in ("media", "image", "images"):
+        if scene.get(key):
+            raw = scene.get(key)
+            break
+    if raw is None:
+        its = []
+        for it in (scene.get("items") or []):
+            if isinstance(it, dict) and (it.get("media") or it.get("image") or it.get("images")):
+                m = it.get("media") or it.get("image") or it.get("images")
+                if isinstance(m, list):
+                    its.extend(m)
+                else:
+                    its.append(dict(m, caption=it.get("caption") or it.get("label") or it.get("text") or "") if isinstance(m, dict) else m)
+        raw = its
+    if isinstance(raw, dict):
+        raw = [raw]
+    if isinstance(raw, str):
+        raw = [raw]
+    out = []
+    for m in (raw or []):
+        if isinstance(m, str):
+            out.append({"path": m, "caption": "", "label": "", "tag": ""})
+        elif isinstance(m, dict):
+            out.append({"path": str(m.get("path") or m.get("src") or m.get("image") or m.get("file") or ""),
+                        "caption": str(m.get("caption") or m.get("text") or ""),
+                        "label": str(m.get("label") or ""), "tag": str(m.get("tag") or "")})
+    return out[:6]
+
+def _rich_resolve_path(path, script):
+    p = str(path or "").strip()
+    if not p:
+        return None
+    if os.path.isabs(p):
+        return p if os.path.isfile(p) else None
+    cands = []
+    for key in ("_root", "_base_dir", "_script_dir"):
+        base = (script or {}).get(key)
+        if base:
+            cands.append(os.path.join(str(base), p))
+    cands.append(os.path.join(os.getcwd(), p))
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        cands.append(os.path.join(os.path.dirname(os.path.dirname(here)), p))
+    except Exception:
+        pass
+    for c in cands:
+        if os.path.isfile(c):
+            return c
+    return None
+
+def _rich_load_image(path, script):
+    full = _rich_resolve_path(path, script)
+    if not full:
+        return None
+    try:
+        mt = os.path.getmtime(full)
+        key = (full, mt)
+        if key not in _RICH_MEDIA_CACHE:
+            if len(_RICH_MEDIA_CACHE) > 24:
+                _RICH_MEDIA_CACHE.clear()
+            _RICH_MEDIA_CACHE[key] = Image.open(full).convert("RGB")
+        return _RICH_MEDIA_CACHE[key]
+    except Exception:
+        return None
+
+def _rich_cover(im, w, h, fy=0.5, fx=0.5, contain=False):
+    sw, sh = im.size
+    if contain:
+        sc = min(w / float(max(1, sw)), h / float(max(1, sh)))
+        nw, nh = max(1, int(sw * sc)), max(1, int(sh * sc))
+    else:
+        sc = max(w / float(max(1, sw)), h / float(max(1, sh)))
+        nw, nh = max(w, int(sw * sc)), max(h, int(sh * sc))
+    im2 = im.resize((nw, nh), Image.LANCZOS)
+    x0 = int(round((nw - w) * fx)); y0 = int(round((nh - h) * fy))
+    return im2.crop((x0, y0, x0 + w, y0 + h))
+
+def _rich_round_mask(w, h, r):
+    m = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(m).rounded_rectangle([0, 0, w - 1, h - 1], radius=r, fill=255)
+    return m
+
+def _rich_paste_round(img, tile, x, y, r, alpha=1.0):
+    if tile is None or alpha <= 0.004:
+        return
+    m = _rich_round_mask(tile.width, tile.height, r)
+    if alpha < 0.995:
+        m = m.point(lambda v: int(v * clamp(alpha)))
+    img.paste(tile, (int(x), int(y)), m)
+
+def _rich_panel(img, x0, y0, x1, y1, th, line=None, alpha=0.0, r=26):
+    """Soft dark surface card with hairline-free rounded corners."""
+    if alpha <= 0.004:
+        return
+    lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    bg = th.get("surface") or (20, 22, 27)
+    dark = float(ST.luminance(th.get("bg") or (10, 11, 13))) < 0.3
+    fill = (min(255, bg[0] + (14 if dark else 0)), min(255, bg[1] + (14 if dark else 0)), min(255, bg[2] + (16 if dark else 0)), int(168 * alpha))
+    outline = _rgba(line or th.get("rule") or (255, 255, 255), int((48 if dark else 60) * alpha))
+    d.rounded_rectangle([x0, y0, x1, y1], radius=r, fill=fill, outline=outline, width=2)
+    img.paste(lay, (0, 0), lay)
+
+def _rich_title(img, th, v, scene, lang, t_local, ease, trk, x=150.0, y=92.0, size_delta=0, align="left", max_w=1600.0):
+    """Kicker + single/two-line big title shared by rich scenes (respects safe area)."""
+    big = str(scene.get("big") or scene.get("sub") or "")
+    kicker = str(scene.get("kicker") or "")
+    base_size = int(th["scale"]["display"][0]) + size_delta
+    size = base_size
+    if align == "center":
+        tx = W * 0.5
+    else:
+        tx = x
+    yy = y
+    if kicker and align != "center":
+        pk = ease(rng(t_local, 0.0, 0.5))
+        _draw_text(img, th, v, kicker, tx, yy, 26, "bold", th["accent"], "left", pk, trk * 0.5)
+        yy += 46
+    if big:
+        pb = ease(rng(t_local, 0.08, 0.72))
+        lines = _wrap(big, size, max_w, "bold", th)
+        while len(lines) > 2 and size > 46:
+            size = int(size * 0.88)
+            lines = _wrap(big, size, max_w, "bold", th)
+        for j, ln in enumerate(lines[:2]):
+            s2 = _fit_size(ln, max_w, size, "bold", th, 40)
+            _draw_text(img, th, v, ln, tx if align != "center" else W * 0.5, yy + j * int(s2 * 1.16) + _entrance_y(th, pb),
+                       s2, "bold", th["ink"], align, pb, trk)
+    return yy
+
+def _rich_chapter_color(scene, th, lang):
+    """Optional per-chapter accent rotation: uses design.visual.chapter_accents when provided."""
+    cols = (lang or {}).get("chapter_accents") or []
+    if not cols:
+        return th["accent"]
+    n = _chapter_index(scene.get("chapter") or "")
+    if n is None:
+        n = _sha1_int(str(scene.get("chapter") or "")) % len(cols)
+    try:
+        return ST._color_of(cols[n % len(cols)], "chapter_accents")
+    except Exception:
+        return th["accent"]
+
+def _rich_stat_badge(img, th, v, main, cx, y, ease, t, lang):
+    """Rich-only delta/trend pill above the big stat number (e.g. ▲ +128%)."""
+    if not _is_rich(lang):
+        return
+    delta = str(main.get("delta") or "").strip()
+    trend = str(main.get("trend") or "").strip().lower()
+    if not delta and not trend:
+        return
+    if trend not in ("up", "down", "flat"):
+        if delta.startswith("+"):
+            trend = "up"
+        elif delta.startswith("-") or delta.startswith("−"):
+            trend = "down"
+        else:
+            trend = "flat"
+    col = {"up": th.get("good"), "down": th.get("bad")}.get(trend) or th.get("accent2") or th.get("accent")
+    if col is None:
+        return
+    arrow = {"up": "▲", "down": "▼", "flat": "●"}.get(trend, "●")
+    txt = (arrow + " " + delta).strip() if delta else arrow
+    pb = ease(rng(t, 0.25, 0.85))
+    if pb <= 0.004:
+        return
+    size = 32
+    tw = _text_w(txt, size, "bold", th)
+    pad_x, pad_y = 24.0, 11.0
+    bw = max(70.0, tw + pad_x * 2.0)
+    bh = size + pad_y * 2.0
+    x0 = cx - bw * 0.5
+    y0 = y - bh * 0.5
+    bw_i, bh_i = int(round(bw)), int(round(bh))
+    lay = Image.new("RGBA", (bw_i, bh_i), (0, 0, 0, 0))
+    ImageDraw.Draw(lay).rounded_rectangle(
+        [0, 0, bw_i - 1, bh_i - 1], radius=bh_i * 0.5,
+        fill=_rgba(col, int(42 * pb)), outline=_rgba(col, int(235 * pb)), width=2)
+    img.paste(lay, (int(round(x0)), int(round(y0))), lay)
+    _draw_text(img, th, v, txt, cx - tw * 0.5, y0 + pad_y - 2.0, size, "bold", col, "left", pb)
+
+
+def _draw_showcase(scene, t, dur, tg, script, frame, plan, th):
+    lang = _lang(plan, th)
+    s_bg = _push_scale(th, t, dur)
+    v = _view(th, s_bg)
+    img = _plate(th, lang, scene, s_bg)
+    ease = _ease((lang.get("motion") or {}).get("ease") or "out3")
+    trk = _tracking(th, lang)
+    accent = _rich_chapter_color(scene, th, lang)
+    items = _rich_media_items(scene)
+    portrait = H > W
+    ptitle = ease(rng(t, 0.02, 0.6))
+    if portrait:
+        _rich_panel(img, 64, 92, W - 64, 400, th, line=accent, alpha=0.75 * ptitle)
+        _rich_title(img, th, v, scene, lang, t, ease, trk, x=100, y=120, size_delta=-10, max_w=W - 200)
+        _rich_panel(img, 64, 422, W - 64, 632, th, line=accent, alpha=0.65 * ptitle)
+        box = (80, 656, W - 80, 1270)
+        cap_y = 1296
+        tx, ty = 100.0, 446.0
+        max_w = 860.0
+    else:
+        _rich_panel(img, 84, 92, 900, 864, th, line=accent, alpha=0.72 * ptitle)
+        _rich_title(img, th, v, scene, lang, t, ease, trk, x=126, y=132, size_delta=-12, max_w=700)
+        tx, ty = 126.0, 430.0
+        max_w = 690.0
+        box = (960, 130, 1832, 862)
+        cap_y = 892
+    # body / items in left column
+    y = ty
+    if scene.get("text") and str(scene.get("text")) != str(scene.get("big") or ""):
+        pb = ease(rng(t, 0.3, 0.9))
+        for ln in _wrap(str(scene.get("text")), 25, max_w, "reg", th)[:3]:
+            yy = y - int(14 * (1 - pb))
+            _draw_text(img, th, v, ln, tx, yy, 25, "reg", th["muted"], "left", pb * 0.94, 0)
+            y += 38
+        y += 14
+    for i, it in enumerate((scene.get("items") or [])[:5]):
+        txt = it.get("text") if isinstance(it, dict) else str(it)
+        if not txt:
+            continue
+        pi = ease(rng(t, 0.45 + 0.16 * i, 1.05 + 0.16 * i))
+        if pi <= 0.004:
+            continue
+        if y > (770 if not portrait else 1420):
+            break
+        _draw_text(img, th, v, ("· " + str(txt)) if portrait else str(txt), tx, y + _entrance_y(th, pi), 25 if portrait else 28, "bold", th["ink"], "left", pi, 0)
+        y += 38 if portrait else 54
+    # media frame right (or bottom in portrait)
+    pm = ease(rng(t, 0.18, 0.8))
+    bx0, by0, bx1, by1 = box
+    _rich_panel(img, bx0 - 10, by0 - 10, bx1 + 10, by1 + 10, th, line=accent, alpha=0.78 * pm, r=26)
+    src = items[0] if items else {}
+    im = _rich_load_image(src.get("path"), script) if src else None
+    if im is not None:
+        # gentle drift-less cover/contain: keep image fully visible by default
+        tile = _rich_cover(im, bx1 - bx0, by1 - by0, 0.5, 0.5, contain=True)
+        _rich_paste_round(img, tile, bx0, by0, 22, pm)
+    else:
+        # graceful placeholder: soft gradient tile + label
+        ph = Image.new("RGB", (bx1 - bx0, by1 - by0), (18, 28, 44))
+        pd = ImageDraw.Draw(ph)
+        c1 = _mix(th.get("surface") or (24, 28, 38), accent, 0.35)
+        c2 = _mix(th.get("bg") or (10, 11, 13), accent, 0.12)
+        for yy0 in range(0, ph.height, 8):
+            pd.rectangle([0, yy0, ph.width, yy0 + 8], fill=_mix(c1, c2, yy0 / float(max(1, ph.height))))
+        for k in range(3):
+            rr = int(min(ph.width, ph.height) * (0.14 + 0.08 * k))
+            pd.ellipse([ph.width // 2 - rr, ph.height // 2 - rr, ph.width // 2 + rr, ph.height // 2 + rr], outline=_rgba(accent, 90 - 24 * k), width=2)
+        if src.get("label") or src.get("caption"):
+            pd.text((24, ph.height - 54), str(src.get("label") or src.get("caption")), font=K.font(26, "bold"), fill=th["ink"])
+        _rich_paste_round(img, ph, bx0, by0, 22, pm)
+    if src.get("caption") or src.get("tag"):
+        cap = str(src.get("caption") or src.get("tag"))
+        _draw_text(img, th, v, cap, bx0 + 14, cap_y, 24, "reg", th["muted"], "left", pm, 0)
+    return _hud(img, th, scene.get("chapter") or "", _progress(tg, script), script.get("title", ""), lang)
+
+def _draw_gallery(scene, t, dur, tg, script, frame, plan, th):
+    lang = _lang(plan, th)
+    s_bg = _push_scale(th, t, dur)
+    v = _view(th, s_bg)
+    img = _plate(th, lang, scene, s_bg)
+    ease = _ease((lang.get("motion") or {}).get("ease") or "out3")
+    trk = _tracking(th, lang)
+    accent = _rich_chapter_color(scene, th, lang)
+    items = _rich_media_items(scene)
+    pm = ease(rng(t, 0.0, 0.7))
+    _rich_panel(img, 64, 92, (W - 64), 250, th, line=accent, alpha=0.70 * pm)
+    _rich_title(img, th, v, scene, lang, t, ease, trk, x=118, y=108, size_delta=-28, max_w=1680)
+    n = max(1, min(6, len(items) or 1))
+    portrait = H > W
+    cols = 2 if portrait else (3 if n >= 3 else 2)
+    rows = int(math.ceil(n / float(cols)))
+    gx0, gy0 = (64, 290) if portrait else (96, 286)
+    gx1, gy1 = (W - 64, 1640) if portrait else (1824, 842)
+    gap = 22
+    cw = (gx1 - gx0 - gap * (cols - 1)) // cols
+    ch = (gy1 - gy0 - gap * (rows - 1)) // rows
+    for i in range(n):
+        r_, c_ = divmod(i, cols)
+        x0 = gx0 + c_ * (cw + gap); y0 = gy0 + r_ * (ch + gap)
+        pi = ease(rng(t, 0.15 + 0.12 * i, 0.75 + 0.12 * i))
+        if pi <= 0.004:
+            continue
+        yy0 = y0 + int(18 * (1 - pi))
+        _rich_panel(img, x0, yy0, x0 + cw, yy0 + ch, th, line=accent, alpha=0.78 * pi, r=22)
+        src = items[i] if i < len(items) else {}
+        im = _rich_load_image(src.get("path"), script) if src else None
+        img_h = ch - 58
+        if im is not None:
+            tile = _rich_cover(im, cw - 16, img_h - 12, 0.5, 0.5, contain=True)
+            _rich_paste_round(img, tile, x0 + 8, yy0 + 8, 16, pi)
+        else:
+            ph = Image.new("RGB", (cw - 16, img_h - 12), (16, 26, 40))
+            pd = ImageDraw.Draw(ph)
+            pd.rectangle([0, 0, ph.width, ph.height], fill=_mix(th.get("surface") or (24, 28, 38), accent, 0.28))
+            for k in range(3):
+                rr = int(min(ph.width, ph.height) * (0.12 + 0.08 * k))
+                pd.ellipse([ph.width // 2 - rr, ph.height // 2 - rr - 12, ph.width // 2 + rr, ph.height // 2 + rr - 12], outline=_rgba(accent, 100 - 24 * k), width=2)
+            _rich_paste_round(img, ph, x0 + 8, yy0 + 8, 16, pi)
+        cap = str(src.get("caption") or src.get("label") or src.get("tag") or "")
+        if cap:
+            _draw_text(img, th, v, cap, x0 + 22, yy0 + ch - 46, 24, "bold", th["ink"], "left", pi, 0)
+    if not items and scene.get("text"):
+        _draw_text(img, th, v, str(scene.get("text")), 120, 780, 30, "reg", th["muted"], "left", pm, 0)
+    return _hud(img, th, scene.get("chapter") or "", _progress(tg, script), script.get("title", ""), lang)
+
+def _draw_ui_mock(scene, t, dur, tg, script, frame, plan, th):
+    lang = _lang(plan, th)
+    s_bg = _push_scale(th, t, dur)
+    v = _view(th, s_bg)
+    img = _plate(th, lang, scene, s_bg)
+    ease = _ease((lang.get("motion") or {}).get("ease") or "out3")
+    trk = _tracking(th, lang)
+    accent = _rich_chapter_color(scene, th, lang)
+    ui = scene.get("ui") or scene.get("mock") or scene.get("panel") or {}
+    kind = str(ui.get("kind") or "window")
+    title = str(ui.get("title") or scene.get("kicker") or "")
+    portrait = H > W
+    pm = ease(rng(t, 0.05, 0.7))
+    _rich_panel(img, 64, 92, (W - 64), 246, th, line=accent, alpha=0.70 * pm)
+    _rich_title(img, th, v, scene, lang, t, ease, trk, x=118, y=108, size_delta=-28, max_w=1680)
+    if portrait:
+        wx0, wy0, wx1, wy1 = 64, 286, W - 64, 1340
+        side = None
+    else:
+        wx0, wy0, wx1, wy1 = 110, 300, 1270, 836
+        side = (1310, 316, 1786, 836)
+    _rich_panel(img, wx0, wy0, wx1, wy1, th, line=accent, alpha=0.82 * pm, r=24)
+    # window chrome
+    d = ImageDraw.Draw(img, "RGBA")
+    d.rounded_rectangle([wx0, wy0, wx1, wy0 + 58], radius=24, fill=_rgba(_mix(th.get("surface") or (24, 28, 38), accent, 0.14), int(220 * pm)))
+    d.rectangle([wx0, wy0 + 30, wx1, wy0 + 58], fill=_rgba(_mix(th.get("surface") or (24, 28, 38), accent, 0.14), int(220 * pm)))
+    for i, cc in enumerate(((255, 107, 107), (255, 196, 84), (72, 208, 138))):
+        d.ellipse([wx0 + 24 + i * 24, wy0 + 22, wx0 + 36 + i * 24, wy0 + 34], fill=_rgba(cc, int(220 * pm)))
+    if title:
+        _draw_text(img, th, v, title, wx0 + 120, wy0 + 14, 24, "reg", th["muted"], "left", pm, 0)
+    inner_x0 = wx0 + 34; inner_x1 = wx1 - 34; inner_y = wy0 + 86
+    lines = [str(x) for x in (ui.get("lines") or ui.get("items") or [])][:8]
+    rows = ui.get("rows") or []
+    if kind in ("chat", "terminal", "code") or (not rows and lines):
+        # typed lines: progressive reveal by line count and character count
+        total = max(1, len(lines))
+        for i, ln in enumerate(lines):
+            start = 0.25 + i * min(0.65, 2.4 / total)
+            pi = ease(rng(t, start, start + 0.55))
+            if pi <= 0.004:
+                continue
+            shown = ln[:max(1, int(len(ln) * pi))]
+            yy = inner_y + i * 52
+            if yy > wy1 - 42:
+                break
+            _draw_text(img, th, v, shown, inner_x0, yy, 26, "reg", th["ink"] if i else accent, "left", 1.0, 0)
+            if i == len(lines) - 1 and int(t * 2.2) % 2 == 0 and pi > 0.95:
+                tw = _text_w(shown, 26, "reg", th)
+                d = ImageDraw.Draw(img, "RGBA")
+                d.rectangle([inner_x0 + tw + 6, yy + 2, inner_x0 + tw + 10, yy + 34], fill=_rgba(accent, 220))
+    else:
+        # generic panel rows: label + value/status
+        for i, r in enumerate(rows[:7]):
+            pi = ease(rng(t, 0.3 + i * 0.14, 0.95 + i * 0.14))
+            if pi <= 0.004:
+                continue
+            yy = inner_y + i * 62 + int(10 * (1 - pi))
+            if yy > wy1 - 48:
+                break
+            rtext = r.get("label") or r.get("text") or r.get("title") or str(r)
+            rval = r.get("value") or r.get("note") or r.get("tag") or ""
+            d = ImageDraw.Draw(img, "RGBA")
+            d.rounded_rectangle([inner_x0 - 8, yy - 8, inner_x1 + 8, yy + 42], radius=14, fill=_rgba(_mix(th.get("surface") or (24, 28, 38), accent, 0.10), int(150 * pi)))
+            _draw_text(img, th, v, str(rtext), inner_x0 + 10, yy, 25, "bold", th["ink"], "left", pi, 0)
+            if rval:
+                _draw_text(img, th, v, str(rval), inner_x1 - 10, yy + 2, 23, "reg", accent, "right", pi, 0)
+    if side:
+        sx0, sy0, sx1, sy1 = side
+        _rich_panel(img, sx0, sy0, sx1, sy1, th, line=accent, alpha=0.74 * pm, r=24)
+        notes = [str(x) for x in (ui.get("notes") or scene.get("items") or [])][:5]
+        for i, nt in enumerate(notes):
+            pi = ease(rng(t, 0.4 + i * 0.16, 1.0 + i * 0.16))
+            if pi <= 0.004:
+                continue
+            yy = sy0 + 36 + i * 66
+            if yy > sy1 - 44:
+                break
+            _draw_text(img, th, v, "· " + nt, sx0 + 26, yy, 25, "reg", th["ink"], "left", pi, 0)
+    return _hud(img, th, scene.get("chapter") or "", _progress(tg, script), script.get("title", ""), lang)
+
+def _draw_node_graph(scene, t, dur, tg, script, frame, plan, th):
+    lang = _lang(plan, th)
+    s_bg = _push_scale(th, t, dur)
+    v = _view(th, s_bg)
+    img = _plate(th, lang, scene, s_bg)
+    ease = _ease((lang.get("motion") or {}).get("ease") or "out3")
+    trk = _tracking(th, lang)
+    accent = _rich_chapter_color(scene, th, lang)
+    graph = scene.get("graph") or {}
+    nodes = scene.get("nodes") or graph.get("nodes") or []
+    edges = scene.get("edges") or graph.get("edges") or []
+    portrait = H > W
+    pm = ease(rng(t, 0.0, 0.7))
+    _rich_panel(img, 64, 92, (W - 64), 236, th, line=accent, alpha=0.70 * pm)
+    _rich_title(img, th, v, scene, lang, t, ease, trk, x=118, y=108, size_delta=-32, max_w=1680)
+    norm = []
+    for nd in nodes[:9]:
+        if isinstance(nd, str):
+            norm.append({"label": nd})
+        elif isinstance(nd, dict):
+            norm.append(nd)
+    if not norm:
+        norm = [{"label": str(x)} for x in (scene.get("items") or [])[:6]] or [{"label": scene.get("text") or ""}]
+    n = len(norm)
+    cx = W * (0.5 if portrait else 0.40)
+    cy = 560.0 if not portrait else 820.0
+    rx = (W * 0.30) if not portrait else (W * 0.36)
+    ry = 230.0 if not portrait else 330.0
+    if n == 1:
+        pos = [(cx, cy)]
+    else:
+        pos = []
+        for i in range(n):
+            ang = -math.pi / 2 + i * 2 * math.pi / n + t * 0.03
+            pos.append((cx + rx * math.cos(ang), cy + ry * math.sin(ang)))
+    d = ImageDraw.Draw(img, "RGBA")
+    # optional edges: pairs of indices or {from,to}
+    pairs = []
+    for e in (edges or []):
+        if isinstance(e, (list, tuple)) and len(e) >= 2:
+            pairs.append((int(e[0]), int(e[1])))
+        elif isinstance(e, dict):
+            a = e.get("from"); b = e.get("to")
+            if isinstance(a, int) and isinstance(b, int):
+                pairs.append((a, b))
+    if not pairs and n >= 2:
+        pairs = [(0, i) for i in range(1, n)]
+    for a, b in pairs:
+        if 0 <= a < n and 0 <= b < n:
+            pe = ease(rng(t, 0.25, 1.0))
+            x0, y0 = pos[a]; x1, y1 = pos[b]
+            xm = (x0 + x1) * 0.5; ym = min(y0, y1) - 24
+            pts = []
+            for k in range(13):
+                u = k / 12.0
+                px = (1 - u) ** 2 * x0 + 2 * (1 - u) * u * xm + u ** 2 * x1
+                py = (1 - u) ** 2 * y0 + 2 * (1 - u) * u * ym + u ** 2 * y1
+                pts.append((v.x(px), v.y(py)))
+            nn = max(2, int(len(pts) * pe))
+            if nn >= 2:
+                d.line(pts[:nn], fill=_rgba(accent, 95), width=3)
+    for i, nd in enumerate(norm):
+        pi = ease(rng(t, 0.25 + 0.10 * i, 0.85 + 0.10 * i))
+        if pi <= 0.004:
+            continue
+        nx, ny = pos[i]
+        r = 56 if i == 0 else 46
+        d.ellipse([nx - r, ny - r, nx + r, ny + r], fill=_rgba(_mix(th.get("surface") or (24, 28, 38), accent, 0.30 if i == 0 else 0.12), int(235 * pi)), outline=_rgba(accent if i == 0 else th["rule"], int(190 * pi)), width=3)
+        lbl = str(nd.get("label") or nd.get("text") or "")
+        num = str(nd.get("icon") or nd.get("value") or (i + 1))
+        _draw_text(img, th, v, num, nx, ny - 22, 30 if len(num) <= 2 else 22, "bold", accent, "center", pi, 0)
+        if lbl:
+            s2 = _fit_size(lbl, 220, 24, "bold", th, 16)
+            w2 = _text_w(lbl, s2, "bold", th)
+            d = ImageDraw.Draw(img, "RGBA")
+            d.rounded_rectangle([nx - w2 * 0.5 - 14, ny + r + 8, nx + w2 * 0.5 + 14, ny + r + 42], radius=17, fill=_rgba(th.get("bg") or (10, 11, 13), int(210 * pi)))
+            _draw_text(img, th, v, lbl, nx, ny + r + 10, s2, "bold", th["ink"], "center", pi, 0)
+    if not portrait and scene.get("text"):
+        for j, ln in enumerate(_wrap(str(scene.get("text")), 26, 400, "reg", th)[:5]):
+            _draw_text(img, th, v, ln, 1470, 350 + j * 42, 26, "reg", th["muted"], "left", ease(rng(t, 0.5 + j * 0.08, 1.1 + j * 0.08)), 0)
+    return _hud(img, th, scene.get("chapter") or "", _progress(tg, script), script.get("title", ""), lang)
+
+def _draw_timeline(scene, t, dur, tg, script, frame, plan, th):
+    lang = _lang(plan, th)
+    s_bg = _push_scale(th, t, dur)
+    v = _view(th, s_bg)
+    img = _plate(th, lang, scene, s_bg)
+    ease = _ease((lang.get("motion") or {}).get("ease") or "out3")
+    trk = _tracking(th, lang)
+    accent = _rich_chapter_color(scene, th, lang)
+    raw = scene.get("timeline") or scene.get("milestones") or scene.get("steps") or scene.get("items") or []
+    ms = []
+    for m in raw[:6]:
+        if isinstance(m, str):
+            ms.append({"label": m})
+        elif isinstance(m, dict):
+            ms.append(m)
+    portrait = H > W
+    pm = ease(rng(t, 0.0, 0.7))
+    _rich_panel(img, 84, 92, 1832, 236, th, line=accent, alpha=0.70 * pm)
+    _rich_title(img, th, v, scene, lang, t, ease, trk, x=118, y=108, size_delta=-32, max_w=1680)
+    n = max(1, len(ms))
+    d = ImageDraw.Draw(img, "RGBA")
+    if not portrait:
+        lx0, lx1 = 140.0, 1780.0
+        ly = 520.0
+        d.rounded_rectangle([v.x(lx0), v.y(ly - 3), v.x(lx1), v.y(ly + 3)], radius=3, fill=_rgba(th["rule"], 56))
+        prog = ease(rng(t, 0.15, max(0.6, dur * 0.5)))
+        d.rounded_rectangle([v.x(lx0), v.y(ly - 4), v.x(lx0 + (lx1 - lx0) * prog), v.y(ly + 4)], radius=4, fill=_rgba(accent, 210))
+        for i, m in enumerate(ms):
+            u = 0.5 if n == 1 else i / float(n - 1)
+            px = lx0 + (lx1 - lx0) * u
+            pi = ease(rng(t, 0.25 + 0.18 * i, 0.9 + 0.18 * i))
+            if pi <= 0.004:
+                continue
+            up = (i % 2 == 0)
+            card_w, card_h = 330, 170
+            cy0 = (ly - 250) if up else (ly + 78)
+            cx0 = max(100.0, min(W - 100.0 - card_w, px - card_w * 0.5))
+            _rich_panel(img, cx0, cy0, cx0 + card_w, cy0 + card_h, th, line=accent, alpha=0.72 * pi, r=20)
+            d = ImageDraw.Draw(img, "RGBA")
+            d.line([v.x(px), v.y(ly - 60 if up else ly + 60), v.x(px), v.y(cy0 + card_h if up else cy0)], fill=_rgba(accent, int(130 * pi)), width=2)
+            d.ellipse([px - 11, ly - 11, px + 11, ly + 11], fill=_rgba(th.get("bg") or (10, 11, 13), int(255 * pi)), outline=_rgba(accent, int(240 * pi)), width=4)
+            when = str(m.get("time") or m.get("when") or m.get("value") or "")
+            lbl = str(m.get("label") or m.get("title") or m.get("text") or "")
+            note = str(m.get("note") or m.get("body") or m.get("caption") or "")
+            yy = cy0 + 20
+            if when:
+                _draw_text(img, th, v, when, cx0 + 22, yy, 26, "bold", accent, "left", pi, 0)
+                yy += 36
+            if lbl:
+                _draw_text(img, th, v, lbl[:16], cx0 + 22, yy, 28, "bold", th["ink"], "left", pi, 0)
+                yy += 38
+            if note:
+                _draw_text(img, th, v, note[:30], cx0 + 22, yy, 21, "reg", th["muted"], "left", pi, 0)
+    else:
+        lx = 120.0; ly0, ly1 = 360.0, 1500.0
+        d.line([v.x(lx), v.y(ly0), v.x(lx), v.y(ly1)], fill=_rgba(th["rule"], 56), width=4)
+        prog = ease(rng(t, 0.15, max(0.6, dur * 0.5)))
+        d.line([v.x(lx), v.y(ly0), v.x(lx), v.y(ly0 + (ly1 - ly0) * prog)], fill=_rgba(accent, 210), width=5)
+        for i, m in enumerate(ms[:6]):
+            pi = ease(rng(t, 0.25 + 0.16 * i, 0.9 + 0.16 * i))
+            if pi <= 0.004:
+                continue
+            yy = ly0 + (ly1 - ly0) * (0.5 if n == 1 else i / float(max(1, n - 1)))
+            d = ImageDraw.Draw(img, "RGBA")
+            d.ellipse([lx - 12, yy - 12, lx + 12, yy + 12], fill=_rgba(th.get("bg") or (10, 11, 13), int(255 * pi)), outline=_rgba(accent, int(240 * pi)), width=4)
+            when = str(m.get("time") or m.get("when") or m.get("value") or "")
+            lbl = str(m.get("label") or m.get("title") or m.get("text") or "")
+            note = str(m.get("note") or m.get("body") or m.get("caption") or "")
+            _rich_panel(img, 160, yy - 70, W - 70, yy + 78, th, line=accent, alpha=0.64 * pi, r=20)
+            xx = 190; ty = yy - 52
+            if when:
+                _draw_text(img, th, v, when, xx, ty, 26, "bold", accent, "left", pi, 0); xx += int(_text_w(when, 26, "bold", th)) + 26
+            if lbl:
+                _draw_text(img, th, v, lbl[:20], xx, ty - 2, 30, "bold", th["ink"], "left", pi, 0)
+            if note:
+                _draw_text(img, th, v, note[:44], 190, yy + 4, 22, "reg", th["muted"], "left", pi, 0)
+    return _hud(img, th, scene.get("chapter") or "", _progress(tg, script), script.get("title", ""), lang)
+
+
 _DRAWERS = {
     "hero": _draw_hero,
     "statement": _draw_statement,
@@ -3007,6 +3766,11 @@ _DRAWERS = {
     "chapter": _draw_chapter,
     "chart": _draw_chart,
     "outro": _draw_outro,
+    "showcase": _draw_showcase,
+    "gallery": _draw_gallery,
+    "ui_mock": _draw_ui_mock,
+    "node_graph": _draw_node_graph,
+    "timeline": _draw_timeline,
 }
 
 # 老 kind -> 场景类型（没有 scene_type 的旧 timeline / 手工构造的 scene 走这里）
@@ -3033,6 +3797,8 @@ def draw_frame(scene, t_local, dur, t_global, script, frame):
     未命中的类型回落到 list（"有条目就画条目"是最不会丢信息的兜底），
     并 warn 一次——静默画错构图比报错更糟。
     """
+    global _CURRENT_TG
+    _CURRENT_TG = float(t_global or 0.0)
     plan = _plan(script)
     kind = scene.get("kind") or "body"
     th = _scene_theme(plan, scene)

@@ -65,7 +65,8 @@ KINDS = ("hook", "body", "quote", "outro", "emphasis", "calm")   # 也是 voicek
 # 所以**不新增 kind 值**：hero/stat/... 不是语气，硬塞进 KINDS 会撞 voicekit 的 tone id
 # （TONE_IDS 与 KINDS 是同一组 6 个）。缺省（不写 lines[].type）= 由 grammar.py 按内容推导。
 SCENE_TYPES = ("hero", "statement", "list", "stat", "compare", "process",
-               "quote", "chapter", "chart", "outro")
+               "quote", "chapter", "chart", "outro",
+               "showcase", "gallery", "ui_mock", "node_graph", "timeline")
 # 与 assets/scenes.py 的 _DRAWERS 键对齐，改一边必须改另一边。
 # （grammar.SCENE_TYPES 是同一组 10 个值，但那份顺序用于"平手取位"；这里只做成员校验，
 #  本元组的顺序只影响报错信息里的枚举列举，不影响判定。三处不要再各写一份新名单。）
@@ -252,10 +253,28 @@ def _weighted_chars(text):
 # ============================================================================
 
 LINE_ITEM_SPEC = {
-    "t": "dict", "required": ["text"],
+    "t": "dict", "required": [],
     "props": {
-        "text": {"t": "str", "nonempty": True},
+        "text": {"t": "str"},
         "ok": {"t": "bool"},
+        # rich scenes: image/gallery items may carry media instead of text
+        "media": {"t": ("str", "dict", "list")},
+        "image": {"t": "str"},
+        "images": {"t": "list"},
+        "path": {"t": "str"},
+        "caption": {"t": "str"},
+        "label": {"t": "str"},
+        "tag": {"t": "str"},
+        "alt": {"t": "str"},
+        "head": {"t": "str"},
+        "title": {"t": "str"},
+        "body": {"t": "str"},
+        "note": {"t": "str"},
+        "icon": {"t": "str"},
+        "value": {"t": ("num", "str")},
+        "unit": {"t": "str"},
+        "time": {"t": "str"},
+        "done": {"t": "bool"},
     },
 }
 
@@ -272,6 +291,9 @@ LINE_STAT_SPEC = {                   # type=stat 的数字卡
         "unit": {"t": "str"},
         "label": {"t": "str"},
         "note": {"t": "str"},
+        # 2027-01 rich 数字卡：涨跌胶囊（delta 文案 + trend 方向）
+        "delta": {"t": "str"},
+        "trend": {"t": "str", "enum": ("up", "down", "flat")},
     },
 }
 
@@ -343,6 +365,18 @@ LINE_SPEC = {
         "series": {"t": "list", "item": LINE_SERIES_SPEC},
         "steps": {"t": "list", "item": LINE_STEP_SPEC},
         "sides": LINE_SIDES_SPEC,
+        # ---- 2027-01 rich scenes: media / UI mock / node graph / timeline ----
+        "media": {"t": ("str", "dict", "list")},
+        "image": {"t": "str"},
+        "images": {"t": ("list", "dict")},
+        "ui": {"t": "dict"},
+        "mock": {"t": "dict"},
+        "panel": {"t": "dict"},
+        "nodes": {"t": "list"},
+        "edges": {"t": "list"},
+        "graph": {"t": "dict"},
+        "timeline": {"t": "list"},
+        "milestones": {"t": "list"},
     },
 }
 

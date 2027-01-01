@@ -187,23 +187,38 @@
           },
           "items": {
             "type": "array",
-            "description": "要点列表（版式画成勾选卡片）；items.py 只读 text/ok",
+            "description": "要点列表（list 画成勾选卡片；showcase/gallery 可用 media 做素材槽）；文本项 text 必填，媒体槽项可只写 media/path",
             "items": {
               "type": "object",
-              "required": [
-                "text"
-              ],
+              "required": [],
               "additionalProperties": true,
               "properties": {
                 "text": {
                   "type": "string",
                   "pattern": "\\S",
-                  "description": "要点文字（必填，不能为空）"
+                  "description": "要点文字（list/compare 等文本项必填；媒体槽项可省略）"
                 },
                 "ok": {
                   "type": "boolean",
                   "description": "true = 勾（绿色），false = 叉（红色）"
-                }
+                },
+                "media": {"type": ["string", "object", "array"], "description": "素材槽（rich：showcase/gallery）：图片路径、{path, caption} 或数组"},
+                "image": {"type": "string", "description": "单张图片路径（media 的简写）"},
+                "images": {"type": "array", "description": "多张图片路径数组（gallery 用）"},
+                "path": {"type": "string", "description": "图片路径（配合 caption）"},
+                "caption": {"type": "string", "description": "图片说明 / 画廊标题"},
+                "label": {"type": "string", "description": "节点/时间轴/条目短标签"},
+                "tag": {"type": "string", "description": "列表行右侧胶囊标签（rich list）"},
+                "alt": {"type": "string", "description": "图片替代文字（无图时显示）"},
+                "head": {"type": "string", "description": "卡片头（ui_mock / showcase）"},
+                "title": {"type": "string", "description": "卡片标题"},
+                "body": {"type": "string", "description": "卡片正文"},
+                "note": {"type": "string", "description": "补充说明（rich list 右侧注脚 / 数字卡口径）"},
+                "icon": {"type": "string", "description": "列表行图标字符（rich list，如 ✓ → ◆）"},
+                "value": {"type": ["number", "string"], "description": "数值（时间轴/节点/统计项）"},
+                "unit": {"type": "string", "description": "单位后缀"},
+                "time": {"type": "string", "description": "时间轴节点时间（如 01 / 9:30）"},
+                "done": {"type": "boolean", "description": "时间轴节点是否已完成"}
               }
             }
           },
@@ -254,9 +269,14 @@
               "quote",
               "chapter",
               "chart",
-              "outro"
+              "outro",
+              "showcase",
+              "gallery",
+              "ui_mock",
+              "node_graph",
+              "timeline"
             ],
-            "description": "视觉场景类型（可选）：决定这段画面长成什么构图——hero 封面 / statement 金句 / list 要点列表 / stat 数字卡 / compare 左右对比 / process 流程轴 / quote 引语 / chapter 章节卡 / chart 数据条 / outro 收尾。与 kind **正交**：kind 管声线、语气、配乐能量，type 只管构图，所以没有新增 kind 值；不写 = 由 grammar.py 按内容自动推导（写错值 filmcheck.py 会报 error）。枚举真值来自 grammar.SCENE_TYPES 与 assets/scenes.py 的 _DRAWERS 键，改那边要同步这里"
+            "description": "视觉场景类型（可选）：决定这段画面长成什么构图——hero 封面 / statement 金句 / list 要点列表 / stat 数字卡 / compare 左右对比 / process 流程轴 / quote 引语 / chapter 章节卡 / chart 数据条 / outro 收尾；rich 风格另有 5 类富场景：showcase 图文主视觉 / gallery 多图画廊 / ui_mock 界面演示 / node_graph 节点关系 / timeline 时间轴。与 kind **正交**：kind 管声线、语气、配乐能量，type 只管构图；不写 = 由 grammar.py 按内容自动推导（含 media/ui/nodes/timeline 字段自动倾向对应富场景；写错值 filmcheck.py 会报 error）。枚举真值来自 grammar.SCENE_TYPES 与 assets/scenes.py 的 _DRAWERS 键，改那边要同步这里"
           },
           "quote": {
             "type": "string",
@@ -268,7 +288,7 @@
           },
           "stats": {
             "type": "array",
-            "description": "数字卡原料（type=stat）：每项 {value, unit, label, note}。value 必填（数字或字符串，字符串用于“>3x”“1/2”这类写法）；unit 是单位后缀，label 是指标名，note 是小字补充",
+            "description": "数字卡原料（type=stat）：每项 {value, unit, label, note, delta, trend}。value 必填（数字或字符串，字符串用于“>3x”“1/2”这类写法）；unit 是单位后缀，label 是指标名，note 是小字补充；delta/trend 在 rich 风格下画成数字上方的涨跌胶囊",
             "items": {
               "type": "object",
               "required": [
@@ -295,7 +315,9 @@
                 "note": {
                   "type": "string",
                   "description": "补充说明（小字），可省略"
-                }
+                },
+                "delta": {"type": "string", "description": "变化量文案（rich 数字卡顶部胶囊），如“+128%”“-3.2s”"},
+                "trend": {"type": "string", "enum": ["up", "down", "flat"], "description": "变化方向：up=▲（good 色）/ down=▼（bad 色）/ flat=●；省略时按 delta 前缀 +/- 推断"}
               }
             }
           },
@@ -352,6 +374,17 @@
               }
             }
           },
+          "media": {"type": ["string", "object", "array"], "description": "素材槽（rich：showcase/gallery）：图片路径、{path, caption} 或数组；也支持写在 items[].media 上。缺图时优雅降级为占位卡，不崩"},
+          "image": {"type": "string", "description": "单张主图路径（showcase 简写）"},
+          "images": {"type": "array", "description": "多张图片路径数组（gallery 简写）"},
+          "ui": {"type": ["object", "array", "string"], "description": "界面演示原料（rich：ui_mock）：{kind: chat|window|panel|dashboard, title, lines[], rows[], tabs[]} 或直接数组/字符串"},
+          "mock": {"type": ["object", "array"], "description": "ui_mock 的别名（同 ui）"},
+          "panel": {"type": ["object", "array"], "description": "ui_mock 的别名（同 ui）"},
+          "nodes": {"type": ["array", "object"], "description": "节点关系原料（rich：node_graph）：[{id, label, note, x?, y?, color?}] 或 {nodes:[], edges:[]}"},
+          "edges": {"type": "array", "description": "节点关系连线（rich：node_graph）：[{from, to, label?}]（from/to 用节点 id）"},
+          "graph": {"type": ["object", "array"], "description": "node_graph 的别名（同 nodes）"},
+          "timeline": {"type": ["array", "object"], "description": "时间轴原料（rich：timeline）：[{time, label, note, done?}] 或 {timeline:[], milestones:[]}"},
+          "milestones": {"type": "array", "description": "时间轴里程碑（同 timeline 项格式）"},
           "sides": {
             "type": "object",
             "additionalProperties": true,

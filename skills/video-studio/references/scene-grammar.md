@@ -21,7 +21,7 @@
     film.json（内容）
        │  ① 场景语法：这段内容该长什么样（由内容决定，不由风格决定）
        ▼
-    scene_type ∈ {hero, statement, list, stat, compare, process, quote, chapter, chart, outro}
+    scene_type ∈ {hero, statement, list, stat, compare, process, quote, chapter, chart, outro, showcase, gallery, ui_mock, node_graph, timeline}
        │  ② 设计（design.json）：这套设计怎么画（motion / motif / transition / typography / bias）
        ▼
     work/design.json 的 visual 五组签名（designkit.design_to_plan 转成 plan）
@@ -42,7 +42,9 @@
 这种本来可以分开的两件事重新粘死。所以 type 是**新字段**，与 kind 正交：
 一句话可以是 `kind=quote`（女声念引语）同时 `type=chapter`（画成章节卡）。
 
-## 2. 10 类构图
+## 2. 15 类构图（10 基础 + 5 类 rich 富场景）
+
+> 5 类富场景（`showcase` 图文主视觉 / `gallery` 多图画廊 / `ui_mock` 界面演示 / `node_graph` 节点关系 / `timeline` 时间轴）在 `scene_style=rich`（默认）下使用；字段驱动自动选型：`media`/`image`/`images`/`items[].media` → showcase（单图）或 gallery（≥2 图）；`ui`/`mock`/`panel` → ui_mock；`nodes`/`edges`/`graph` → node_graph；`timeline`/`milestones` → timeline。素材槽写法：`media: [{"path": "img/shot.png", "caption": "说明"}]`（缺图降级占位卡）；`ui: {kind, title, lines[]}`；`nodes: [{id,label,note}]` + `edges: [{from,to}]`；`timeline: [{time,label,done?}]`。段长不足被降级为 `list` 时，`grammar.plan_scenes` 的 `_downgrade_items` 会把 `sides`/`timeline`/`nodes`/`ui`/`media` 原 payload 自动转成 `items`（不再只剩标题空屏）。
 
 坐标基于 1920×1080；正文底界 860（下方是字幕带），HUD 顶部 ≤96。
 "最短时长"是 `grammar.MIN_DUR`（`skills/video-studio/scripts/grammar.py:49`）的硬门槛，
@@ -131,6 +133,7 @@
 |---|---|
 | `chart` / `compare` / `process` | `list` |
 | 其余（含 `list`、`hero`、`chapter`、`stat`、`quote`、`outro`） | `statement` |
+| 富场景 `showcase`/`gallery`/`ui_mock`/`node_graph`/`timeline` 与 `compare`/`chart`/`process` | `list`（原素材字段自动转 `items`，见 §2 注） |
 
 降级表写死在 `grammar.DOWNGRADE`（grammar.py:63）里，防环（配置写错时不会挂死）。
 降级不是静默的：`storyboard.json` 的 `reason` 里会写

@@ -1,6 +1,6 @@
 # @dsh-gis/dsh-video-studio-skill
 
-![version](https://img.shields.io/badge/version-4.8.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-4.9.0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **[中文](README.md) | [English](README.en.md)**（英文版是入口摘要，细节以中文版为准）
 
@@ -62,9 +62,11 @@ python <SKILL_DIR>/scripts/propose.py --brief "AI 大模型的三年，30 秒科
 | 三个候选并排对比 | `propose.py` 末尾会打印联系表路径 | `work/proposals/rev1/_compare.png`：一行一个候选，带中文立意标签 |
 | 版式与字幕可变 | `render.py --stage layout` / `--stage style` | `storyboard.json` 每段的 `layout` 字段；`--stage style` 打印的「版式轮换」与「字幕」行 |
 
-**画面长什么样，由设计决定而不是由"第几套模板"决定**：10 类构图（hero / statement / list / stat /
-compare / process / quote / chapter / chart / outro）× 9 种装饰母题（默认素净、不带细线）× 6 种转场 × 连续色相配色 ×
+**画面长什么样，由设计决定而不是由"第几套模板"决定**：15 类构图（10 类基础：hero / statement / list / stat /
+compare / process / quote / chapter / chart / outro；5 类富场景：showcase / gallery / ui_mock / node_graph / timeline）× 9 种装饰母题（默认素净、不带细线）× 6 种转场 × 连续色相配色 ×
 字幕样式 × 按章节轮换的版式——而且每个候选都要过 `theme_lint` 对比度体检；剪影可区分是仓库离线门禁 `S13`（`tools/silhouette_qa.py`，selfcheck 第 55 条守着判据）。
+
+**4.9.0 起默认富视觉（rich）**：`visual.scene_style` 默认 `rich`——低干扰环境柔光（`visual.ambient.enabled/strength/chapter_hue_shift`，默认 low）、5 类富场景（`showcase` 图文主视觉 / `gallery` 多图画廊 / `ui_mock` 界面演示 / `node_graph` 节点关系 / `timeline` 时间轴）与章节配色（`visual.chapter_accents`）；`stat` 有涨跌胶囊、`compare` 用双卡片、`list` 有行卡/图标/标签/注脚。默认母题仍是 `plain`（不画装饰细线）。素净 brief 或手写 `"scene_style": "calm"` 即回退旧渲染（逐像素兼容）。素材槽写 `media: [{"path": "img/shot.png", "caption": "说明"}]`；`ui`/`nodes`+`edges`/`timeline` 见 [film schema](schemas/film.schema.json) 与 [scene-grammar.md](skills/video-studio/references/scene-grammar.md)。
 
 > 证据是**命令 + 你机器上的实测输出**，不是截图：这份仓库里没有"参考成片"，
 > 因为每次采样的外观都不一样，任何一张图都只代表某一次跑的结果。
@@ -220,7 +222,7 @@ python <SKILL_DIR>/scripts/render.py --script film.json --work work --stage acce
 | 画面配色/字体/装饰/转场/版式 | `work/design.json` 的 `visual.*`（或重新提案 `--revise`） | `render.py --stage style`；`designkit.py --lint work/design.json` |
 | 字幕字号/位置/对齐/背板/圆角/字族/颜色/行数 | `visual.subtitle` | `--stage style` 打印的「字幕」行；改前后抽帧对比 |
 | 片内版式轮换（防全片一张版式） | `visual.layout_cycle`，不写则自动派生 2–3 种 | `work/storyboard.json` 每段的 `layout` |
-| 这段画面的构图类型 | `film.json` 的 `lines[].type`（10 类之一），不写由 grammar 选 | `--stage layout` 打印的分镜表 |
+| 这段画面的构图类型 | `film.json` 的 `lines[].type`（15 类之一：10 基础 + 5 富场景），不写由 grammar 按字段自动选 | `--stage layout` 打印的分镜表 |
 | 配乐调式/BPM/调性/情绪 | `work/design.json` 的 `audio.music.*`（`film.json` 的 `music.*` 可覆盖） | `--stage score` 的打印 + 听 |
 | 旁白声线与语气 | `audio.voice.*`（裸 edge voice id + tone）；`voicekit.py --list` 查音色 | `--stage tts`；`work/voice_plan.json` |
 | 音效密度与提示点 | `audio.sfx.*`；提示点写 `film.json` 的 `sfx.cues` 或 `scenes.py` 的 `cues()` | `--stage cues` / `--stage sfx` |
@@ -276,7 +278,7 @@ skills/video-studio/
   scripts/propose.py         提案器（--brief/--revise/--confirm/--diff + 片间去重台账）
   scripts/designkit.py       设计 DSL（采样/校验/转计划/设计距离/字幕参数）
   scripts/previewkit.py      离线预览（合成时间轴 + 联系表，不联网）
-  scripts/grammar.py         场景语法（10 类构图 -> storyboard.json）
+  scripts/grammar.py         场景语法（15 类构图 -> storyboard.json；含富场景字段驱动选型与降级 items 转换）
   scripts/voicekit.py        声线/语气计划（裸 edge voice id + 响度补偿）
   scripts/filmkit.py         生产内核（字体/排版/字幕/音频总线/CueBus/TTS/时间轴/编码/质检）
   scripts/gates.py           门禁账本 / QC 报告渲染 / 人工签核（绑内容指纹；G18–G22 新 advisory + 降级事件小节）
@@ -352,7 +354,7 @@ scripts/reviewbrief.py     评审任务单（REVIEWER-BRIEF.md：范围 5 问 / 
   tools/clean_work.py        清理守卫 CLI（只删 work 下白名单子目录；默认 dry-run，--trash 走回收目录）
   requirements.txt           Python 依赖（必需 / 强烈建议 / 可选三档，带注释）
   assets/film.json           测试夹具（含 bpm / music / sfx.cues / 逐句 hold；不是给用户抄的模板）
-  assets/scenes.py           技能内置渲染器（10 类构图 + draw_frame + cues() 钩子；--scenes 的默认回退）
+  assets/scenes.py           技能内置渲染器（15 类构图 + rich 环境柔光/章节配色 + draw_frame + cues() 钩子；--scenes 的默认回退）
   assets/design_fixture.json 金帧基准设计（像素回归绑它，不绑任何内置风格）
   assets/voice_loudness.json 音色响度补偿实测表
   assets/golden_frames.json  金帧基线（3 帧 sha256 + 字体/环境指纹，改绘制代码后重录）

@@ -425,7 +425,8 @@ _THEME_FIELD_KEYS = _theme_field_keys()
 
 
 _VISUAL_KEYS = ("palette", "family", "typography", "motif", "transition", "motion",
-                "bias", "layout", "layout_cycle", "hud", "size", "fps", "subtitle")
+                "bias", "layout", "layout_cycle", "hud", "size", "fps", "subtitle",
+                "scene_style", "ambient", "chapter_accents")
 # 字幕参数：字号 / 位置 / 背板 / 圆角若全写死在渲染器里，
 # **任何两条片子**的字幕带都一模一样 —— 恰好是原则 5 说的"大面积长时间重复"。
 # 这些参数进设计 DSL（可选，缺省 = 最朴素的字幕带，不写 subtitle 的 design.json 逐像素不变）。
@@ -774,6 +775,9 @@ def _language_of(design):
         "bias": {"x": int(vis["bias"]["x"]),
                  "y": int(vis["bias"]["y"]),
                  "inset": int(vis["bias"]["inset"])},
+        "scene_style": str(vis.get("scene_style") or "calm"),
+        "ambient": dict(vis.get("ambient") or {"enabled": False, "strength": "low", "chapter_hue_shift": 0.0}),
+        "chapter_accents": list(vis.get("chapter_accents") or []),
     }
 
 
@@ -1217,6 +1221,26 @@ def validate_design(design):
         _enum_of(vis["layout"], LAYOUTS, "visual.layout", bad)
     if "hud" in vis:
         _enum_of(vis["hud"], HUDS, "visual.hud", bad)
+
+    if "scene_style" in vis:
+        _enum_of(vis["scene_style"], ("calm", "rich"), "visual.scene_style", bad)
+    if "ambient" in vis:
+        am = vis["ambient"]
+        if not isinstance(am, dict):
+            bad.append("visual.ambient 必须是 dict（enabled/strength/chapter_hue_shift）")
+        else:
+            _only(am, ("enabled", "strength", "chapter_hue_shift"), "visual.ambient", bad)
+            if "enabled" in am and not isinstance(am["enabled"], bool):
+                bad.append("visual.ambient.enabled 必须是 bool")
+            if "strength" in am:
+                _enum_of(am["strength"], ("off", "low", "medium", "high"), "visual.ambient.strength", bad)
+            if "chapter_hue_shift" in am:
+                _num(am["chapter_hue_shift"], "visual.ambient.chapter_hue_shift", bad, -40.0, 40.0)
+    if "chapter_accents" in vis:
+        ca = vis["chapter_accents"]
+        if ca is not None:
+            if not isinstance(ca, list) or any(not isinstance(x, str) for x in ca):
+                bad.append("visual.chapter_accents 必须是字符串列表（如 ['#39e6ac','#38d6ff']）或 null")
     if "size" in vis:
         _enum_of(vis["size"], SIZES, "visual.size", bad)
     if "fps" in vis:
@@ -1408,6 +1432,9 @@ def design_to_plan(design):
         "theme": th,
         "language": lang,
         "layout_default": vis["layout"],
+        "scene_style": str(vis.get("scene_style") or "calm"),
+        "ambient": dict(vis.get("ambient") or {"enabled": False, "strength": "low", "chapter_hue_shift": 0.0}),
+        "chapter_accents": list(vis.get("chapter_accents") or []),
         # 片内版式轮换：grammar 在 chapter_layout 为空时按章节轮换这个序列。
         # 没有这个键（设计里不写 layout_cycle）时 grammar 走 layout_default。
         "layout_cycle": list(vis.get("layout_cycle") or []),
@@ -2204,10 +2231,10 @@ def _make_design(brief, index, seed, attempt, domain=None, unmatched=(), used_hu
     if tone_dom:
         tone = tone_dom[(h("tone")) % len(tone_dom)]
     elif index == 0 and not dom.get("palette"):
-        tone = _TONE_BRIGHT
+        tone = _TONE_DARK  # 2027-01: default look leans dark tech (calm/bright briefs can still pick light)
     else:
         tone = None
-    dark = h("dark") % 100 < 62                       # 约 62% 暗色片（贴合"工程技术片"气质）
+    dark = h("dark") % 100 < 62                       # 62% dark before tone override
     vivid = False
     if tone == _TONE_BRIGHT:
         dark, vivid = False, True                     # 活泼 = 浅底 + 带色
@@ -2264,6 +2291,12 @@ def _make_design(brief, index, seed, attempt, domain=None, unmatched=(), used_hu
     sat = sp["s"][0] + (h("sat") % 100) / 100.0 * (sp["s"][1] - sp["s"][0])
     val = sp["v"][0] + (h("val") % 100) / 100.0 * (sp["v"][1] - sp["v"][0])
     family = (hue, sat, val, dark)
+    # 2027-01: rich scene_style by default (calm/素净 briefs keep the old plain renderer).
+    _brief_text = str(brief.get("topic") or "") + " " + " ".join(str(x) for x in (brief.get("must_have") or []))
+    _calm_words = ("素净", "极简", "克制", "留白", "calm", "plain", "minimal", "安静")
+    scene_style = "calm" if any(w in _brief_text.lower() for w in _calm_words) else "rich"
+    # 2027-01: 默认母题池保持素净（plain）。rich 的丰富感来自环境柔光 + 5 类富场景 +
+    # 章节配色，而不是默认带上装饰细线；点名装饰母题（如 must_have「括角」）才启用。
     motifs = tuple(dom.get("motif") or _DEFAULT_MOTIFS)
     motif = motifs[(h("motif") + 3 * index) % len(motifs)]
     # 转场**候选**在这里定、**选哪条**要等调色板求解之后：深底上 wipe 擦入边是硬跳，
@@ -2282,7 +2315,8 @@ def _make_design(brief, index, seed, attempt, domain=None, unmatched=(), used_hu
     # HUD 仍然可以用：手改 design.json 的 visual.hud 即可（schema 与绘制都支持）。
     hud = "none"
     align = ALIGNS[(h("align") + index) % len(ALIGNS)]
-    font_family = FONT_FAMILIES[(h("family") + index) % len(FONT_FAMILIES)]
+    _sans_pool = ("sans", "sans", "sans", "round", "serif")  # 2027-01: sans/round first, serif as occasional variant
+    font_family = _sans_pool[(h("family") + index) % len(_sans_pool)]
 
     # ---- 片内版式轮换（原则 5）----
     # visual.layout 是单值 → grammar 会把它当"全片默认"，
@@ -2423,6 +2457,8 @@ def _make_design(brief, index, seed, attempt, domain=None, unmatched=(), used_hu
             "size": _canvas_size(),
             "fps": 30,
             "subtitle": subtitle,
+            "scene_style": scene_style,
+            "ambient": {"enabled": scene_style == "rich", "strength": ("low", "low", "medium")[h("amb") % 3] if scene_style == "rich" else "low", "chapter_hue_shift": 0.0},
         },
         "audio": {
             "voice": {"mode": "edge_id", "id": picks[0], "map": vmap,

@@ -1933,6 +1933,41 @@ def t_design_dsl():
     y1 = [d["id"] for d in DK.sample_designs({"topic": "selfcheck 设计 DSL"}, n=3, seed=42)]
     y2 = [d["id"] for d in DK.sample_designs({"topic": "selfcheck 设计 DSL"}, n=3, seed=42)]
     assert y1 == y2, "给了 seed 竟然不可复现（回归/文档示例就不可信了）"
+    # 2027-01 rich 默认 / calm 回退 / 新字段 fail-closed / 5 类富场景可渲染
+    r0 = DK.sample_designs({"topic": "默认富风格"}, n=1, seed=11)[0]
+    assert r0["visual"].get("scene_style") == "rich", "默认采样不是 rich"
+    am = r0["visual"].get("ambient") or {}
+    assert am.get("enabled") is True and am.get("strength") in ("low", "medium"), "rich 默认环境光未启用/档位异常"
+    rp = DK.design_to_plan(r0)
+    assert rp["language"].get("scene_style") == "rich" and rp["language"].get("ambient", {}).get("enabled") is True, \
+        "rich/ambient 未透传到 plan.language"
+    c0 = DK.sample_designs({"topic": "素净极简的年报"}, n=1, seed=11)[0]
+    assert c0["visual"].get("scene_style") == "calm" and not (c0["visual"].get("ambient") or {}).get("enabled"), \
+        "素净 brief 未回退 calm"
+    b0 = json.loads(json.dumps(r0)); b0["visual"]["scene_style"] = "wild"
+    assert DK.validate_design(b0), "非法 scene_style 没报错"
+    b1 = json.loads(json.dumps(r0)); b1["visual"]["ambient"] = {"enabled": "yes", "strength": "ultra"}
+    assert DK.validate_design(b1), "非法 ambient 没报错"
+    b2 = json.loads(json.dumps(r0)); b2["visual"]["chapter_accents"] = ["#39e6ac", "#38d6ff"]
+    assert not DK.validate_design(b2), "合法 chapter_accents 被拒"
+    mod = _load_scenes_mod()
+    if mod is not None:
+        for st in ("showcase", "gallery", "ui_mock", "node_graph", "timeline"):
+            assert st in mod._DRAWERS, "缺少 %s 绘制器" % st
+            scn = {"id": "r_" + st, "kind": "body", "scene_type": st, "chapter": "02 · 测试", "text": "测试", "big": "标题"}
+            if st == "showcase":
+                scn["media"] = [{"path": "missing.png", "caption": "缺图降级"}]
+            elif st == "gallery":
+                scn["media"] = ["a.png", "b.png"]
+            elif st == "ui_mock":
+                scn["ui"] = {"kind": "chat", "title": "T", "lines": ["a"]}
+            elif st == "node_graph":
+                scn["nodes"] = [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
+                scn["edges"] = [{"from": "a", "to": "b"}]
+            else:
+                scn["timeline"] = [{"time": "01", "label": "开始"}, {"time": "02", "label": "完成"}]
+            im = mod.draw_frame(scn, 2.0, 6.0, 2.0, {"title": "t", "_style": rp, "_total": 30.0}, 60)
+            assert im is not None and tuple(im.size) == (mod.W, mod.H), "%s 渲染尺寸异常" % st
     return "3 候选 / 校验全过 / 两两 >=2 维 / 缺字段必报错 / 默认每次不同 + seed 可复现"
 
 
@@ -2765,6 +2800,9 @@ def t_foreground_pinned():
     if mod is None:
         return "skip（没有 assets/scenes.py）"
     d = DK.sample_designs({"topic": "抖动护栏"}, n=1, seed=20261116)[0]
+    # rich ambient drifts slowly; the pinned-foreground regression is about the calm/plain renderer.
+    d["visual"]["scene_style"] = "calm"
+    d["visual"]["ambient"] = {"enabled": False, "strength": "low", "chapter_hue_shift": 0.0}
     plan = DK.design_to_plan(d)
     th = plan["theme"]
     coords = {(mod._view(th, s).x(300.0), mod._view(th, s).y(241.0))
